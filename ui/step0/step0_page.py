@@ -3421,12 +3421,12 @@ class Step0Page(QWidget):
         """
         if not self.current_channel:
             self._update_full_method_buttons()
-            return
+            return False
         source, method, params = self._full_image_selection()
         self._update_full_source_label(source, method, params)
         self._update_full_method_buttons()
         if self.production_correction_busy():
-            return
+            return False
         explore_tab = self._ensure_explore_tab()
         accepted = explore_tab.show_source(self.current_channel, method,
                                            params,
@@ -3436,6 +3436,9 @@ class Step0Page(QWidget):
         # The marker toggle is page state, so a freshly built stack has to
         # be told about it -- a build always comes up visible.
         stack = explore_tab.stack if accepted else None
+        if accepted:
+            # The full image now holds the page's selection: nothing owed.
+            self._full_image_channel_stale = False
         channel = self.current_channel
         if stack is not None and hasattr(self, "_btn_full_marker"):
             primary = self._marker_layer_visible()
@@ -3474,6 +3477,7 @@ class Step0Page(QWidget):
         # A dataset load lands here too, which is where the thumbnail first
         # gets a channel to draw.
         self._queue_tissue_preview(kind="view")
+        return bool(accepted)
 
     def _sync_full_image_to_channel(self):
         """Called at the END of a channel change.
@@ -3508,7 +3512,8 @@ class Step0Page(QWidget):
             # channel now (text only; the viewer itself still waits).
             self._update_full_source_label(*self._full_image_selection())
             return
-        self._full_image_channel_stale = False
+        # The flag is cleared by `_show_full_image` once the selection is
+        # really accepted, not before the attempt.
         self._show_full_image()
 
     def _sync_deferred_full_image_channel(self):
@@ -3519,13 +3524,45 @@ class Step0Page(QWidget):
         re-enter `_show_full_image` and re-issue a selection the controller
         already holds.
         """
-        if not getattr(self, "_full_image_channel_stale", False):
+        # OWED when the flag says so OR when the full image's controller does
+        # not hold what the page selects. The flag alone was not enough: it
+        # was cleared BEFORE the attempt, so a sync that died half way (a
+        # print into a closed desktop pipe raised BrokenPipeError ahead of
+        # `set_selection`, 2026-12-16) left CK19 on screen under a PDL1 page
+        # for good; and a parameter edited while comparing never set it.
+        owed = (getattr(self, "_full_image_channel_stale", False)
+                or self._full_image_behind_page())
+        if not owed:
             return False
-        self._full_image_channel_stale = False
+        # Still owed until `_show_full_image` reports the selection accepted
+        # (it clears the flag then); refused -- no stack, a production run --
+        # it stays owed for the next exit or the run's end.
+        self._full_image_channel_stale = True
         if not self._full_image_visible():
             return False
-        self._show_full_image()
-        return True
+        return bool(self._show_full_image())
+
+    def _full_image_behind_page(self):
+        """True when the full image's controller holds another (channel,
+        method, params) than the page selects now. False when it cannot
+        tell (no stack, or a controller without those fields)."""
+        explore_tab = getattr(self, "_explore_tab", None)
+        controller = getattr(getattr(explore_tab, "stack", None),
+                             "controller", None)
+        if controller is None or not self.current_channel:
+            return False
+        missing = object()
+        held = tuple(getattr(controller, k, missing)
+                     for k in ("channel", "method", "params"))
+        if any(v is missing for v in held):
+            return False
+        _source, method, params = self._full_image_selection()
+        params = () if method is None else tuple(params)
+        try:
+            held = (held[0], held[1], tuple(held[2] or ()))
+        except TypeError:
+            return False
+        return held != (self.current_channel, method, params)
 
     # ── the full image's own method switch ──────────────────────────────
 

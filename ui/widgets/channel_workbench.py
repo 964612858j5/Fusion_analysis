@@ -42,7 +42,8 @@ from ...utils.channel_remap_config import (
     save_channel_remap_config,
     validate_channel_remap_config,
 )
-from .channel_histogram_panel import ChannelHistogramPanel
+from .channel_histogram_panel import (ChannelHistogramPanel, data_range,
+                                      window_bounds)
 from .channel_layer_list import ChannelLayerList
 from .channel_viewer_canvas import ChannelViewerCanvas
 
@@ -115,7 +116,7 @@ class ChannelWorkbench(QtWidgets.QWidget):
         # over the whole patch (6.4 M float32 on a real slide); the value
         # cannot change while the pixels do not, so it is cached and
         # dropped wherever `_raw[name]` is written.
-        self._raw_dmax = {}
+        self._raw_range = {}
         self._params = {}                # name -> normalized params dict
         # (#2) Min/Max/Gamma are GLOBAL per channel (QuPath-style): once the user
         # adjusts a channel, its params stick across patch switches instead of
@@ -484,7 +485,9 @@ class ChannelWorkbench(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         sl = QtWidgets.QSlider(Qt.Horizontal)
-        sl.setRange(0, 255)                 # provisional; reset from data on load
+        # A POSITION along the histogram's x extent, not an intensity: 0 is
+        # its left end and _MINMAX_STEPS its right end (`_minmax_span`).
+        sl.setRange(0, self._MINMAX_STEPS)
         sl.setValue(0)
         sl.valueChanged.connect(handler)
         row.addWidget(sl, stretch=1)
@@ -502,19 +505,49 @@ class ChannelWorkbench(QtWidgets.QWidget):
         form.addRow(label, container)
         return sl, val_lbl
 
+    #: Positions along the Min/Max sliders. Fine enough that one step is
+    #: well under the curve's own bin (256 bins over the same extent).
+    _MINMAX_STEPS = 1000
+
+    def _minmax_span(self):
+        """The intensity extent the Min/Max sliders run over: EXACTLY the
+        histogram's x extent (`channel_histogram_panel.window_bounds` of the
+        same samples and the same window), so a slider position and the
+        line on the curve name the same intensity. It used to be
+        0..max+1 in whole numbers while the curve ran data-min..data-max,
+        and the two disagreed everywhere but at one point."""
+        name = self._active
+        arr = self._raw.get(name) if name is not None else None
+        if arr is None:
+            arr = np.zeros((1, 1), np.float32)
+        lo, hi = window_bounds(self._channel_data_range(name, arr),
+                               self._sp_min.value(), self._sp_max.value())
+        return lo, (hi if hi > lo else lo + 1.0)
+
+    def _slider_value(self, position):
+        lo, hi = self._minmax_span()
+        return lo + (hi - lo) * float(position) / self._MINMAX_STEPS
+
+    def _slider_position(self, value):
+        lo, hi = self._minmax_span()
+        pos = int(round((float(value) - lo) / (hi - lo) * self._MINMAX_STEPS))
+        return max(0, min(self._MINMAX_STEPS, pos))
+
     def _on_min_slider(self, v):
         if self._loading or self._active is None:
             return
-        self._lbl_min.setText(str(int(v)))
+        value = self._slider_value(v)
+        self._lbl_min.setText(f"{value:g}")
         # Drive the authoritative spinbox -> _on_minmax_changed updates the
         # histogram window, preview, params, and re-syncs the sliders.
-        self._sp_min.setValue(float(v))
+        self._sp_min.setValue(value)
 
     def _on_max_slider(self, v):
         if self._loading or self._active is None:
             return
-        self._lbl_max.setText(str(int(v)))
-        self._sp_max.setValue(float(v))
+        value = self._slider_value(v)
+        self._lbl_max.setText(f"{value:g}")
+        self._sp_max.setValue(value)
 
     def _sync_minmax_sliders(self):
         """Push the current Min/Max spinbox values onto the sliders + labels
@@ -525,17 +558,12 @@ class ChannelWorkbench(QtWidgets.QWidget):
         prev = self._loading
         self._loading = True
         try:
-            lo = int(round(self._sp_min.value()))
-            hi = int(round(self._sp_max.value()))
-            # widen the range if the window exceeds it (never clip the value)
-            if lo < self._sl_min.minimum() or hi > self._sl_min.maximum():
-                top = max(self._sl_min.maximum(), hi, lo, 1)
-                self._sl_min.setRange(0, top)
-                self._sl_max.setRange(0, top)
-            self._sl_min.setValue(max(self._sl_min.minimum(), min(lo, self._sl_min.maximum())))
-            self._sl_max.setValue(max(self._sl_max.minimum(), min(hi, self._sl_max.maximum())))
-            self._lbl_min.setText(str(lo))
-            self._lbl_max.setText(str(hi))
+            lo = float(self._sp_min.value())
+            hi = float(self._sp_max.value())
+            self._sl_min.setValue(self._slider_position(lo))
+            self._sl_max.setValue(self._slider_position(hi))
+            self._lbl_min.setText(f"{lo:g}")
+            self._lbl_max.setText(f"{hi:g}")
         finally:
             self._loading = prev
 
@@ -897,7 +925,7 @@ class ChannelWorkbench(QtWidgets.QWidget):
 
         self._names = new_names
         self._raw = clean
-        self._raw_dmax = {}
+        self._raw_range = {}
         self._params = {}
         self._seeded = set()
         self._colors = {}
@@ -973,7 +1001,7 @@ class ChannelWorkbench(QtWidgets.QWidget):
         self._stop_progressive_load()           # no stale loads for dropped names
         self._names = []
         self._raw = {}
-        self._raw_dmax = {}
+        self._raw_range = {}
         self._params = {}
         self._user_adjusted = {}
         self._seeded = set()
@@ -1206,7 +1234,7 @@ class ChannelWorkbench(QtWidgets.QWidget):
         if name not in self._names:
             return
         self._raw[name] = None
-        self._raw_dmax.pop(name, None)
+        self._raw_range.pop(name, None)
         # The pixels themselves changed (a correction landed), so the window
         # seeded from the old ones is stale: allow one re-seed from the new
         # pixels. (A user-adjusted channel still keeps its numbers.)
@@ -1274,7 +1302,7 @@ class ChannelWorkbench(QtWidgets.QWidget):
         the provider immediately or from the host later.
         """
         self._raw[name] = arr
-        self._raw_dmax.pop(name, None)
+        self._raw_range.pop(name, None)
         try:
             self._seed_installed(name, arr)
         finally:
@@ -1402,15 +1430,16 @@ class ChannelWorkbench(QtWidgets.QWidget):
         self.set_channel_color(name, hexc)
         self.channel_color_changed.emit(name, hexc)
 
-    def _channel_data_max(self, name, arr):
-        """The channel patch's finite maximum, computed once per load."""
-        cached = self._raw_dmax.get(name)
+    def _channel_data_range(self, name, arr):
+        """(lo, hi) of the samples the histogram is drawn from, computed once
+        per load (`channel_histogram_panel.data_range`)."""
+        cached = self._raw_range.get(name)
         if cached is not None:
             return cached
-        finite = arr[np.isfinite(arr)] if arr.size else arr
-        dmax = float(finite.max()) if finite.size else 0.0
-        self._raw_dmax[name] = dmax
-        return dmax
+        rng = data_range(arr, ChannelHistogramPanel._MAX_HISTOGRAM_SAMPLES)
+        if name is not None:
+            self._raw_range[name] = rng
+        return rng
 
     def _load_params_into_controls(self, name, rebuild_histogram=True):
         """Push `name`'s params into the inspector widgets.
@@ -1448,12 +1477,8 @@ class ChannelWorkbench(QtWidgets.QWidget):
                                          color=self._colors.get(name))
             else:
                 self._histogram.set_window(p["min"], p["max"])
-            # step0 Min/Max sliders: range from this channel's data, then sync.
+            # step0 Min/Max sliders: positions on the histogram's extent.
             if hasattr(self, "_sl_min"):
-                dmax = self._channel_data_max(name, hist_src)
-                top = max(1, int(dmax) + 1, int(p["max"]) + 1)
-                self._sl_min.setRange(0, top)
-                self._sl_max.setRange(0, top)
                 self._sync_minmax_sliders()
         finally:
             self._loading = False

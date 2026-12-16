@@ -8,6 +8,10 @@
 # it in <repo>/.block01/install.env; refuses clearly when that record is
 # missing, belongs to another checkout, or its viewer core does not fit this
 # code. CUDA's cufile.log and other run files land in <repo>/.block01/run.
+# Started from the desktop icon or the menu (no terminal), the app's output
+# goes to <repo>/.block01/logs/block01-<time>.log (latest.log = the newest),
+# never to the desktop's pipe: a screen lock restarts the desktop-icons
+# extension and that pipe dies with it (2026-12-16).
 #
 # Sourced with BLOCK01_LAUNCH_SOURCED=1 it only defines its functions
 # (tests/test_install_scripts.py).
@@ -57,8 +61,29 @@ write_desktop_entry() {
     echo "[block01] desktop entry written: $dir/fusionflux.desktop"
 }
 
+# route_output -> with no terminal on stdout and stderr (the desktop icon,
+# the menu entry), both go to a log file of this run, so nothing the app
+# prints depends on a pipe the desktop owns. GNOME disables its extensions on
+# the lock screen; the desktop-icons extension (DING) that started the app
+# held the reader of its output, and every print after a screen lock raised
+# BrokenPipeError -- one of them stopped the full image from following the
+# channel out of compare mode. From a terminal, output stays there.
+# Keeps the newest BLOCK01_LOG_KEEP (20) logs.
+route_output() {
+    if [ -t 1 ] && [ -t 2 ]; then return 0; fi
+    local dir="$STATE_DIR/logs" keep="${BLOCK01_LOG_KEEP:-20}" log
+    mkdir -p "$dir" 2>/dev/null || return 0
+    log="$dir/block01-$(date +%Y%m%d-%H%M%S)-$$.log"
+    exec >>"$log" 2>&1
+    ln -sfn "$(basename "$log")" "$dir/latest.log" 2>/dev/null || true
+    # shellcheck disable=SC2012  # our own names, no spaces
+    ls -1t "$dir"/block01-*.log 2>/dev/null | tail -n +"$((keep + 1))" | xargs -r rm -f -- || true
+    echo "[block01] $(date '+%F %T') started; log: $log"
+}
+
 main() {
     mkdir -p "$STATE_DIR/run"
+    route_output
     check_install
     if [ "${1:-}" = "--desktop" ]; then write_desktop_entry; shift; fi
     export PYTHONPATH="$STATE_DIR/pkg"

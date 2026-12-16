@@ -251,6 +251,10 @@ class _Tab:
 
     def show_source(self, channel, method, params=(), **_kw):
         self.calls.append((channel, method, tuple(params)))
+        # what the real tab does: the controller now holds the selection
+        controller = self.stack.controller
+        controller.channel, controller.method = channel, method
+        controller.params = () if method is None else tuple(params)
         return True
 
     def set_dataset(self, _p):
@@ -1764,6 +1768,53 @@ def test_leaving_compare_mode_with_no_channel_change_syncs_nothing(app):
     page._exit_compare_mode()
 
     assert len(tab.calls) == before
+
+
+def test_a_sync_that_dies_half_way_is_still_owed_on_the_next_exit(app):
+    """2026-12-16, real slide: the app's stdout was a desktop pipe that had
+    gone away, so the `print` in `show_source` raised BrokenPipeError BEFORE
+    `set_selection`. The flag had been cleared before the attempt, so the
+    full image stayed on CK19 under a PDL1 page for good. It stays owed
+    until a sync is really accepted."""
+    page = _page(app)
+    _enter(page)
+    tab = page._explore_tab
+    page._on_channel_row_changed(page._channel_order.index("CD20"))
+
+    real = tab.show_source
+
+    def broken(*_a, **_k):
+        raise BrokenPipeError(32, "Broken pipe")
+    tab.show_source = broken
+    with pytest.raises(BrokenPipeError):
+        page._exit_compare_mode()
+    assert tab.stack.controller.channel == "CD3"         # the bug's picture
+    assert page._full_image_channel_stale is True        # ...but still owed
+
+    tab.show_source = real
+    _enter(page)
+    page._exit_compare_mode()
+    assert tab.stack.controller.channel == "CD20"
+    assert page._full_image_channel_stale is False
+
+
+def test_leaving_compare_mode_follows_a_selection_the_full_image_does_not_hold(app):
+    """Whatever the flag says, the way out compares what the full image's
+    controller HOLDS with what the page selects -- a parameter edited while
+    comparing never set the flag, and the full image kept the old sigma."""
+    page = _page(app)
+    _enter(page)
+    tab = page._explore_tab
+    controller = tab.stack.controller
+    controller.channel = "CD20"                          # held: not the page's
+    assert page._full_image_channel_stale is False
+    before = len(tab.calls)
+
+    page._exit_compare_mode()
+
+    assert len(tab.calls) == before + 1
+    assert tab.calls[-1][0] == "CD3"
+    assert controller.channel == "CD3"
 
 
 def test_a_channel_click_with_the_full_image_up_still_syncs_at_once(app):

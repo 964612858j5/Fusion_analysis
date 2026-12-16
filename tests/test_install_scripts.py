@@ -1251,4 +1251,58 @@ def test_the_launcher_starts_the_app_with_the_repaired_cuda(tmp_path):
                        env={k: v for k, v in _clean_cuda_env(LD_LIBRARY_PATH="/at/launch").items()
                             if k != "BLOCK01_INSTALL_SOURCED"})
     assert r.returncode == 0, r.stderr
-    assert f"APP CP={lib.parent} LD={lib}:/at/launch" in r.stdout
+    # no terminal here, so the app's output is in the run's log (route_output)
+    out = (co / ".block01" / "logs" / "latest.log").read_text()
+    assert f"APP CP={lib.parent} LD={lib}:/at/launch" in out
+
+
+# ── the launcher's output: a log file, not the desktop's pipe (2026-12-16) ──
+#
+# Started from the desktop icon, the app's stdout/stderr were a pipe read by
+# GNOME's desktop-icons extension; a screen lock disables that extension and
+# every later print raised BrokenPipeError. With no terminal, the launcher
+# sends both to a log file of the run instead.
+
+def test_with_no_terminal_the_output_goes_to_a_log_file(tmp_path):
+    r = _bash(LAUNCH, f'STATE_DIR="{tmp_path}/state"\nroute_output\n'
+                      'echo out-line\necho err-line >&2')
+    assert r.returncode == 0, r.stderr
+    assert "out-line" not in r.stdout and "err-line" not in r.stderr
+    logs = sorted((tmp_path / "state" / "logs").glob("block01-*.log"))
+    assert len(logs) == 1
+    text = logs[0].read_text()
+    assert "out-line" in text and "err-line" in text and "started; log:" in text
+    latest = tmp_path / "state" / "logs" / "latest.log"
+    assert latest.is_symlink() and latest.resolve() == logs[0].resolve()
+
+
+def test_old_logs_are_pruned_to_the_newest_few(tmp_path):
+    logs = tmp_path / "state" / "logs"
+    logs.mkdir(parents=True)
+    for i in range(6):
+        f = logs / f"block01-2026010{i}-000000-{i}.log"
+        f.write_text("old")
+        os.utime(f, (1_000_000 + i, 1_000_000 + i))
+    r = _bash(LAUNCH, f'STATE_DIR="{tmp_path}/state"\nroute_output\necho x',
+              env={"BLOCK01_LOG_KEEP": "3"})
+    assert r.returncode == 0, r.stderr
+    left = sorted(p.name for p in logs.glob("block01-*.log"))
+    assert len(left) == 3
+    assert "block01-20260100-000000-0.log" not in left    # the oldest went
+
+
+def test_a_closed_reader_after_start_does_not_reach_the_app(tmp_path):
+    """The real failure: the reader of the launch pipe goes away after the
+    start. With the output routed to the log, writes keep working."""
+    proc = subprocess.Popen(
+        ["bash", "-c", f'. "{LAUNCH}"\nSTATE_DIR="{tmp_path}/state"\nroute_output\n'
+                       'read -r _go\nfor i in 1 2 3; do echo after-lock-$i; done\necho done'],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=dict(os.environ, BLOCK01_LAUNCH_SOURCED="1"))
+    proc.stdout.close()                                 # the desktop's reader is gone
+    proc.stderr.close()
+    proc.stdin.write(b"go\n")
+    proc.stdin.close()
+    assert proc.wait(timeout=30) == 0
+    text = next((tmp_path / "state" / "logs").glob("block01-*.log")).read_text()
+    assert "after-lock-3" in text and "done" in text

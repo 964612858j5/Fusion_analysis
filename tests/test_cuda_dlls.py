@@ -1,5 +1,7 @@
-"""`core/cuda_dlls.register` (Windows plan W1b): torch's `lib` folder made
-findable for CuPy's NVRTC before CuPy is first used; nothing off Windows."""
+"""`core/cuda_dlls.register`: CUDA 12's NVRTC made findable for CuPy before
+CuPy is first used -- torch's `lib` folder on Windows (plan W1b), the
+nvidia-cuda-nvrtc-cu12 wheel on Linux; nothing elsewhere."""
+import ctypes
 import importlib.util
 import os
 import sys
@@ -8,9 +10,12 @@ import pytest
 
 from block01.core import cuda_dlls
 
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
 
-@pytest.mark.skipif(os.name == "nt", reason="the POSIX no-op")
-def test_nothing_happens_off_windows(monkeypatch):
+
+@pytest.mark.skipif(os.name == "nt" or sys.platform.startswith("linux"),
+                    reason="the no-op off Windows and Linux")
+def test_nothing_happens_elsewhere(monkeypatch):
     monkeypatch.setattr(cuda_dlls, "_done", False)
     path = os.environ.get("PATH", "")
     assert cuda_dlls.register() == ""
@@ -34,4 +39,34 @@ def test_windows_registers_torch_lib_once(monkeypatch):
     monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
     lib = cuda_dlls.register()
     assert lib and lib.lower() in os.environ["PATH"].lower()
+    assert cuda_dlls.register() == ""                       # the second call: nothing
+
+
+@linux_only
+def test_linux_leaves_a_system_nvrtc_alone(monkeypatch):
+    monkeypatch.setattr(cuda_dlls, "_done", False)
+    monkeypatch.setattr(cuda_dlls, "_system_nvrtc", lambda: True)
+    monkeypatch.setattr(cuda_dlls, "_wheel_nvrtc", lambda: pytest.fail("the wheel was looked up"))
+    assert cuda_dlls.register() == ""
+
+
+@linux_only
+def test_linux_without_the_wheel_does_nothing(monkeypatch):
+    monkeypatch.setattr(cuda_dlls, "_done", False)
+    monkeypatch.setattr(cuda_dlls, "_system_nvrtc", lambda: False)
+    monkeypatch.setattr(cuda_dlls, "_wheel_nvrtc", lambda: "")
+    assert cuda_dlls.register() == ""
+
+
+@linux_only
+def test_linux_loads_the_wheel_nvrtc_once(monkeypatch):
+    lib = cuda_dlls._wheel_nvrtc()
+    if not lib:
+        pytest.skip("no nvidia-cuda-nvrtc-cu12 wheel")
+    assert os.path.basename(lib) == cuda_dlls.NVRTC_SONAME
+    assert os.path.dirname(lib).endswith(os.path.join("cuda_nvrtc", "lib"))
+    monkeypatch.setattr(cuda_dlls, "_done", False)
+    monkeypatch.setattr(cuda_dlls, "_system_nvrtc", lambda: False)
+    assert cuda_dlls.register() == os.path.dirname(lib)
+    ctypes.CDLL(cuda_dlls.NVRTC_SONAME)                     # now found by name, as CuPy asks
     assert cuda_dlls.register() == ""                       # the second call: nothing

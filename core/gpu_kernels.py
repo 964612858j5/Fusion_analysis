@@ -66,7 +66,7 @@ import numpy as np
 
 from . import cuda_dlls
 
-cuda_dlls.register()                    # Windows: NVRTC from torch's folder
+cuda_dlls.register()                    # NVRTC 12: torch's folder (Windows), the wheel (Linux)
 
 try:                                    # CuPy is optional: the CPU path is
     import cupy as cp                   # the contract for machines without it

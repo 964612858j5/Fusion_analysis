@@ -878,7 +878,7 @@ def test_tools_write_to_the_log_not_the_terminal(tmp_path):
 
 def test_the_conda_part_is_conda_forge_only_and_pip_says_nothing_of_path():
     creates = [l for l in SH.splitlines() if " create -y -q -p " in l]
-    assert len(creates) == 2 and all("--override-channels" in l for l in creates)
+    assert len(creates) == 3 and all("--override-channels" in l for l in creates)   # + the CUDA repair
     pips = [l for l in SH.splitlines() if "-m pip install" in l]
     assert pips and all("--no-warn-script-location" in l for l in pips), pips
 
@@ -983,3 +983,272 @@ def test_adding_mesmer_takes_the_install_lock():
     body = SH[SH.index("mesmer_only() {"):SH.index("usage()")]
     assert 'exec 9>"$ROOT/.install.lock"' in body and "flock -n 9 ||" in body
     assert body.index("flock -n 9") < body.index("ensure_mesmer")
+
+
+# ── CUDA: tried, asked, repaired (owner ruling 2026-12-16, plan §2.9) ──────
+def _fake_mamba(tmp_path):
+    """A micromamba that only makes the prefix it is given (and says so)."""
+    fake = tmp_path / "fake-mamba"
+    fake.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -p ] && { mkdir -p "$2/targets/x86_64-linux/lib"; '
+                    'echo MAMBA-CREATED >> "$2/../created"; }; shift; done\n')
+    fake.chmod(0o755)
+    return fake
+
+
+def _cuda(tmp_path, probes, extra="", repair=""):
+    """ensure_cuda with stubbed probes; PROBES is bash defining probe_torch/probe_cupy etc."""
+    (tmp_path / "state" / "run").mkdir(parents=True, exist_ok=True)
+    body = f'''ROOT="{tmp_path}/root"; STATE_DIR="{tmp_path}/state"; PY=python3; MAMBA="{_fake_mamba(tmp_path)}"
+LOG="{tmp_path}/install.log"; REPAIR_CUDA="{repair}"
+nvsmi_state() {{ echo "ok 595.112.07"; }}; gpu_devices() {{ echo yes; }}
+{probes}
+{extra}
+ensure_cuda
+echo "CUDA_DIR=$CUDA_DIR LIB=$CUDA_LIB_DIR NOTE=$CUDA_NOTE"'''
+    return subprocess.run(["setsid", "bash", "-c", f'. "{INSTALL}"\n{body}'], capture_output=True, text=True,
+                          env=_clean_cuda_env(), timeout=60, stdin=subprocess.DEVNULL)
+
+
+def _clean_cuda_env(**more):
+    """The test process's environment without CUDA variables (the installer
+    takes its start-up values when it is sourced)."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("CUDA_PATH", "CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES", "LD_LIBRARY_PATH")}
+    return dict(env, BLOCK01_INSTALL_SOURCED="1", **more)
+
+
+GPU_OK = 'probe_torch() { echo "ok RTX"; }; probe_cupy() { echo ok; }'
+CUPY_BROKEN = ('probe_torch() { echo "ok RTX"; }; '
+               'probe_cupy() { case "${LD_LIBRARY_PATH:-}" in *targets/x86_64-linux/lib*) echo ok ;; '
+               '*) echo "fail libnvrtc.so.12: cannot open" ;; esac; }')
+
+
+def test_the_preflight_no_longer_guesses_cuda_from_a_toolkit():
+    assert "no CUDA toolkit found" not in SH and "will run on the CPU (slow)\")" not in SH
+
+
+def test_working_cuda_asks_nothing_and_installs_nothing(tmp_path):
+    r = _cuda(tmp_path, GPU_OK)
+    assert r.returncode == 0, r.stderr
+    assert "works on the GPU (RTX)" in r.stdout and "unusable" not in r.stdout + r.stderr
+    assert not (tmp_path / "root" / "cuda").exists() and r.stdout.rstrip().endswith("NOTE=")
+
+
+def test_broken_cupy_without_a_terminal_needs_an_answer(tmp_path):
+    r = _cuda(tmp_path, CUPY_BROKEN)
+    assert r.returncode == 1 and "no terminal to ask" in r.stderr and "--repair-cuda" in r.stderr
+    assert "CUDA is currently unusable" in r.stderr and "background correction (Step0) runs on the CPU" in r.stdout
+    assert not (tmp_path / "root" / "cuda").exists()
+
+
+def test_repair_cuda_installs_the_toolkit_and_uses_its_libraries_only_when_needed(tmp_path):
+    r = _cuda(tmp_path, CUPY_BROKEN, repair="yes")
+    assert r.returncode == 0, r.stderr
+    prefix = next((tmp_path / "root" / "cuda").glob("cuda12.1-????????"))
+    assert (prefix.parent / (prefix.name + ".owner")).is_file()
+    assert (prefix / ".block01_install_ok").is_file() and (prefix / ".block01_needs_ld").is_file()
+    assert "CUDA works on the GPU now" in r.stdout
+    assert f"CUDA_DIR={prefix}/targets/x86_64-linux LIB={prefix}/targets/x86_64-linux/lib" in r.stdout
+    # CUDA_PATH alone is enough: no library path
+    r = _cuda(tmp_path / "b", 'probe_torch() { echo "ok RTX"; }; '
+              'probe_cupy() { [ -n "${CUDA_PATH:-}" ] && echo ok || echo "fail no headers"; }', repair="yes")
+    assert r.returncode == 0, r.stderr
+    prefix = next((tmp_path / "b" / "root" / "cuda").glob("cuda12.1-????????"))
+    assert not (prefix / ".block01_needs_ld").exists() and "LIB= " in r.stdout
+
+
+def test_a_repair_that_does_not_help_stops_and_leaves_no_record(tmp_path):
+    r = _cuda(tmp_path, 'probe_torch() { echo "ok RTX"; }; probe_cupy() { echo "fail still broken"; }', repair="yes")
+    assert r.returncode == 1 and "still does not work after the repair" in r.stderr
+    assert not (tmp_path / "state" / "install.env").exists()
+
+
+def test_declining_the_repair_goes_on_for_the_cpu_and_says_how_to_repair_later(tmp_path):
+    r = _cuda(tmp_path, CUPY_BROKEN, repair="no")
+    assert r.returncode == 0, r.stderr
+    assert "CUDA not repaired" in r.stderr and "--repair-cuda" in r.stdout
+    assert not (tmp_path / "root" / "cuda").exists()
+
+
+def test_declining_on_the_terminal(tmp_path):
+    if shutil.which("script") is None:
+        pytest.skip("needs script(1) for a terminal")
+    (tmp_path / "state" / "run").mkdir(parents=True)
+    body = f'''ROOT="{tmp_path}/root"; STATE_DIR="{tmp_path}/state"; PY=python3
+MAMBA="{_fake_mamba(tmp_path)}"; nvsmi_state() {{ echo "ok 595.112.07"; }}
+{CUPY_BROKEN}
+ensure_cuda; echo "DONE NOTE=$CUDA_NOTE"'''
+    cmd = f'. "{INSTALL}"\n{body}'
+    import sys
+    argv = (["script", "-q", "/dev/null", "bash", "-c", cmd] if sys.platform == "darwin"
+            else ["script", "-qec", f"bash -c {shlex.quote(cmd)}", "/dev/null"])
+    r = subprocess.run(argv, capture_output=True, text=True, input="n\n", env=_clean_cuda_env(), timeout=60)
+    out = r.stdout + r.stderr
+    assert "Repair it now? [Y/n]" in out and "DONE NOTE=CUDA is not fully used" in out
+    assert not (tmp_path / "root" / "cuda").exists()
+    # Ctrl+D (the input ends) is not a yes
+    r = subprocess.run(argv, capture_output=True, text=True, input="", env=_clean_cuda_env(), timeout=60)
+    out = r.stdout + r.stderr
+    assert "the input ended" in out and "DONE" not in out and not (tmp_path / "root" / "cuda").exists()
+
+
+@pytest.mark.parametrize("smi,expect", [("ok 470.256.02", "older than 525.60.13"),
+                                        ("error NVIDIA-SMI has failed", "driver does not answer")])
+def test_a_driver_cause_is_explained_never_repaired(tmp_path, smi, expect):
+    r = _cuda(tmp_path, 'probe_torch() { echo "fail no CUDA GPUs are available"; }; probe_cupy() { echo "fail x"; }',
+              extra=f'nvsmi_state() {{ echo "{smi}"; }}; sudo() {{ echo SUDO-RAN; }}', repair="yes")
+    assert r.returncode == 0, r.stderr
+    assert expect in r.stderr and "sudo ubuntu-drivers install" in r.stdout and "reboots" in r.stdout
+    assert "SUDO-RAN" not in r.stdout and not (tmp_path / "root" / "cuda").exists()
+    assert "the GPU is not used" in r.stdout
+
+
+def test_a_hidden_gpu_is_named_not_blamed_on_the_driver(tmp_path):
+    r = _cuda(tmp_path, 'probe_torch() { echo "fail no device"; }; probe_cupy() { echo "fail x"; }',
+              extra='export CUDA_VISIBLE_DEVICES=""', repair="yes")
+    assert r.returncode == 0 and "CUDA_VISIBLE_DEVICES='' hides the GPU" in r.stderr
+    assert "driver" not in r.stderr and not (tmp_path / "root" / "cuda").exists()
+
+
+def test_no_gpu_installs_nothing_and_asks_nothing(tmp_path):
+    r = _cuda(tmp_path, 'probe_torch() { echo "fail no CUDA"; }; probe_cupy() { echo "fail x"; }',
+              extra='nvsmi_state() { echo absent; }; gpu_devices() { echo no; }')
+    assert r.returncode == 0 and "no NVIDIA GPU visible" in r.stdout and "unusable" not in r.stderr
+
+
+def test_a_later_run_reuses_the_repaired_toolkit_without_asking(tmp_path):
+    assert _cuda(tmp_path, CUPY_BROKEN, repair="yes").returncode == 0
+    (tmp_path / "root" / "cuda" / "created").unlink()
+    r = _cuda(tmp_path, CUPY_BROKEN)                      # no flag, no terminal: would stop if it asked
+    assert r.returncode == 0, r.stderr
+    assert "works on the GPU (RTX)" in r.stdout and not (tmp_path / "root" / "cuda" / "created").exists()
+
+
+def test_a_foreign_cuda_prefix_is_refused_and_left_untouched(tmp_path):
+    (tmp_path / "state" / "run").mkdir(parents=True)
+    r = _bash(INSTALL, f'ROOT="{tmp_path}/root"; echo "$(cuda_prefix)"')
+    prefix = pathlib.Path(r.stdout.strip())
+    prefix.mkdir(parents=True)
+    (prefix / "mine.txt").write_text("user file")
+    r = _cuda(tmp_path, CUPY_BROKEN, repair="yes")
+    assert r.returncode == 1 and "not created by this installer" in r.stderr
+    assert (prefix / "mine.txt").read_text() == "user file"
+
+
+def test_an_interrupted_cuda_repair_is_made_again(tmp_path):
+    r = _bash(INSTALL, f'ROOT="{tmp_path}/root"; echo "$(cuda_prefix)"')
+    prefix = pathlib.Path(r.stdout.strip())
+    prefix.mkdir(parents=True)
+    (prefix / "half").write_text("x")
+    prefix.with_name(prefix.name + ".owner").write_text("created by the installer")
+    r = _cuda(tmp_path, CUPY_BROKEN, repair="yes")
+    assert r.returncode == 0, r.stderr
+    assert "stopped half-way" in r.stdout and not (prefix / "half").exists()
+    assert (prefix / ".block01_install_ok").is_file()
+
+
+def test_the_record_and_app_env_carry_the_repaired_cuda(tmp_path):
+    lib = tmp_path / "cu" / "targets" / "x86_64-linux" / "lib"
+    r = subprocess.run(["bash", "-c", f'''. "{INSTALL}"
+ROOT="{tmp_path}"; CUDA_DIR="{lib.parent}"; CUDA_LIB_DIR="{lib}"; app_env; app_env
+echo "LD=$LD_LIBRARY_PATH CP=$CUDA_PATH"
+CUDA_DIR=""; CUDA_LIB_DIR=""; app_env; echo "AFTER LD=$LD_LIBRARY_PATH CP=${{CUDA_PATH-unset}}"'''],
+                       capture_output=True, text=True, env=_clean_cuda_env(LD_LIBRARY_PATH="/opt/other"))
+    assert f"LD={lib}:/opt/other CP={lib.parent}" in r.stdout          # once, in front, not twice
+    assert "AFTER LD=/opt/other CP=unset" in r.stdout                  # set aside: nothing left behind
+    state = tmp_path / "state"
+    state.mkdir()
+    env = tmp_path / "env"
+    env.mkdir()
+    r = _bash(INSTALL, f'''ROOT="{tmp_path}"; STATE_DIR="{state}"; ENV_PREFIX="{env}"; SD_PREFIX=""
+CUDA_DIR="{lib.parent}"; CUDA_LIB_DIR="{lib}"; LOG=/dev/null; write_record''')
+    assert r.returncode == 0, r.stderr
+    rec = (state / "install.env").read_text()
+    assert f"export CUDA_PATH={lib.parent}" in rec
+    assert f"export LD_LIBRARY_PATH={lib}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" in rec   # the launch-time one kept
+    r = subprocess.run(["bash", "-c", f'. "{state}/install.env"; echo "$LD_LIBRARY_PATH"'], capture_output=True,
+                       text=True, env=dict(os.environ, LD_LIBRARY_PATH="/at/launch"))
+    assert r.stdout.strip() == f"{lib}:/at/launch"
+
+
+def test_the_two_cuda_answers_exclude_each_other():
+    r = _bash(INSTALL, "main --repair-cuda --no-repair-cuda")
+    assert r.returncode == 2
+
+
+def _cuda_prefix_of(tmp_path):
+    return pathlib.Path(_bash(INSTALL, f'ROOT="{tmp_path}/root"; echo "$(cuda_prefix)"').stdout.strip())
+
+
+def test_an_earlier_repair_that_fails_again_is_kept_not_removed(tmp_path):
+    assert _cuda(tmp_path, CUPY_BROKEN, repair="yes").returncode == 0
+    prefix = _cuda_prefix_of(tmp_path)
+    (prefix / "toolkit-file").write_text("kept")
+    r = _cuda(tmp_path, 'probe_torch() { echo "ok RTX"; }; probe_cupy() { echo "fail broken again"; }', repair="yes")
+    assert r.returncode == 1 and "still does not work after the repair" in r.stderr
+    assert (prefix / "toolkit-file").read_text() == "kept" and (prefix / ".block01_install_ok").is_file()
+    assert (prefix / ".block01_needs_ld").is_file()                    # as the earlier run left it
+
+
+def test_a_repair_stopped_before_its_retest_is_used_without_asking(tmp_path):
+    prefix = _cuda_prefix_of(tmp_path)
+    (prefix / "targets" / "x86_64-linux" / "lib").mkdir(parents=True)
+    prefix.with_name(prefix.name + ".owner").write_text("created by the installer")
+    (prefix / ".block01_env_ok").write_text("built")
+    (prefix / ".block01_needs_ld").touch()
+    r = _cuda(tmp_path, CUPY_BROKEN)                      # no flag, no terminal: would stop if it asked
+    assert r.returncode == 0, r.stderr
+    assert "works on the GPU" in r.stdout and (prefix / ".block01_install_ok").is_file()
+
+
+def test_declining_after_an_earlier_repair_restores_the_start_up_cuda_variables(tmp_path):
+    assert _cuda(tmp_path, CUPY_BROKEN, repair="yes").returncode == 0     # a toolkit with its libraries
+    r = _cuda(tmp_path, 'probe_torch() { echo "ok RTX"; }; probe_cupy() { echo "fail broken again"; }',
+              extra='trap \'echo "ENV LD=${LD_LIBRARY_PATH-unset} CP=${CUDA_PATH-unset}"\' EXIT', repair="no")
+    assert r.returncode == 0, r.stderr
+    assert "CUDA_DIR= LIB= " in r.stdout and "ENV LD=unset CP=unset" in r.stdout   # self-test = record
+    assert "segmentation uses the GPU" in r.stdout
+
+
+def test_the_repair_hint_names_a_chosen_root(tmp_path):
+    r = _cuda(tmp_path, CUPY_BROKEN, repair="no")
+    assert f"install_block01.sh --root {tmp_path}/root --repair-cuda" in r.stdout
+    r = _cuda(tmp_path / "d", CUPY_BROKEN, repair="no", extra='DEFAULT_ROOT="$ROOT"')
+    assert "install_block01.sh --repair-cuda" in r.stdout
+
+
+def test_torch_naming_the_driver_is_a_driver_cause_even_without_nvidia_smi(tmp_path):
+    r = _cuda(tmp_path, 'probe_torch() { echo "fail The NVIDIA driver on your system is too old"; }; '
+                        'probe_cupy() { echo "fail x"; }',
+              extra='nvsmi_state() { echo absent; }; gpu_devices() { echo yes; }', repair="yes")
+    assert r.returncode == 0 and "torch reports a driver problem" in r.stderr
+    assert not (tmp_path / "root" / "cuda").exists()
+
+
+def test_nvidia_smi_that_prints_no_gpu_is_an_error(tmp_path):
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "nvidia-smi").write_text("#!/bin/sh\nexit 0\n")
+    (fake / "nvidia-smi").chmod(0o755)
+    r = _bash(INSTALL, "nvsmi_state", env={"PATH": f"{fake}:{os.environ['PATH']}"})
+    assert r.stdout.strip() == "error it printed no GPU"
+
+
+def test_the_launcher_starts_the_app_with_the_repaired_cuda(tmp_path):
+    co, state = _launcher_checkout(tmp_path)
+    (state / "pkg" / "block01").symlink_to(co)
+    prefix = tmp_path / "env"
+    (prefix / "bin").mkdir(parents=True)
+    py = prefix / "bin" / "python"
+    py.write_text('#!/bin/sh\n[ "$1" = -c ] && { echo; exit 0; }\necho "APP CP=$CUDA_PATH LD=$LD_LIBRARY_PATH"\n')
+    py.chmod(0o755)
+    (prefix / ".block01_install_ok").write_text("core 0.2.1")
+    lib = tmp_path / "cu" / "targets" / "x86_64-linux" / "lib"
+    _record(state, co, prefix)
+    with open(state / "install.env", "a") as f:          # the two lines write_record writes (tested above)
+        f.write(f"export CUDA_PATH={lib.parent}\nexport LD_LIBRARY_PATH={lib}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\n")
+    r = subprocess.run(["bash", str(co / "scripts" / "block01")], capture_output=True, text=True, timeout=60,
+                       env={k: v for k, v in _clean_cuda_env(LD_LIBRARY_PATH="/at/launch").items()
+                            if k != "BLOCK01_INSTALL_SOURCED"})
+    assert r.returncode == 0, r.stderr
+    assert f"APP CP={lib.parent} LD={lib}:/at/launch" in r.stdout

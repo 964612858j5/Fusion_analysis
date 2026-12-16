@@ -5,6 +5,7 @@
 #                                   [--models DIR] [--accept-model-licences]
 #                                   [--mesmer-url URL] [--mesmer-zip FILE]
 #                                   [--no-spatialdata] [--older-qt]
+#                                   [--repair-cuda | --no-repair-cuda]
 #   bash scripts/install_block01.sh --mesmer-only [--mesmer-url URL | --mesmer-zip FILE
 #                                   | --models DIR] [--accept-model-licences]
 #
@@ -14,6 +15,14 @@
 # a folder (--models DIR/mesmer_multiplex_segmentation), each checked file
 # by file against models.json. None works: the install finishes without
 # Mesmer and says how to add it later (--mesmer-only).
+#
+# CUDA (owner ruling 2026-12-16, docs/v17_install_plan.md §2.9): after the
+# environment is installed, torch and CuPy are tried on the GPU. When CUDA
+# does not work the installer says why and asks before repairing it itself
+# (a user-space CUDA 12.1 toolkit under the root, envs/cuda_toolkit);
+# --repair-cuda / --no-repair-cuda answer without a terminal. A broken or
+# too old driver is not repaired (administrator, reboot): it says why and
+# what to do.
 #
 # Linux x86_64 + NVIDIA, glibc 2.28 or newer. Below glibc 2.34 the interface
 # gets PySide6 6.9.3 (the last release built for it) in an environment of its
@@ -32,6 +41,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SPEC="$REPO/envs/fusion_mesmer"
 SD_SPEC="$REPO/envs/block01_spatialdata"      # Step4's SpatialData export (its own NumPy 2 stack)
+CUDA_SPEC="$REPO/envs/cuda_toolkit"           # the CUDA 12.1 parts CuPy needs, installed only on repair
 MANIFEST="$SPEC/models.json"
 OLDER_PINS="$SPEC/requirements-pip-older-linux.txt"   # the Qt pins below glibc 2.34
 WHEELS_LOCK="$REPO/native/fusion_viewer_core/wheels.lock"
@@ -64,6 +74,11 @@ declare -A MODEL_VAR=(
 ORIGINAL_MODELS=(cellpose_cpsam stardist_2D_versatile_fluo mesmer_multiplex_segmentation)
 
 ROOT="${HOME}/.local/share/block01"
+DEFAULT_ROOT=$ROOT
+# the CUDA variables the installer was started with: app_env builds from
+# these each time, so a toolkit set aside later leaves nothing behind
+BASE_CUDA_PATH_SET=${CUDA_PATH+x}; BASE_CUDA_PATH=${CUDA_PATH:-}
+BASE_LD_SET=${LD_LIBRARY_PATH+x}; BASE_LD=${LD_LIBRARY_PATH:-}
 CHECK_ONLY=0
 BUILD_CORE=0
 NO_SPATIALDATA=0
@@ -78,7 +93,11 @@ MESMER_ONLY=0                              # 1: add Mesmer to an existing instal
 MESMER_MISSING=0                           # 1: no source worked; the install goes on without it
 ACCEPT_LICENCES=0
 STEP="start"
-CUDA_DIR=""
+CUDA_DIR=""            # CUDA_PATH for CuPy: a system toolkit, or the repaired one
+CUDA_LIB_DIR=""        # put in front of LD_LIBRARY_PATH: the repaired toolkit's CUDA libraries, if needed
+REPAIR_CUDA=""         # "": ask; yes (--repair-cuda); no (--no-repair-cuda)
+CUDA_NOTE=""           # what the last lines say when the GPU is not used
+CUDA_MIN_DRIVER="525.60.13"   # the oldest driver CUDA 12.1 runs on (its release notes)
 
 # ── output ────────────────────────────────────────────────────────────────
 # Backlog 23 (user ruling 2026-11-15): the terminal shows one line per step
@@ -264,11 +283,17 @@ free_gb() { df -Pk "$(nearest_dir "$1")" | awk 'NR==2 {printf "%d", $4/1048576}'
 
 # the CUDA toolkit CuPy would use: CUDA_PATH, then nvcc on PATH, then /usr/local/cuda
 resolve_cuda() {
-    if [ -n "${CUDA_PATH:-}" ] && [ -d "$CUDA_PATH" ]; then echo "$CUDA_PATH"; return; fi
+    if [ -n "$BASE_CUDA_PATH" ] && [ -d "$BASE_CUDA_PATH" ]; then echo "$BASE_CUDA_PATH"; return; fi
     local nvcc; nvcc=$(command -v nvcc 2>/dev/null || true)
     if [ -n "$nvcc" ]; then dirname "$(dirname "$(readlink -f "$nvcc")")"; return; fi
     [ -d /usr/local/cuda ] && { readlink -f /usr/local/cuda; return; }
     echo ""
+}
+
+# driver_too_old VERSION: 0 when VERSION (e.g. 470.256.02) is older than CUDA_MIN_DRIVER
+driver_too_old() {
+    [ -n "$1" ] || return 1
+    [ "$1" != "$CUDA_MIN_DRIVER" ] && [ "$(printf '%s\n%s\n' "$1" "$CUDA_MIN_DRIVER" | sort -V | head -n1)" = "$1" ]
 }
 
 # the system libraries the Qt binding needs for its window (xcb) and offscreen
@@ -353,25 +378,25 @@ preflight() {
         drv=${drv%%$'\n'*}
         if [ -n "$drv" ]; then
             facts+=("${drv#*, } (driver ${drv%%,*})")
-            local major=${drv%%.*}
-            if [ "${major:-0}" -lt 535 ] 2>/dev/null; then
-                warnings+=("NVIDIA driver older than the verified 535: GPU engines are untested on it")
+            if driver_too_old "${drv%%,*}"; then
+                warnings+=("NVIDIA driver ${drv%%,*} is older than $CUDA_MIN_DRIVER, the oldest CUDA 12.1 runs on: the GPU will not be used")
             fi
         else
-            warnings+=("nvidia-smi present, no GPU answered: the engines may run on the CPU (slow)")
+            notes+=("nvidia-smi present, no GPU answered: CUDA is tested after the environment is installed")
         fi
     else
-        warnings+=("no nvidia-smi: segmentation engines and background correction will run on the CPU (slow)")
+        log "no nvidia-smi: CUDA is tested after the environment is installed"
     fi
+    # a system toolkit is only a fact for the log: whether CUDA works is
+    # tried after the environment is installed (ensure_cuda), not guessed here
     CUDA_DIR=$(resolve_cuda)
     if [ -n "$CUDA_DIR" ]; then
         local cv; cv=$(grep -m1 -oE '"version" *: *"[0-9.]+"' "$CUDA_DIR/version.json" 2>/dev/null) || cv=""
         cv=$(printf '%s' "$cv" | grep -oE '[0-9][0-9.]*' || true)
         facts+=("CUDA ${cv:-(version unknown)}")
         log "CUDA: $CUDA_DIR ${cv:+(version $cv)} (what GPU background correction compiles against)"
-        case "$cv" in 12.2*|"") ;; *) warnings+=("CUDA $cv: verified with CUDA 12.2 headers; others are checked by the GPU test of the self-test") ;; esac
     else
-        warnings+=("no CUDA toolkit found (CUDA_PATH, nvcc, /usr/local/cuda): background correction will use the CPU")
+        log "CUDA: no system toolkit (CUDA_PATH, nvcc, /usr/local/cuda); CuPy uses the NVRTC wheel"
     fi
     # only the work still to do: no environment space for a finished or
     # built one, no model space once cpsam (1.2 of the 1.4 GB) is in place
@@ -975,8 +1000,255 @@ app_env() {
     export MPLCONFIGDIR="$ROOT/cache/matplotlib"     # matplotlib's config + font cache
     local key
     for key in "${!MODEL_VAR[@]}"; do export "${MODEL_VAR[$key]}=$(model_dir "$key")"; done
-    if [ -n "$CUDA_DIR" ]; then export CUDA_PATH="$CUDA_DIR"; fi
+    # CUDA_PATH and LD_LIBRARY_PATH from the start-up values each time (a
+    # toolkit set aside leaves nothing behind); the repaired toolkit's CUDA
+    # libraries go in front of the start-up library path, once
+    if [ -n "$CUDA_DIR" ]; then export CUDA_PATH="$CUDA_DIR"
+    elif [ -n "$BASE_CUDA_PATH_SET" ]; then export CUDA_PATH="$BASE_CUDA_PATH"
+    else unset CUDA_PATH; fi
+    if [ -n "$CUDA_LIB_DIR" ]; then export LD_LIBRARY_PATH="$CUDA_LIB_DIR${BASE_LD:+:$BASE_LD}"
+    elif [ -n "$BASE_LD_SET" ]; then export LD_LIBRARY_PATH="$BASE_LD"
+    else unset LD_LIBRARY_PATH; fi
     mkdir -p "$KERAS_HOME"
+}
+
+# ── 5a. CUDA (owner ruling 2026-12-16, docs/v17_install_plan.md §2.9) ─────
+# Tried, not guessed: torch and CuPy each in a new Python process (torch
+# would preload CUDA libraries and hide a CuPy problem). When CUDA does not
+# work: a driver cause, or a GPU hidden from the session, is explained --
+# never repaired (an administrator, a reboot); anything else is offered a
+# repair, asked once, done once, tried again once. The repair is a
+# user-space CUDA 12.1 toolkit (envs/cuda_toolkit) in
+# <root>/cuda/cuda12.1-<lock8>, with the environments' prefix states; a
+# later run finds it and uses it without asking.
+cuda_lock_id() { sha256sum < "$CUDA_SPEC/conda-linux-64.lock" | cut -c1-8; }
+cuda_prefix() { echo "$ROOT/cuda/cuda12.1-$(cuda_lock_id)"; }
+
+# use_cuda_prefix PREFIX: CUDA_PATH from PREFIX, and its CUDA libraries when
+# that alone was not enough (marker written by repair_cuda)
+use_cuda_prefix() {
+    CUDA_DIR="$1/targets/x86_64-linux"
+    if [ -f "$1/.block01_needs_ld" ]; then CUDA_LIB_DIR="$CUDA_DIR/lib"; else CUDA_LIB_DIR=""; fi
+}
+
+# probe_torch -> "ok GPU-NAME" | "fail REASON": a tensor on the GPU, synchronised
+probe_torch() {
+    local r
+    r=$(cd "$STATE_DIR/run" && "$PY" -c '
+import sys
+def first(e):
+    return ((str(e).strip().splitlines() or [type(e).__name__])[0])[:200]
+try:
+    import torch
+    if not torch.cuda.is_available():
+        try:
+            torch.cuda.init()
+            why = "torch.cuda.is_available() is False"
+        except Exception as e:
+            why = first(e)
+        print("fail", why)
+        sys.exit()
+    x = torch.ones((16, 16), device="cuda")
+    float((x * 2).sum())
+    torch.cuda.synchronize()
+    print("ok", torch.cuda.get_device_name(0))
+except Exception as e:
+    print("fail", first(e))
+' 2>>"$STATE_DIR/run/cudacheck.err" | tail -n1) || true
+    echo "${r:-fail the torch check did not run (its error output: $STATE_DIR/run/cudacheck.err)}"
+}
+
+# probe_cupy -> "ok" | "fail REASON": background correction's own smoke test
+# (core/bg_correction.py: CuPy compiles and runs its kernels)
+probe_cupy() {
+    local r
+    r=$(cd "$STATE_DIR/run" && PYTHONPATH="$STATE_DIR/pkg" "$PY" -c '
+from block01.core import bg_correction as b
+if b.GPU_MORPH_AVAILABLE:
+    print("ok")
+else:
+    why = b.CUCIM_IMPORT_ERROR or b.RUNTIME_KERNEL_ERROR or str(b.GPU_MORPH_SMOKE_TEST)
+    print("fail", (why.strip().splitlines() or ["?"])[0][:200])
+' 2>>"$STATE_DIR/run/cudacheck.err" | tail -n1) || true
+    echo "${r:-fail the CuPy check did not run (its error output: $STATE_DIR/run/cudacheck.err)}"
+}
+
+# nvsmi_state -> "ok DRIVER" | "error MESSAGE" | "absent"
+nvsmi_state() {
+    command -v nvidia-smi >/dev/null || { echo absent; return; }
+    local o
+    if o=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>&1) && [ -n "${o%%$'\n'*}" ]; then
+        echo "ok ${o%%$'\n'*}"
+    else
+        echo "error $(printf '%s' "${o:-it printed no GPU}" | head -n1 | cut -c1-160)"
+    fi
+}
+# gpu_devices -> yes when the kernel shows an NVIDIA device to this session
+gpu_devices() { if ls /dev/nvidia[0-9]* >/dev/null 2>&1; then echo yes; else echo no; fi; }
+# cuda_hidden -> the variable that hides every GPU from this session, or ""
+cuda_hidden() {
+    if [ -n "${CUDA_VISIBLE_DEVICES+x}" ]; then
+        case "$CUDA_VISIBLE_DEVICES" in ""|-1|none|NoDevFiles) echo "CUDA_VISIBLE_DEVICES='$CUDA_VISIBLE_DEVICES'"; return ;; esac
+    fi
+    case "${NVIDIA_VISIBLE_DEVICES:-}" in void|none) echo "NVIDIA_VISIBLE_DEVICES='$NVIDIA_VISIBLE_DEVICES'" ;; esac
+}
+
+# cuda_diagnose: CUDA_CAUSE = ok | nogpu | hidden | driver | cupy | unknown,
+# CUDA_WHY the sentence for it, CUDA_TORCH / CUDA_CUPY what the probes said
+CUDA_CAUSE=""; CUDA_WHY=""; CUDA_TORCH=""; CUDA_CUPY=""
+cuda_diagnose() {
+    CUDA_TORCH=$(probe_torch); CUDA_CUPY=$(probe_cupy)
+    log "CUDA probe: torch: $CUDA_TORCH; CuPy: $CUDA_CUPY"
+    if [ "${CUDA_TORCH%% *}" = ok ] && [ "$CUDA_CUPY" = ok ]; then
+        CUDA_CAUSE=ok; CUDA_WHY=${CUDA_TORCH#ok }; return
+    fi
+    if [ "${CUDA_TORCH%% *}" = ok ]; then
+        CUDA_CAUSE=cupy; CUDA_WHY="CuPy cannot compile on the GPU (${CUDA_CUPY#fail })"; return
+    fi
+    local hidden smi; hidden=$(cuda_hidden); smi=$(nvsmi_state)
+    if [ -n "$hidden" ]; then
+        CUDA_CAUSE=hidden; CUDA_WHY="$hidden hides the GPU from this session"; return
+    fi
+    case "$smi" in
+        error*) CUDA_CAUSE=driver; CUDA_WHY="the NVIDIA driver does not answer (nvidia-smi: ${smi#error })"; return ;;
+        ok*) if driver_too_old "${smi#ok }"; then
+                 CUDA_CAUSE=driver; CUDA_WHY="NVIDIA driver ${smi#ok } is older than $CUDA_MIN_DRIVER, the oldest CUDA 12.1 runs on"; return
+             fi ;;
+    esac
+    # torch's own words name the driver (too old, missing, insufficient)
+    case "${CUDA_TORCH,,}" in
+        *driver*) CUDA_CAUSE=driver; CUDA_WHY="torch reports a driver problem (${CUDA_TORCH#fail })"; return ;;
+    esac
+    if [ "$smi" = absent ] && [ "$(gpu_devices)" = no ]; then
+        CUDA_CAUSE=nogpu; CUDA_WHY="no NVIDIA GPU is visible"; return
+    fi
+    CUDA_CAUSE=unknown; CUDA_WHY="CUDA does not start (torch: ${CUDA_TORCH#fail })"
+}
+
+# cuda_situation: what uses the CPU while CUDA does not work
+cuda_situation() {
+    if [ "${CUDA_TORCH%% *}" = ok ]; then echo "segmentation uses the GPU; background correction (Step0) runs on the CPU"
+    elif [ "$CUDA_CUPY" = ok ]; then echo "background correction uses the GPU; the segmentation engines run on the CPU (slow)"
+    else echo "the segmentation engines and background correction run on the CPU (slow)"; fi
+}
+
+# cuda_advice: a cause the installer does not repair -- why, the situation, what to do
+cuda_advice() {
+    local fix
+    case "$CUDA_CAUSE" in
+        hidden) fix="unset that variable (or set it to the GPU's index, e.g. 0) and run the installer again; inside a container, start it with the GPU exposed (docker run --gpus all)" ;;
+        *) fix="an administrator installs or updates the NVIDIA driver ($CUDA_MIN_DRIVER or newer; Ubuntu: sudo ubuntu-drivers install) and reboots; then run the installer again. The installer never changes drivers" ;;
+    esac
+    STEP_LABEL=""
+    warn "CUDA cannot be used: $CUDA_WHY"
+    note "situation: $(cuda_situation)"
+    note "what to do: $fix"
+    CUDA_NOTE="the GPU is not used ($CUDA_WHY): fix it as suggested under CUDA above, then run the installer again"
+}
+
+# decide_cuda_repair: 0 = repair. --repair-cuda / --no-repair-cuda, else asked
+decide_cuda_repair() {
+    case "$REPAIR_CUDA" in
+        yes) note "repairing it (--repair-cuda)"; return 0 ;;
+        no) return 1 ;;
+    esac
+    if ! { : < /dev/tty; } 2>/dev/null; then              # no controlling terminal
+        fail "CUDA does not work, and repairing it needs your answer: there is no terminal to ask." \
+             "run the installer in a terminal, or add --repair-cuda (repair it) or --no-repair-cuda (install for the CPU)"
+    fi
+    local answer
+    printf '%sCUDA is currently unusable. Repair it now? [Y/n] %s' "$C_B" "$C_0" > /dev/tty
+    if ! read -r answer < /dev/tty; then                   # Ctrl+D / the input ended: not a yes
+        log "CUDA repair: no answer (end of input)"
+        fail "no answer to the CUDA question (the input ended)." \
+             "run the installer again and answer y or n, or pass --repair-cuda / --no-repair-cuda"
+    fi
+    log "CUDA repair: answered '$answer'"
+    case "$answer" in ""|y|Y|yes|Yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+# repair_cuda PREFIX: the toolkit into PREFIX (kept when an earlier run built
+# it), tried with CUDA_PATH, then with its libraries too; stops if CUDA still
+# does not work (the record is written only at the end: it stays as it was)
+repair_cuda() {
+    local prefix=$1 state
+    STEP="5a. the CUDA repair"
+    state=$(prefix_state "$prefix")
+    log "CUDA toolkit: $prefix ($state)"
+    case "$state" in
+        foreign)
+            fail "$prefix exists but was not created by this installer; it is left untouched." \
+                 "move it away and run the installer again, or install into a new location (--root NEW_DIR)" ;;
+        interrupted)                   # half-made: made again (a complete or built one is kept)
+            case "$prefix" in "$ROOT"/cuda/cuda12.1-????????) ;; *) fail "refusing to remove $prefix (unexpected path)" "" ;; esac
+            note "an earlier CUDA repair stopped half-way: it is made again"
+            rm -rf -- "$prefix"; state=absent ;;
+    esac
+    if [ "$state" = absent ]; then
+        mkdir -p "$ROOT/cuda" "$ROOT/mamba/home"
+        printf 'created by %s\npid %s\ntime %s\ncheckout %s\n' "$0" "$$" "$(date -Is)" "$REPO" > "$prefix.owner"
+        step_begin "CUDA repair" "(CUDA 12.1 toolkit, about 130 MB)"
+        HOME="$ROOT/mamba/home" MAMBA_ROOT_PREFIX="$ROOT/mamba" CONDA_PKGS_DIRS="$ROOT/mamba/pkgs" \
+            run "$MAMBA" create -y -q -p "$prefix" --override-channels --file "$CUDA_SPEC/conda-linux-64.lock"
+        date -Is > "$prefix/.block01_env_ok"
+    else
+        step_begin "CUDA repair" "(the toolkit already in $prefix)"
+    fi
+    local had_ld=0; [ -f "$prefix/.block01_needs_ld" ] && had_ld=1
+    rm -f -- "$prefix/.block01_needs_ld"
+    use_cuda_prefix "$prefix"; app_env; cuda_diagnose
+    if [ "$CUDA_CAUSE" != ok ]; then
+        log "CUDA: CUDA_PATH alone is not enough; adding $prefix/targets/x86_64-linux/lib"
+        : > "$prefix/.block01_needs_ld"
+        use_cuda_prefix "$prefix"; app_env; cuda_diagnose
+    fi
+    if [ "$CUDA_CAUSE" = ok ]; then
+        date -Is > "$prefix/.block01_install_ok"
+        step_done "CUDA works on the GPU now ($CUDA_WHY)"
+        return
+    fi
+    # the prefix stays as an earlier run left it (the record may name it)
+    if [ "$had_ld" = 1 ]; then : > "$prefix/.block01_needs_ld"; else rm -f -- "$prefix/.block01_needs_ld"; fi
+    fail "CUDA still does not work after the repair: $CUDA_WHY (torch: $CUDA_TORCH; CuPy: $CUDA_CUPY)." \
+         "the toolkit stays in $prefix; report the log and $STATE_DIR/run/cudacheck.err, or install for the CPU with --no-repair-cuda"
+}
+
+ensure_cuda() {
+    STEP="5a. CUDA"
+    local prefix state; prefix=$(cuda_prefix); state=$(prefix_state "$prefix")
+    case "$state" in
+        complete|built)                # an earlier repair (built: it stopped before its retest)
+            use_cuda_prefix "$prefix"
+            log "CUDA: using the toolkit an earlier run installed: $prefix ($state)" ;;
+    esac
+    app_env
+    : > "$STATE_DIR/run/cudacheck.err"
+    step_quiet CUDA
+    cuda_diagnose
+    case "$CUDA_CAUSE" in
+        ok) [ "$state" != built ] || date -Is > "$prefix/.block01_install_ok"
+            step_ok CUDA "works on the GPU ($CUDA_WHY)"; return ;;
+        nogpu)
+            step_ok CUDA "no NVIDIA GPU visible: segmentation and background correction run on the CPU"
+            note "inside a container, start it with the GPU exposed (docker run --gpus all) and run the installer again"
+            return ;;
+        hidden|driver) cuda_advice; return ;;
+    esac
+    STEP_LABEL=""
+    warn "CUDA is currently unusable: $CUDA_WHY"
+    note "situation: $(cuda_situation)"
+    note "repair: a CUDA 12.1 toolkit (about 130 MB) into $prefix -- no administrator rights, nothing outside the install root changes"
+    if decide_cuda_repair; then
+        repair_cuda "$prefix"
+    else
+        # back to what the installer was started with: the self-test and the record agree
+        CUDA_DIR=$(resolve_cuda); CUDA_LIB_DIR=""; app_env
+        log "CUDA repair declined"
+        warn "CUDA not repaired: $(cuda_situation)"
+        local again="bash $REPO/scripts/install_block01.sh"
+        [ "$ROOT" = "$DEFAULT_ROOT" ] || again+=" --root $(printf '%q' "$ROOT")"
+        CUDA_NOTE="CUDA is not fully used ($CUDA_WHY): $(cuda_situation). Repair it later with: $again --repair-cuda"
+    fi
 }
 
 # convert_stardist_weights: the StarDist engine loads a torch conversion of
@@ -1100,6 +1372,8 @@ write_record() {
         printf 'export MPLCONFIGDIR=%q\n' "$ROOT/cache/matplotlib"
         for key in "${!MODEL_VAR[@]}"; do printf 'export %s=%q\n' "${MODEL_VAR[$key]}" "$(model_dir "$key")"; done
         [ -n "$CUDA_DIR" ] && printf 'export CUDA_PATH=%q\n' "$CUDA_DIR"
+        # the launch-time LD_LIBRARY_PATH is kept behind it, not the installer's
+        [ -n "$CUDA_LIB_DIR" ] && printf 'export LD_LIBRARY_PATH=%q${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\n' "$CUDA_LIB_DIR"
         if [ -n "$SD_PREFIX" ]; then printf 'export BLOCK01_SPATIALDATA_PYTHON=%q\n' "$SD_PREFIX/bin/python"; fi
     } > "$rec.tmp"
     mv -f "$rec.tmp" "$rec"
@@ -1140,7 +1414,7 @@ mesmer_only() {
     out "${C_DIM}Log: $LOG${C_0}"
 }
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; }
 
 main() {
     while [ $# -gt 0 ]; do
@@ -1155,6 +1429,8 @@ main() {
             --mesmer-only) MESMER_ONLY=1; shift ;;
             --no-spatialdata) NO_SPATIALDATA=1; shift ;;
             --older-qt) OLDER_QT=1; shift ;;
+            --repair-cuda) [ "$REPAIR_CUDA" != no ] || { usage; exit 2; }; REPAIR_CUDA=yes; shift ;;
+            --no-repair-cuda) [ "$REPAIR_CUDA" != yes ] || { usage; exit 2; }; REPAIR_CUDA=no; shift ;;
             -h|--help) usage; exit 0 ;;
             *) usage; exit 2 ;;
         esac
@@ -1172,7 +1448,7 @@ main() {
     out ""
     if [ "$MESMER_ONLY" = 1 ]; then mesmer_only; exit 0; fi
     preflight
-    [ "$CHECK_ONLY" = 0 ] || { out "check only: nothing was written"; exit 0; }
+    [ "$CHECK_ONLY" = 0 ] || { note "CUDA is tried on the GPU after the environment is installed"; out "check only: nothing was written"; exit 0; }
     # every model licence, answered once, before anything is installed
     # shellcheck disable=SC2046  # model keys are words
     confirm_licences $(models_to_license)
@@ -1191,6 +1467,7 @@ main() {
     ensure_core
     ensure_models
     ensure_alias
+    ensure_cuda
     convert_stardist_weights
     selftest
     write_record
@@ -1201,6 +1478,7 @@ main() {
         warn "Mesmer is not installed (its three methods are unavailable). Add it later with:"
         warn "   bash $REPO/scripts/install_block01.sh --mesmer-only --mesmer-zip FILE"
     fi
+    [ -z "$CUDA_NOTE" ] || warn "$CUDA_NOTE"
 }
 
 if [ -z "${BLOCK01_INSTALL_SOURCED:-}" ]; then

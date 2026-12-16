@@ -36,8 +36,11 @@ user's consent. (docs/v17_install_plan.md §4.)
      package manager (Ubuntu/Debian: `build-essential` for the compiler);
    * no NVIDIA driver or an old one: tell the user; installing a driver needs
      their decision and usually a reboot;
-   * no CUDA toolkit: GPU background correction falls back to the CPU; the
-     verified toolkit is CUDA 12.2 (point `CUDA_PATH` at it for the run);
+   * CUDA: nothing to install beforehand. The installer tries CUDA after
+     the environment is installed and, when it does not work, asks whether
+     to repair it (a user-space CUDA 12.1 toolkit under the install root);
+     pass the user's answer as `--repair-cuda` / `--no-repair-cuda`, never
+     choose for them. A driver problem it only explains (as above);
    * not enough space: ask the user where to install (`--root DIR`).
 3. Mesmer: the installer first tries DeepCell's public model storage
    (`deepcell-data.s3-us-west-1.amazonaws.com`, the address SPACEc uses; it

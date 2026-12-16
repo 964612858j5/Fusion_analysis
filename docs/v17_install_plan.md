@@ -227,10 +227,73 @@ on failure the step, the exact failing command and what to do.
    fallback), not an error; then an offscreen start of `block01` that
    prints which viewer core it accepted (import + adapter check only; not
    a rendering test, see §4).
+   (2026-12-16: the GPU smoke check is now preceded by step 5a below;
+   whether CUDA works is decided there, not by this warning.)
+5a. **CUDA, tried and repaired on consent (§2.9, owner ruling 2026-12-16).**
 7. **Install record** for this checkout: `<repo>/.block01/install.env`
    (gitignored) with the env prefix, the model and CUDA variables, the
    checkout path and the core version, written last, then the env's
    `.block01_install_ok` marker. The final line prints the start command.
+
+### 2.9 CUDA: tried, asked, repaired (owner ruling 2026-12-16; Codex Astra 6.3 review: approve with changes, all five taken)
+
+The owner: when CUDA does not work, the installer says that CUDA is
+currently unusable and asks whether to repair it; on yes it repairs and
+deploys CUDA itself -- that is never left to the user. A broken or too old
+driver (administrator, reboot) is explained -- reason, situation, suggested
+fix -- and the user fixes it.
+
+* Preflight no longer predicts CUDA: the "no CUDA toolkit found ... will
+  use the CPU" and "no nvidia-smi ... CPU" warnings are gone (a system
+  toolkit is logged only); a driver older than 525.60.13 (the oldest CUDA
+  12.1 runs on; 535 was only the verified one) is a warning.
+* Step 5a `ensure_cuda`, after the package link and before the StarDist
+  conversion and the self-test (they can stop the run first): torch (a
+  tensor on the GPU, synchronised) and CuPy (background correction's own
+  smoke test) each in a new Python process.
+* Causes: ok; no NVIDIA GPU visible (CPU, nothing installed); GPU hidden
+  (`CUDA_VISIBLE_DEVICES` / `NVIDIA_VISIBLE_DEVICES`); driver (nvidia-smi
+  fails or prints no GPU, older than 525.60.13, or torch's error names the
+  driver) -- these two are explained, never
+  repaired, the install goes on for the CPU and the last lines repeat it;
+  CuPy fails while torch works, or a GPU is there and CUDA fails for
+  another reason -- the real error, what runs on the CPU, then
+  `CUDA is currently unusable. Repair it now? [Y/n]`.
+* No terminal: `--repair-cuda` / `--no-repair-cuda` (exclusive); neither
+  -> stop and say so (as for the model licences).
+* The repair: `envs/cuda_toolkit/conda-linux-64.lock` (CUDA 12.1 nvrtc,
+  cudart, headers, cccl; conda-forge; about 130 MB) into
+  `<root>/cuda/cuda12.1-<lock8>`, with the environments' prefix states
+  (owner file first; interrupted made again; foreign refused; a complete
+  or built one is never removed -- a later run uses it, a built one gets
+  its retest without being asked). First
+  `CUDA_PATH=<prefix>/targets/x86_64-linux` alone; only if that is not
+  enough its `lib` (CUDA libraries only -- never `<prefix>/lib`, never
+  `stubs`) goes in front of `LD_LIBRARY_PATH` (marker `.block01_needs_ld`).
+  Asked once (Enter = yes; Ctrl+D / end of input stops, it is not a yes),
+  repaired once, tried again once; still failing -> the run
+  stops with the probes' errors and `.block01/run/cudacheck.err`; the
+  record is written only at the end, so the last good one stays.
+* `app_env` builds `CUDA_PATH` / `LD_LIBRARY_PATH` from the values the
+  installer was started with each time, so a toolkit set aside (declined)
+  leaves nothing behind and the self-test runs as the record says.
+* The record: `CUDA_PATH`, and `LD_LIBRARY_PATH=<lib>${LD_LIBRARY_PATH:+:...}`
+  so the launch-time value stays behind it; `scripts/block01` and
+  `--mesmer-only` source it unchanged. A later run finds a complete prefix
+  and uses it without asking.
+* Taking it away: remove that one prefix and its `.owner`, run the
+  installer again.
+* `core/cuda_dlls.py` (Linux): NVRTC from the `nvidia-cuda-nvrtc-cu12`
+  wheel is loaded first, so most machines need no repair at all.
+* Linux only (the Mac has no CUDA; Windows' `install_block01.ps1` is a
+  separate block). Verified on the RTX 4090 server: the wheel path passes
+  with no toolkit; with HEAD's code (no wheel lookup) CuPy failed, the
+  repair installed the toolkit, `CUDA_PATH` alone was not enough, with the
+  libraries it passed; a second run reused it without asking; a clean
+  shell sourcing the record ran CuPy on the GPU. Codex Astra 6.3 diff
+  review: approve with changes (EOF, keep complete prefixes, start-up
+  variables, driver wording, built resume, hint with --root, tests,
+  whitelist) -- all taken.
 
 ## 3. Launcher `scripts/block01`
 
@@ -287,6 +350,14 @@ entry on request.
 * this plan
 
 No change to the environment lock, scientific behaviour or project data.
+
+Block "CUDA check and repair" (§2.9, owner approval 2026-12-16), its own
+closed list: `scripts/install_block01.sh`, `tests/test_install_scripts.py`,
+NEW `envs/cuda_toolkit/conda-linux-64.lock` and `envs/cuda_toolkit/README.md`,
+`core/cuda_dlls.py`, `core/gpu_kernels.py` (a comment), `tests/test_cuda_dlls.py`,
+`docs/install_with_an_ai_agent.md`, `envs/fusion_mesmer/README.md`, this
+plan. Not `scripts/block01` (it sources the record as before), not the Mac
+or Windows installers, not the environment lock.
 
 ## 6. Tests and acceptance
 

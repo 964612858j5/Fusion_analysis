@@ -43,7 +43,10 @@ Regenerate all four from the live environment with
   With cupy 13.6.0 this failed against these headers (`cuda_fp8.h`:
   `__nv_bfloat16_raw` undefined) and the correction silently fell back to the
   CPU; the lock pins cupy 13.3.0, which works with them. A machine with other
-  headers must be re-verified (step 4 below).
+  headers must be re-verified (step 4 below). Since 2026-12-16 no system
+  toolkit is needed: `core/cuda_dlls.py` loads NVRTC from the wheel, and the
+  installer repairs CUDA on consent with its own CUDA 12.1 toolkit
+  (`envs/cuda_toolkit/README.md`).
 - `KERAS_BACKEND=tensorflow` (the application and `seg_runner` set it).
 
 On the build machine, TensorFlow 2.8.4 sees no GPU. StarDist now runs its

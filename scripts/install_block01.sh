@@ -1373,6 +1373,7 @@ write_record() {
         for key in "${!MODEL_VAR[@]}"; do printf 'export %s=%q\n' "${MODEL_VAR[$key]}" "$(model_dir "$key")"; done
         [ -n "$CUDA_DIR" ] && printf 'export CUDA_PATH=%q\n' "$CUDA_DIR"
         # the launch-time LD_LIBRARY_PATH is kept behind it, not the installer's
+        # shellcheck disable=SC2016  # single quotes on purpose: it expands when install.env is sourced
         [ -n "$CUDA_LIB_DIR" ] && printf 'export LD_LIBRARY_PATH=%q${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\n' "$CUDA_LIB_DIR"
         if [ -n "$SD_PREFIX" ]; then printf 'export BLOCK01_SPATIALDATA_PYTHON=%q\n' "$SD_PREFIX/bin/python"; fi
     } > "$rec.tmp"

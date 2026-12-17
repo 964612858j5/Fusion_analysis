@@ -494,6 +494,21 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         items, _sel, _h, order = self.cores.draw_parts()
         items = items + self.exclusions.draw_items()
         sel = set(self.selection) | self.ctl.marquee_hits()     # the marquee's catch shows live
+        d = self.holder.d if self.holder is not None else None
+        line_ids = (set(self.ctl.sequence) & set(self.selection)
+                    if self.ctl.tool == "line" and self.ctl.line is not None else set())
+        owners = {d["pieces"][sid]["owner"] for sid in sel if d and sid in d["pieces"]
+                  and d["pieces"][sid]["owner"]}
+        line_owners = {d["pieces"][sid]["owner"] for sid in line_ids if d and sid in d["pieces"]
+                       and d["pieces"][sid]["owner"]}
+        for it in items:
+            owner = it.get("owner")
+            raised = it["id"] in sel or (owner is not None and owner in owners)
+            it["raise_group"] = raised
+            it["selected_group"] = raised
+            if it["id"] in line_ids or (owner is not None and owner in line_owners):
+                it["dash"] = True
+                sel.add(it["id"])
         xf = self.ctl.transform
         live = None
         if xf is not None:                                       # the pending transform: drawn live, dashed
@@ -507,6 +522,8 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         box = self.ctl.box() if self.ctl.tool == "select" and self.ctl.can_edit() else None
         self.view.set_items(items, selected=sel, handles_for=None,
                             order_labels=order, vertices_for=poly if self.ctl.tool == "vertex" else None)
+        if live is not None:
+            live = self._live_label_geometry(live)
         self.view.set_live(live, None if box is None else [list(q) for q in box])
         self.refresh_preview()
         self.view.set_line(self.ctl.line_band())
@@ -525,9 +542,27 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         if xf is None:
             return
         item = getattr(self.view, "live", None)
-        item = dict(item, polygon=xf.preview()) if item else None
+        item = self._live_label_geometry(dict(item, polygon=xf.preview())) if item else None
         self.view.set_live(item, [list(q) for q in xf.quad])
         self._sync_undo()
+
+    def _live_label_geometry(self, item):
+        owner = item.get("owner")
+        if owner is None:
+            return item
+        from ...core.regions import geometry as G
+        d = self.holder.d
+        polys = [item["polygon"] if pid == item["id"] else d["pieces"][pid]["polygon"]
+                 for pid in d["cores"][owner]["pieces"]]
+        weights = [max(G.area(poly), 1.0) for poly in polys]
+        centers = [G.centroid(poly) for poly in polys]
+        total = sum(weights)
+        cy = sum(w * c[0] for w, c in zip(weights, centers)) / total
+        cx = sum(w * c[1] for w, c in zip(weights, centers)) / total
+        points = [q for poly in polys for q in poly]
+        item["label_geometry"] = (cx, cy, min(q[0] for q in points), min(q[1] for q in points),
+                                  max(q[0] for q in points), max(q[1] for q in points))
+        return item
 
     def _sync_undo(self):
         h = self.holder                                    # ↶ also steps back a half-done gesture

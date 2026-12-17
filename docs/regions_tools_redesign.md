@@ -411,3 +411,21 @@ A2's unclassified-mask and forward confirmation boundaries are unchanged. Unsave
 ### 12.6 Compatibility and acceptance
 
 A previously blocked old ROI with no intersecting core can now run as an ordinary ROI, even when another region has cores. A partially intersecting core retains the existing complete core area meaning. On Windows, validate a synthetic TMA/tonsil slide, old projects, inherited numbering and Run, Find and first Attach including undo, restrictions, A2, Step1–Step4 outputs and actual displayed pixels and responsiveness.
+
+
+## 13. B block — core outlines, Line highlighting and labels
+
+Regions draws eligible cores green and other cores yellow, with orange for
+in-scope review. With an attached map, unnumbered cores use dotted outlines;
+numbered cores use solid outlines. Outside the ROI yellow takes precedence.
+Line-selected objects use dashed outlines and a white halo; selecting one
+piece raises its whole core without changing the selection. Raised groups keep
+their original stacking order.
+
+Each core has one centred label using the area-weighted centre and combined
+bounds of its pieces. Ordinary labels appear at 60 logical pixels; selection
+reveals smaller labels. The font scales from 10 to 16 pixels, with a 12-pixel
+minimum for selected cores. Valid numbering previews share the same label
+carrier, and a transform preview updates the centre and bounds. Masks and
+exclusions retain their classification styles. These are display changes;
+numbering, analysis eligibility, selection and saved data are unchanged.

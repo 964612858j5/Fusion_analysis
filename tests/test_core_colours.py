@@ -179,3 +179,21 @@ def test_the_regions_page_without_a_map_sheet_follows_the_run_tick(app, env, mon
 
 
 from test_tma_f3_page import app, env  # noqa: E402,F401
+
+
+def test_attached_map_unnumbered_core_is_dotted_until_bound(app, env, monkeypatch):
+    from test_tma_f3_page import _centre, _page, _set_target
+    page = _page(app, env, monkeypatch)
+    try:
+        page.frame.left_tabs.setCurrentWidget(page.cores)
+        page._set_tool("select")
+        page.ctl.click(*_centre(1, 1))
+        pid = page.selected
+        item = next(it for it in page.cores.draw_parts()[0] if it["id"] == pid)
+        assert item["dot"] and item["color"] == RD.YELLOW
+        _set_target(page, "X1-Y01", "X1-Y01")
+        page.cores.confirm_numbering()
+        item = next(it for it in page.cores.draw_parts()[0] if it["id"] == pid)
+        assert not item["dot"] and item["color"] == RD.YELLOW
+    finally:
+        page.shutdown()

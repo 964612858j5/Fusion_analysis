@@ -371,6 +371,9 @@ class RegionsOverlay(QtWidgets.QWidget):
         p.end()
 
     def _paint_static(self, p, tr):
+        self._paint_shapes(p, tr, [s for s in self._shapes if not s.item.get("raise_group")])
+
+    def _paint_shapes(self, p, tr, shapes, outlines=True, labels=True):
         area = QtCore.QRectF(self.rect())
         fm = QtGui.QFontMetricsF(p.font())
         m11, m12 = tr.m11(), tr.m12()
@@ -379,7 +382,7 @@ class RegionsOverlay(QtWidgets.QWidget):
         # A shape whose outline only touches the edge is still visible (half a
         # pen width plus antialiasing); culling must not eat that.
         view = area.adjusted(-2.0, -2.0, 2.0, 2.0)
-        for shape in self._shapes:
+        for shape in shapes:
             it = shape.item
             if not shape.pts.size:
                 continue
@@ -393,7 +396,14 @@ class RegionsOverlay(QtWidgets.QWidget):
                   m12 * x1 + m22 * y1 + dy, m12 * x0 + m22 * y1 + dy)
             box = QtCore.QRectF(min(xs), min(ys),
                                 max(xs) - min(xs), max(ys) - min(ys))
-            if not box.intersects(view):
+            visible = box.intersects(view)
+            if not visible:
+                if labels and it.get("label_geometry"):
+                    self._label(p, it, None, fm, tr, view)
+                continue
+            if not outlines and it.get("label_geometry"):
+                if labels:
+                    self._label(p, it, None, fm, tr, view)
                 continue
             # Same affine map the transform applies, in float64, for the whole
             # polygon at once (QTransform::map does exactly these products and
@@ -401,10 +411,14 @@ class RegionsOverlay(QtWidgets.QWidget):
             pts = shape.pts
             sx = pts[:, 0] * m11 + pts[:, 1] * m21 + dx
             sy = pts[:, 0] * m12 + pts[:, 1] * m22 + dy
-            poly = QtGui.QPolygonF([QtCore.QPointF(px, py)
-                                    for px, py in zip(sx.tolist(), sy.tolist())])
             br = QtCore.QRectF(float(sx.min()), float(sy.min()),
                                float(sx.max() - sx.min()), float(sy.max() - sy.min()))
+            if not outlines:
+                if labels:
+                    self._label(p, it, br, fm, tr, view)
+                continue
+            poly = QtGui.QPolygonF([QtCore.QPointF(px, py)
+                                    for px, py in zip(sx.tolist(), sy.tolist())])
             pen = QtGui.QPen(QtGui.QColor(it["color"]))
             width = it.get("width")                       # optional: Step2's tiles and cores, bound cores
             width = float(width) if width is not None else 1.5
@@ -420,6 +434,8 @@ class RegionsOverlay(QtWidgets.QWidget):
             pen.setWidthF(width)
             if it.get("dash"):
                 pen.setStyle(Qt.DashLine)
+            elif it.get("dot"):
+                pen.setStyle(Qt.DotLine)
             if it.get("fill"):                            # optional solid fill under hatch and border
                 p.setPen(Qt.NoPen)
                 p.setBrush(QtGui.QColor(it["fill"]))
@@ -436,10 +452,38 @@ class RegionsOverlay(QtWidgets.QWidget):
             else:
                 p.setBrush(Qt.NoBrush)
             p.drawPolygon(poly)
-            self._label(p, it, br, fm)
+            if labels:
+                self._label(p, it, br, fm, tr, view)
 
-    def _label(self, p, it, br, fm):
+    def _label(self, p, it, br, fm, tr=None, view=None):
         text = self.order_labels.get(it["id"]) or it.get("label")
+        geometry = it.get("label_geometry")
+        if geometry and tr is not None:
+            if self.live and it.get("owner") is not None and self.live.get("owner") == it.get("owner") and self.live.get("label_geometry"):
+                geometry = self.live["label_geometry"]
+            cx, cy, x0, y0, x1, y1 = geometry
+            bounds = tr.mapRect(QtCore.QRectF(x0, y0, x1 - x0, y1 - y0))
+            if view is not None and not bounds.intersects(view):
+                return
+            size = max(bounds.width(), bounds.height())
+            selected = it.get("selected_group", False)
+            if not text or (size < it.get("label_min_px", self.label_min_px) and not selected):
+                return
+            p.save()
+            font = QtGui.QFont(p.font())
+            font.setPixelSize(max(12 if selected else 10, min(16, round(7 + size * .05))))
+            p.setFont(font)
+            fm = QtGui.QFontMetricsF(font)
+            center = tr.map(QtCore.QPointF(cx, cy))
+            box = QtCore.QRectF(0, 0, fm.horizontalAdvance(text) + 8, fm.height() + 2)
+            box.moveCenter(center)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QtGui.QColor(0, 0, 0, 170))
+            p.drawRoundedRect(box, 3, 3)
+            p.setPen(QtGui.QColor(255, 255, 255) if selected else QtGui.QColor(235, 235, 235))
+            p.drawText(box, Qt.AlignCenter, text)
+            p.restore()
+            return
         if text and max(br.width(), br.height()) >= self.label_min_px:
             box = QtCore.QRectF(br.right() - 4, br.top() - fm.height(), fm.horizontalAdvance(text) + 8, fm.height() + 2)
             p.setPen(Qt.NoPen)
@@ -450,38 +494,9 @@ class RegionsOverlay(QtWidgets.QWidget):
 
     def _paint_dynamic(self, p, tr):
         scale = abs(tr.m11())
-        if self.live is not None:
-            pen = QtGui.QPen(QtGui.QColor(self.live["color"]), 3.0)
-            pen.setStyle(Qt.DashLine)
-            poly = QtGui.QPolygonF([tr.map(QtCore.QPointF(x, y)) for x, y in self.live["polygon"]])
-            screen = self.live.get("hatch") and self.live.get("hatch_style") == "screen"
-            if screen:                                    # as it is drawn when not moving (item 11)
-                paint_screen_hatch(p, poly, poly.boundingRect(),
-                                   self.live.get("hatch_color") or self.live["color"],
-                                   self.live.get("hatch_fill_alpha", HATCH_FILL_ALPHA))
-            p.setPen(pen)
-            p.setBrush(QtGui.QBrush(QtGui.QColor(self.live["color"]), Qt.BDiagPattern)
-                       if self.live.get("hatch") and not screen else Qt.NoBrush)
-            p.drawPolygon(poly)
-            self._label(p, self.live, poly.boundingRect(), QtGui.QFontMetricsF(p.font()))
-        if self.handles_for is not None:                  # the transform box: outline + 8 handles
-            quad = [tr.map(QtCore.QPointF(x, y)) for x, y in self.handles_for]
-            pen = QtGui.QPen(QtGui.QColor("white"), 1.0)
-            pen.setStyle(Qt.DashLine)
-            p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
-            p.drawPolygon(QtGui.QPolygonF(quad))
-            p.setPen(QtGui.QPen(QtGui.QColor("white")))
-            p.setBrush(QtGui.QColor(40, 40, 40))
-            for hx, hy in T.handle_points(self.handles_for):
-                q = tr.map(QtCore.QPointF(hx, hy))
-                p.drawRect(QtCore.QRectF(q.x() - 5, q.y() - 5, 10, 10))
-        if self.vertices_for is not None:
-            p.setPen(QtGui.QPen(QtGui.QColor("white")))
-            p.setBrush(QtGui.QColor(30, 136, 229))
-            for vx, vy in self.vertices_for:
-                q = tr.map(QtCore.QPointF(vx, vy))
-                p.drawEllipse(q, 4, 4)
+        opted = any(s.item.get("raise_group") for s in self._shapes) or bool(self.live and self.live.get("raise_group"))
+        if not opted:
+            self._paint_foreground(p, tr)
         if self.draft:
             pts = [tr.map(QtCore.QPointF(x, y)) for y, x in self.draft]
             pen = QtGui.QPen(QtGui.QColor("#4fc3f7"), 1.5)
@@ -525,3 +540,51 @@ class RegionsOverlay(QtWidgets.QWidget):
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(r)
+
+        if opted:
+            raised = [shape for shape in self._shapes if shape.item.get("raise_group")]
+            self._paint_shapes(p, tr, raised, labels=False)
+            if self.live is not None:
+                self._paint_live(p, tr)
+            self._paint_shapes(p, tr, raised, outlines=False)
+            self._paint_handles(p, tr)
+
+    def _paint_foreground(self, p, tr):
+        if self.live is not None:
+            self._paint_live(p, tr)
+        self._paint_handles(p, tr)
+
+    def _paint_live(self, p, tr):
+        pen = QtGui.QPen(QtGui.QColor(self.live["color"]), 3.0)
+        pen.setStyle(Qt.DashLine)
+        poly = QtGui.QPolygonF([tr.map(QtCore.QPointF(x, y)) for x, y in self.live["polygon"]])
+        screen = self.live.get("hatch") and self.live.get("hatch_style") == "screen"
+        if screen:                                    # as it is drawn when not moving (item 11)
+            paint_screen_hatch(p, poly, poly.boundingRect(),
+                               self.live.get("hatch_color") or self.live["color"],
+                               self.live.get("hatch_fill_alpha", HATCH_FILL_ALPHA))
+        p.setPen(pen)
+        p.setBrush(QtGui.QBrush(QtGui.QColor(self.live["color"]), Qt.BDiagPattern)
+                   if self.live.get("hatch") and not screen else Qt.NoBrush)
+        p.drawPolygon(poly)
+        self._label(p, self.live, poly.boundingRect(), QtGui.QFontMetricsF(p.font()), tr)
+
+    def _paint_handles(self, p, tr):
+        if self.handles_for is not None:                  # the transform box: outline + 8 handles
+            quad = [tr.map(QtCore.QPointF(x, y)) for x, y in self.handles_for]
+            pen = QtGui.QPen(QtGui.QColor("white"), 1.0)
+            pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPolygon(QtGui.QPolygonF(quad))
+            p.setPen(QtGui.QPen(QtGui.QColor("white")))
+            p.setBrush(QtGui.QColor(40, 40, 40))
+            for hx, hy in T.handle_points(self.handles_for):
+                q = tr.map(QtCore.QPointF(hx, hy))
+                p.drawRect(QtCore.QRectF(q.x() - 5, q.y() - 5, 10, 10))
+        if self.vertices_for is not None:
+            p.setPen(QtGui.QPen(QtGui.QColor("white")))
+            p.setBrush(QtGui.QColor(30, 136, 229))
+            for vx, vy in self.vertices_for:
+                q = tr.map(QtCore.QPointF(vx, vy))
+                p.drawEllipse(q, 4, 4)

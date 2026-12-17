@@ -22,6 +22,7 @@ from ..tma.core_table import CoreTable
 from ..tma.numbering_panel import NumberingPanel
 from .cores_actions import CoresActions
 from .overlay import BOUND_WIDTH
+from .core_outlines import CORE_LABEL_MIN_PX
 
 #: The outlines (backlog 28, docs/v17_core_colours_plan.md): a core green
 #: when the analysis takes it, else yellow, as in Step 1 to 3; two
@@ -169,6 +170,13 @@ class CoresPanel(QWidget, CoresActions):
         if not self.page.cores_editable():
             shown = {r["id"] for r in self.table._rows if r["kind"] in ("core", "position")}
             scoped = {u for u, c in d["cores"].items() if u in shown or c["position_key"] in shown}
+        order = {}
+        if self.numbering_allowed():
+            plan = self.current_plan()
+            for pair in plan["pairs"]:
+                obj = pair["object"]
+                carrier = d["cores"][obj]["pieces"][0] if obj in d["cores"] else obj
+                order[carrier] = f"{pair['number']} → {pair['record']['label']}"
         items = []
         for pid, p in d["pieces"].items():
             it = {"id": pid, "polygon": p["polygon"]}
@@ -182,6 +190,8 @@ class CoresPanel(QWidget, CoresActions):
                 it["color"] = (COLOR["not_analysed"] if p["owner"] not in scoped else
                                COLOR["review"] if c["mapping"] == "review" else
                                COLOR["analysed"] if p["owner"] in analysed else COLOR["not_analysed"])
+                it["owner"] = p["owner"]
+                it["dot"] = bool(d.get("map_sha256") and not key)
                 it["width"] = BOUND_WIDTH         # every core as thick (backlog 26, 28)
                 if c["pieces"][0] == pid:
                     if key:
@@ -189,27 +199,19 @@ class CoresPanel(QWidget, CoresActions):
                         it["label"] = f"{r.get('label', '?')} {r.get('donor', '')}".strip()
                     elif c["custom_label"]:
                         it["label"] = f"{c['custom_label']} (custom)"
+                    if it.get("label") or pid in order:
+                        polys = [d["pieces"][piece]["polygon"] for piece in c["pieces"]]
+                        points = [point for poly in polys for point in poly]
+                        cy, cx = (G.centroid(polys[0]) if len(polys) == 1
+                                  else D.core_centre(d, p["owner"]))
+                        it["label_geometry"] = (cx, cy, min(q[0] for q in points), min(q[1] for q in points),
+                                                max(q[0] for q in points), max(q[1] for q in points))
+                        it["label_min_px"] = CORE_LABEL_MIN_PX
             items.append(it)
         sel = set(self.page.selection)        # the unit is one piece, never the whole core (§9)
         handles = None
         if self.page.selected in d["pieces"]:
             handles = d["pieces"][self.page.selected]["polygon"]
-        order = {}
-        seq = self.numbering_sequence() if self.numbering_allowed() else []   # no numbering here: no labels
-        target = {}
-        if seq and self.study is not None:                # each core shows the record it will get
-            try:
-                recs = self.target_records()
-                target = {o: r["label"] for o, r in zip(seq, recs)}
-            except D.RegionsError:
-                target = {}
-        for obj in seq:
-            k = self.shown_number(obj, seq)
-            text = f"{k} → {target[obj]}" if obj in target else str(k)
-            pieces = d["cores"][obj]["pieces"] if obj in d["cores"] else [obj]
-            target_piece = next((p for p in pieces if p in sel), None)
-            if target_piece is not None:
-                order[target_piece] = text
         return items, sel, handles, order
 
     # ── the table ──

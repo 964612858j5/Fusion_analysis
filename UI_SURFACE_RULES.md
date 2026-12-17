@@ -611,6 +611,16 @@ row, and the duplicate Tissue Preview button in the step bar.
   Merge ask for confirmation. Reasons classify selected unclassified masks and eligible core pieces in one undoable edit; a numbered core conversion warns about released positions or review. Numbering an exclusion creates an independent core. Pure hand drawing can be attached to a map and numbered from the table, Click or Line.
   Only Regions → Step1 / Step2 checks unclassified masks from the current workspace: after confirmation they become unnumbered cores on a full slide, or Other exclusions in an ROI, and are formally saved. A study without an attached map asks for Attach and stays in Regions. Other unsaved changes are listed separately for explicit save-together confirmation; the object list uses canvas labels in the details. Wait for Find cores to finish; if the draft changes during confirmation, stay and confirm again. Cancel stays on the page. Unclassified masks have no downstream effect until classified. No new permanent controls or windows.
 
+  **Regions B display (2026-12-17):** Core outlines use the Step1 run
+  colours; with an attached map unnumbered cores have dotted outlines.
+  Line-selected objects have dashed outlines and a white halo. Selected
+  cores rise together in their original stacking order. A core has one
+  centred label, based on the geometry of all its pieces; ordinary labels
+  appear at 60 logical pixels, while selection reveals smaller labels. Labels
+  scale from 10 to 16 pixels (at least 12 when selected). Number previews
+  appear only for a valid pairing. Transform previews move the core label.
+  Outside an ROI, cores remain yellow and retain their outlines and labels.
+
   **ROI-TMA ruling (2026-12-17):** The same slide shares one Regions document,
   map, numbering and Run settings across workspaces. In an ROI, Choose / Attach
   map, Find, numbering and Run are available for intersecting objects; the

@@ -871,3 +871,125 @@ def test_roi_line_drag_does_not_rasterize_parent_repeatedly(app, env, monkeypatc
         page.ctl.drag(310, 310, finish=False)
         assert len(calls) == 0
     page.shutdown()
+
+
+def test_multi_piece_preview_uses_one_label_carrier(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    try:
+        page.frame.left_tabs.setCurrentWidget(page.cores)
+        page._set_tool("circle")
+        cy, cx = _centre(1, 1)
+        _drag(page, (cy - 10, cx + 90), (cy + 10, cx + 110))
+        [frag] = page.edit(D.exclusions_to_cores, [page.selected], restore_source=False)
+        page._set_tool("select")
+        page.ctl.click(cy, cx)
+        owner = page.selected_core()
+        with monkeypatch.context() as m:
+            m.setattr(type(page), "shift_held", staticmethod(lambda: True))
+            page.ctl.click(cy, cx + 100)
+        _merge(page)
+        first = page.holder.d["cores"][owner]["pieces"][0]
+        assert frag != first
+        page.select(first)
+        page.cores.bind_single('X1-Y01')
+        page._set_tool("line")
+        _drag(page, (cy, cx - 30), (cy, cx + 30))
+        overlay_items = {it["id"]: it for it in page.viewer.overlay.items}
+        assert first in page.selection and frag not in page.selection
+        assert overlay_items[first]["dash"] and overlay_items[frag]["dash"]
+        assert frag in page.viewer.overlay.selected
+        page._set_tool("select")
+        page.select(frag)
+        formal = next(it for it in page.viewer.overlay.items if it["id"] == first)["label"]
+        assert 'X1-Y01' in formal
+        _set_target(page, "X1-Y01", "X1-Y01")
+        page.refresh_view()
+        overlay = page.viewer.overlay
+        assert overlay.order_labels == {first: "1 → X1-Y01"}
+        assert sum(bool(it.get("label")) for it in overlay.items if it.get("owner") == owner) <= 1
+        assert next(it for it in overlay.items if it["id"] == first)["raise_group"]
+        assert not next(it for it in overlay.items if it["id"] == frag).get("label")
+        from block01.ui.regions.overlay import RegionsOverlay
+        drawn = []
+        original_label = RegionsOverlay._label
+        def count_label(self, painter, item, *args, **kwargs):
+            if item.get("owner") == owner and (self.order_labels.get(item["id"]) or item.get("label")):
+                drawn.append(self.order_labels.get(item["id"]) or item["label"])
+            return original_label(self, painter, item, *args, **kwargs)
+        monkeypatch.setattr(RegionsOverlay, "_label", count_label)
+        overlay.grab().toImage()
+        assert drawn == ["1 → X1-Y01"]
+        original = next(it for it in overlay.items if it["id"] == first)["label_geometry"]
+        _drag(page, (cy, cx + 100), (cy + 30, cx + 140))
+        assert overlay.live["id"] == frag
+        moved = overlay.live["label_geometry"]
+        assert moved[:2] != original[:2]
+        assert overlay.order_labels == {first: "1 → X1-Y01"}
+        assert not overlay.grab().toImage().isNull()
+        page._escape()
+        assert page.viewer.overlay.live is None
+        page._set_tool("select")
+        page.select(frag)
+        _set_target(page, "X1-Y01", "X1-Y03")
+        page.refresh_view()
+        assert not overlay.order_labels
+        drawn.clear()
+        overlay.grab().toImage()
+        assert drawn == [formal]
+    finally:
+        page.shutdown()
+
+
+@pytest.mark.parametrize('tab', [0, 1, 2])
+def test_line_shift_and_exclusions_in_each_tab(app, env, monkeypatch, tab):
+    page = _page(app, env, monkeypatch)
+    try:
+        mask = page.edit(D.add_exclusion, [[290, 190], [310, 190], [310, 210], [290, 210]], [])
+        fold = page.edit(D.add_exclusion, [[340, 190], [360, 190], [360, 210], [340, 210]], ['fold'])
+        page.frame.left_tabs.setCurrentIndex(tab)
+        page._set_tool('select')
+        page.ctl.click(*_centre(2, 1))
+        base = page.selected
+        page._set_tool('line')
+        with monkeypatch.context() as m:
+            m.setattr(type(page), 'shift_held', staticmethod(lambda: True))
+            _drag(page, (200, 200), (200, 380))
+        items = {it['id']: it for it in page.viewer.overlay.items}
+        assert {base, mask, fold} <= set(page.selection)
+        assert not items[base].get('dash') and items[base]['raise_group']
+        assert items[mask]['dash'] and items[fold]['dash'] and items[fold]['hatch']
+        assert {mask, fold} <= page.viewer.overlay.selected
+        page.frame.left_tabs.setCurrentIndex((tab + 1) % 3)
+        items = {it['id']: it for it in page.viewer.overlay.items}
+        assert not items[fold].get('dash') and items[fold]['hatch']
+    finally:
+        page.shutdown()
+
+
+def test_outside_roi_keeps_numbering_style_and_label(app, env, monkeypatch):
+    from block01.ui.regions.cores_panel import COLOR
+    page = _page(app, env, monkeypatch)
+    try:
+        page.frame.left_tabs.setCurrentWidget(page.cores)
+        page._set_tool('select')
+        for xy, label in [((1, 2), 'X1-Y02'), ((2, 1), 'X2-Y01')]:
+            page.ctl.click(*_centre(*xy))
+            page.cores.bind_single(label)
+        d = page.holder.d
+        bound = [c for c in d['cores'].values() if c['position_key']]
+        assert len(bound) == 2
+        for core in bound:
+            page.holder.do(D.set_run, core['position_key'], True)
+        bound[1]['mapping'] = 'review'
+        page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                              parent={'bbox_fullres': [0, 300, 0, 300], 'polygon_fullres': None}))
+        items = {it['id']: it for it in page.cores.draw_parts()[0]}
+        for core in bound:
+            it = items[core['pieces'][0]]
+            assert it['color'] == COLOR['not_analysed'] and not it['dot'] and it['label']
+        outside_unbound = next(c for uid, c in d['cores'].items() if not c['position_key']
+                               and D.core_centre(d, uid)[0] > 300)
+        it = items[outside_unbound['pieces'][0]]
+        assert it['color'] == COLOR['not_analysed'] and it['dot']
+    finally:
+        page.shutdown()

@@ -822,3 +822,56 @@ def test_a_slide_that_comes_back_shows_its_ticked_marker(app, tmp_path, monkeypa
     assert page.current_channel == "CD20"
     assert state.selected_channel() == "CD20"
     assert page._channel_list.currentRow() == page._channel_order.index("CD20")
+
+
+# ── a pasted path in quotes (user 2026-12-17) ────────────────────────────
+
+def test_the_path_helpers_remove_one_pair_of_surrounding_quotes():
+    f = sp._unquoted_path
+    assert f('"C:\\My Slides\\a b.tif"') == "C:\\My Slides\\a b.tif"
+    assert f("  '/data/my slides/a b.tif'  ") == "/data/my slides/a b.tif"
+    assert f("/data/plain.tif") == "/data/plain.tif"
+    assert f("/data/it's.tif") == "/data/it's.tif"          # inner quote kept
+    assert f('"/data/a.tif\'') == '"/data/a.tif\''           # unmatched: kept
+    assert f('""') == ""
+    assert f('"/data/name ends with space "') == "/data/name ends with space "   # inside kept
+
+
+@pytest.mark.parametrize("q", ['"', "'"])
+def test_a_quoted_pasted_path_with_spaces_loads(app, tmp_path, monkeypatch, q):
+    page = _fresh_page(tmp_path, monkeypatch)
+    folder = tmp_path / "my slides"
+    folder.mkdir()
+    b = folder / "slide B.tif"
+    b.write_bytes(b"not-really-a-tiff")
+    seen = []
+
+    def _ctor(path, *_a, **_kw):
+        seen.append(path)
+        return _GpuPathLoader()
+
+    monkeypatch.setattr(sp, "OMETIFFLoader", _ctor)
+    warnings = []
+    for name in ("warning", "critical", "information"):
+        monkeypatch.setattr(sp.QMessageBox, name, lambda *a, **k: warnings.append(a[1:3]))
+    monkeypatch.setattr(type(page), "_auto_open_tissue_navigator", lambda self: None)
+    monkeypatch.setattr(type(page.overview), "_load_overview", lambda self: None)
+    out = tmp_path / "my out"
+    page._ome_path_edit.setText(f"{q}{b}{q}")
+    page._out_path_edit.setText(f" {q}{out}{q} ")
+    page._reload_from_paths()
+    assert not any(w and w[0] == "File not found" for w in warnings), warnings
+    assert seen and seen[0] == str(b)
+    assert page._ome_path_edit.text() == str(b)
+    assert page._out_path_edit.text() == str(out)
+    assert sp.OUTPUT_DIR == str(out)
+
+
+def test_editing_finished_unquotes_the_output_dir_field(app, tmp_path, monkeypatch):
+    page = _fresh_page(tmp_path, monkeypatch)
+    page._out_path_edit.setText('"/data/my out"')
+    page._out_path_edit.editingFinished.emit()
+    assert page._out_path_edit.text() == "/data/my out"
+    page._ome_path_edit.setText("'/data/my slides/a b.tif'")
+    page._ome_path_edit.editingFinished.emit()
+    assert page._ome_path_edit.text() == "/data/my slides/a b.tif"

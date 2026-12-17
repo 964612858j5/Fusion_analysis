@@ -69,6 +69,26 @@ from ...core.display_identity import SHARED_TABLE, STEP0_TABLE
 from .config_panel import ConfigPanel
 from .result_grid import ResultGridPanel
 from . import window_tables
+
+
+def _unquoted_path(text):
+    """A pasted path without its surrounding quotes: Windows' "Copy as path"
+    (and a shell copy of a path with spaces) wraps it in "..." or '...',
+    which no file is named. Only ONE matching pair around the whole text is
+    removed; quotes inside a path are kept."""
+    t = (text or "").strip()
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
+        t = t[1:-1]
+    return t
+
+
+def _unquote_field(edit):
+    """Write the unquoted path back into the field, so every reader of the
+    field (Load, Browse, the Output dir users elsewhere) sees the same path."""
+    t = _unquoted_path(edit.text())
+    if t != edit.text():
+        edit.setText(t)
+    return t
 from .search_ctrl import (
     SearchCtrlPanel, BatchProcessWorker,
     WsiCorrectionWorker, BackgroundPreviewWorker,
@@ -620,6 +640,7 @@ class Step0Page(QWidget):
         self._ome_path_edit.setStyleSheet(_field_geometry)
         self._ome_path_edit.setMinimumWidth(260)
         fb.addWidget(self._ome_path_edit, stretch=3)
+        self._ome_path_edit.editingFinished.connect(lambda: _unquote_field(self._ome_path_edit))
         _btn_ome = QPushButton("Browse")
         _btn_ome.setFixedWidth(58)
         theme.role(_btn_ome, "outline")
@@ -634,6 +655,7 @@ class Step0Page(QWidget):
         self._out_path_edit.setStyleSheet(_field_geometry)
         self._out_path_edit.setMinimumWidth(180)
         fb.addWidget(self._out_path_edit, stretch=2)
+        self._out_path_edit.editingFinished.connect(lambda: _unquote_field(self._out_path_edit))
         _btn_out = QPushButton("Browse")
         _btn_out.setFixedWidth(58)
         theme.role(_btn_out, "outline")
@@ -6419,8 +6441,8 @@ class Step0Page(QWidget):
         """
         global OME_TIFF_FILE, OUTPUT_DIR
 
-        ome = self._ome_path_edit.text().strip()
-        outd = self._out_path_edit.text().strip()
+        ome = _unquote_field(self._ome_path_edit)
+        outd = _unquote_field(self._out_path_edit)
 
         if not ome or not os.path.exists(ome):
             QMessageBox.warning(self, "File not found", f"OME-TIFF not found:\n{ome}")

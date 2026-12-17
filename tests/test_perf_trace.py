@@ -549,8 +549,10 @@ def test_a_step1_frame_is_traced_end_to_end(capsys, monkeypatch):
         capsys.readouterr()
 
         monkeypatch.setenv(perf_trace.PERF_ENV, "1")
+        # A real Intensity edit: new numbers for a channel in the frame, so
+        # the frame worker's window-keyed cache misses as it does in use.
         w._overlay_display_cache.clear()
-        w._on_display_mapping_changed("CD3")
+        w._display.state.set_mapping("DAPI", 0.05, 0.9, 1.0, origin="test")
         w._apply_pending_preview_update()
         # The frame is composed on the worker now, so its spans arrive with
         # the result.

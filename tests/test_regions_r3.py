@@ -327,13 +327,14 @@ def test_a_row_click_jumps_to_the_exclusion(app, env, monkeypatch):
 
 # ── R3 review fixes (codex_regions_r3_1.out) ───────────────────────────
 
-def test_delete_only_touches_the_open_tabs_shape(app, env, monkeypatch):
+def test_delete_crosses_tab_boundary(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
     pid = next(iter(page.holder.d["pieces"]))
     page.select(pid)                                                  # a core piece selected (a row click)
-    assert pid in page.holder.d["pieces"]
     page._delete_selected()
+    assert pid not in page.holder.d["pieces"]
+    page.undo()
     assert pid in page.holder.d["pieces"]
     page.shutdown()
 
@@ -2023,4 +2024,185 @@ def test_formal_exclusion_number_then_edit_custom(app, env, monkeypatch):
     assert page.holder.d == custom_document
     page.btn_undo.click()
     assert page.holder.d == bound_document
+    page.shutdown()
+
+@pytest.mark.parametrize("tab", ["channels", "cores", "exclusions"])
+def test_delete_mixed_shapes_from_every_tab_in_one_undo(app, env, monkeypatch, tab):
+    from block01.core.regions import document as D
+    page = _page(app, env, monkeypatch)
+    pid = next(iter(page.holder.d["pieces"]))
+    mask = page.edit(D.add_exclusion, [[20, 20], [20, 40], [40, 40], [40, 20]], [], "all", "")
+    exclusion = page.edit(D.add_exclusion, [[50, 50], [50, 70], [70, 70], [70, 50]], ["fold"], "all", "")
+    page.frame.left_tabs.setCurrentIndex({"channels": 0, "cores": 1, "exclusions": 2}[tab])
+    page.select_many([pid, mask, exclusion])
+    from block01.qt.QtCore import Qt
+    from block01.qt.QtTest import QTest
+    page.viewer.graphics.setFocus()
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Delete)
+    assert pid not in page.holder.d["pieces"]
+    assert mask not in page.holder.d["exclusions"] and exclusion not in page.holder.d["exclusions"]
+    page.undo()
+    assert pid in page.holder.d["pieces"]
+    assert mask in page.holder.d["exclusions"] and exclusion in page.holder.d["exclusions"]
+    page.shutdown()
+
+
+def test_roi_delete_keeps_outside_piece_and_reports_it(app, env, monkeypatch):
+    from block01.qt.QtWidgets import QMessageBox
+    page = _page(app, env, monkeypatch)
+    ids = list(page.holder.d["pieces"])
+    poly = page.holder.d["pieces"][ids[0]]["polygon"]
+    bbox = G.bbox_of(poly, page.holder.d["slide_shape"])
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a",
+                          parent={"bbox_fullres": list(bbox), "polygon_fullres": None}))
+    assert page.cores.in_scope(ids[0]) and not page.cores.in_scope(ids[-1])
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: pytest.fail("unexpected dialog"))
+    page.select_many([ids[0], ids[-1]])
+    page._delete_selected()
+    assert ids[0] not in page.holder.d["pieces"] and ids[-1] in page.holder.d["pieces"]
+    assert "outside" in page.exclusions.lbl_info.text()
+    page.undo()
+    assert ids[0] in page.holder.d["pieces"]
+    page.shutdown()
+
+
+def test_roi_delete_of_only_outside_shapes_still_syncs_the_selection(app, env, monkeypatch):
+    """(Astra, fix r2) nothing deletable: the selection (and its halo) is
+    shown again after an aborted gesture."""
+    page = _page(app, env, monkeypatch)
+    ids = list(page.holder.d["pieces"])
+    bbox = G.bbox_of(page.holder.d["pieces"][ids[0]]["polygon"], page.holder.d["slide_shape"])
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a",
+                          parent={"bbox_fullres": list(bbox), "polygon_fullres": None}))
+    page.select_many([ids[-1]])
+    calls = []
+    real = page._selection_changed
+    monkeypatch.setattr(page, "_selection_changed", lambda: (calls.append(1), real()))
+    page._delete_selected()
+    assert ids[-1] in page.holder.d["pieces"] and page.selection == [ids[-1]] and calls
+    page.shutdown()
+
+
+def test_delete_clears_core_table_current_row(app, env, monkeypatch):
+    from block01.qt.QtCore import Qt
+    from block01.qt.QtTest import QTest
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page.select(next(iter(page.holder.d['pieces'])))
+    page.show()
+    page.viewer.graphics.setFocus()
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Delete)
+    assert not page.cores.table.table.selectedItems()
+    assert not page.cores.table.table.currentIndex().isValid()
+    page.shutdown()
+
+
+def test_multi_roi_title_survives_refresh(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    message = 'This workspace has 2 ROIs; Regions works on the first one (A) for now.'
+    page.set_context(dict(page.ctx, regions_roi_notice=message))
+    page.refresh()
+    assert 'Slide:' in page.lbl_study.text() and 'Study:' in page.lbl_study.text()
+    assert message in page.lbl_study.text()
+    page.shutdown()
+
+
+def _viewer_point(page, y, x):
+    return page.viewer.overlay.to_widget(x, y).toPoint()
+
+
+def test_delete_during_line_gesture_is_one_undo(app, env, monkeypatch):
+    from block01.qt.QtCore import Qt
+    from block01.qt.QtTest import QTest
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('line')
+    app.processEvents()
+    viewport = page.viewer.graphics.viewport()
+    cy, cx = _centre(1, 1)
+    pid = page.ctl.piece_at(cy, cx)
+    QTest.mousePress(viewport, Qt.LeftButton, pos=_viewer_point(page, cy, cx - 80))
+    QTest.mouseMove(viewport, _viewer_point(page, cy, cx + 80))
+    app.processEvents()
+    assert pid in page.selection
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Delete)
+    QTest.mouseRelease(viewport, Qt.LeftButton, pos=_viewer_point(page, cy, cx + 80))
+    assert pid not in page.holder.d['pieces'] and not page.ctl.has_preview()
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Z, Qt.ControlModifier)
+    assert pid in page.holder.d['pieces']
+    page.shutdown()
+
+
+def test_delete_during_edge_drag_swallows_release(app, env, monkeypatch):
+    from block01.qt.QtCore import Qt
+    from block01.qt.QtTest import QTest
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    cy, cx = _centre(1, 1)
+    pid = page.ctl.piece_at(cy, cx)
+    page.select(pid)
+    poly = page.holder.d['pieces'][pid]['polygon']
+    app.processEvents()
+    viewport = page.viewer.graphics.viewport()
+    points = [((a[1] + b[1]) / 2, (a[0] + b[0]) / 2)
+              for a, b in zip(poly, poly[1:] + poly[:1])]
+    y, x = next((y, x) for y, x in points if page.ctl.edge_at(y, x)
+                and not (page.ctl.box_hit(y, x) and page.ctl.box_hit(y, x)[0] == 'handle'))
+    QTest.mousePress(viewport, Qt.LeftButton, pos=_viewer_point(page, y, x))
+    assert page.ctl._drag and page.ctl._drag[0] == 'edge'
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Delete)
+    QTest.mouseMove(viewport, _viewer_point(page, y - 20, x))
+    QTest.mouseRelease(viewport, Qt.LeftButton, pos=_viewer_point(page, y - 20, x))
+    assert pid not in page.holder.d['pieces'] and not page.holder.dragging
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Z, Qt.ControlModifier)
+    assert pid in page.holder.d['pieces']
+    page.shutdown()
+
+
+def test_roi_delete_grouped_core_uses_complete_outline(app, env, monkeypatch):
+    from block01.core.regions import document as D
+    from block01.qt.QtCore import Qt
+    from block01.qt.QtTest import QTest
+    page = _page(app, env, monkeypatch)
+    a = page.edit(D.add_drawn_core, [[100, 100], [150, 100], [150, 150], [100, 150]])
+    b = page.edit(D.add_drawn_core, [[300, 100], [350, 100], [350, 150], [300, 150]])
+    page.edit(D.merge_pieces, [a, b])
+    owner = page.holder.d['pieces'][a]['owner']
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [90, 160, 90, 160], 'polygon_fullres': None}))
+    assert page.cores.in_scope(owner) and not page.cores.in_scope(b)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page.select_many([a, b])
+    assert page.selection == [a, b]
+    page.activateWindow()
+    page.viewer.graphics.setFocus()
+    app.processEvents()
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Delete)
+    assert a not in page.holder.d['pieces'] and b not in page.holder.d['pieces']
+    assert owner not in page.holder.d['cores']
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Z, Qt.ControlModifier)
+    assert a in page.holder.d['pieces'] and b in page.holder.d['pieces']
+    page.shutdown()
+
+
+def test_delete_pending_transform_undo_restores_original_position(app, env, monkeypatch):
+    from block01.qt.QtCore import Qt
+    from block01.qt.QtTest import QTest
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    cy, cx = _centre(1, 1)
+    pid = page.ctl.piece_at(cy, cx)
+    original = [p[:] for p in page.holder.d['pieces'][pid]['polygon']]
+    page.select(pid)
+    app.processEvents()
+    vp = page.viewer.graphics.viewport()
+    QTest.mousePress(vp, Qt.LeftButton, pos=_viewer_point(page, cy, cx))
+    QTest.mouseMove(vp, _viewer_point(page, cy + 20, cx + 20))
+    QTest.mouseRelease(vp, Qt.LeftButton, pos=_viewer_point(page, cy + 20, cx + 20))
+    assert page.ctl.transform is not None and page.ctl.transform.changed
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Delete)
+    QTest.keyClick(page.viewer.graphics, Qt.Key_Z, Qt.ControlModifier)
+    assert page.holder.d['pieces'][pid]['polygon'] == original
     page.shutdown()

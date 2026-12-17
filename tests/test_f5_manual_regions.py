@@ -439,3 +439,70 @@ def test_manual_step2_freezes_only_classified_masks_when_mixed(project, monkeypa
     req, why = freeze()
     assert why == '' and len(req['snapshot']['exclusions']) == 1
     assert req['snapshot']['exclusions'][0]['reasons'] == ['fold']
+
+@pytest.mark.parametrize("content", ["core", "exclusion", "empty", "unclassified"])
+def test_multiple_roi_guard_uses_formal_save(project, monkeypatch, tmp_path, content):
+    from block01.ui.main_window import MainWindow
+    if content == "core":
+        study, doc = _finished()
+    else:
+        study, doc = _finished()
+        for pid in list(doc["pieces"]):
+            D.delete_pieces(doc, [pid])
+        if content in ("exclusion", "unclassified"):
+            D.add_exclusion(doc, [[1, 1], [1, 10], [10, 10], [10, 1]],
+                            ["fold"] if content == "exclusion" else [], "all", "")
+    K.save(project, doc, study)
+    freeze, fused = _window(project, monkeypatch, tmp_path, None)
+    w = types.SimpleNamespace(_regions_files_present=lambda: True,
+                              _regions_context=lambda: {"project_dir": project, "slide_id": SID})
+    rois = [{"polygon_fullres": None}, {"polygon_fullres": None}]
+    result = MainWindow._step2_manual_regions(w, "stardist_nuclei_expansion", fused, rois, lambda _: True)
+    if content in ("core", "exclusion"):
+        assert result[0] is None and "separate workspaces" in result[1]
+    else:
+        assert result == (None, "")
+    single = MainWindow._step2_manual_regions(w, "stardist_nuclei_expansion", fused, rois[:1], lambda _: True)
+    assert "separate workspaces" not in (single[1] or "")
+
+
+def test_enter_regions_reports_first_of_multiple_rois():
+    from block01.ui.main_window import MainWindow
+    messages = []
+    page = types.SimpleNamespace(set_context=lambda ctx: None, say=messages.append,
+                                 lbl_study=types.SimpleNamespace(setText=lambda text: None))
+    window = types.SimpleNamespace(
+        REGIONS_STEP=5, _current_step=0, _go_to_regions=lambda: None,
+        _regions_refused=lambda text: pytest.fail(text),
+        _handoff_ready=lambda *args: "ready",
+        _regions_context=lambda: {"handoff_path": "handoff", "handoff_sha256": "hash"},
+        _stack=types.SimpleNamespace(setCurrentWidget=lambda widget: None),
+        _set_step_active=lambda step: None, _regions=page,
+        _rois=[{"name": "A"}, {"name": "B"}])
+    MainWindow._go_to_regions(window)
+    assert messages == ["This workspace has 2 ROIs; Regions works on the first one (A) for now."]
+
+
+def test_fuse_item_preserves_full_named_roi_in_multiple_inputs(monkeypatch, tmp_path):
+    from block01.ui.main_window import MainWindow, run_store
+    (tmp_path / 'a.zarr').mkdir()
+    monkeypatch.setattr(run_store, 'read_params', lambda _: {
+        'regions': [{'roi_name': 'A', 'zarr_name': 'a.zarr'}],
+        'geometry': {'regions': [{'roi_name': 'A'}, {'roi_name': 'full'}]}})
+    monkeypatch.setattr(run_store, 'display_name', lambda _: 'run')
+    item = MainWindow._rm_fuse_item(str(tmp_path))
+    assert [r['name'] for r in item['rois']] == ['A', 'full']
+
+
+def test_fuse_item_keeps_a_single_polygon_roi_named_full(monkeypatch, tmp_path):
+    """(Astra, fix r2) only the whole-slide marker is dropped: a real ROI
+    named "full" keeps its polygon."""
+    from block01.ui.main_window import MainWindow, run_store
+    (tmp_path / 'a.zarr').mkdir()
+    tri = [[0, 0], [0, 100], [100, 0]]
+    monkeypatch.setattr(run_store, 'read_params', lambda _: {
+        'regions': [{'roi_name': 'full', 'zarr_name': 'a.zarr'}],
+        'geometry': {'regions': [{'roi_name': 'full', 'polygon_fullres': tri}]}})
+    monkeypatch.setattr(run_store, 'display_name', lambda _: 'run')
+    item = MainWindow._rm_fuse_item(str(tmp_path))
+    assert [r['polygon_fullres'] for r in item['rois']] == [tri]

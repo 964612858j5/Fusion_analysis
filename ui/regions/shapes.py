@@ -109,6 +109,8 @@ class ShapesMixin:
                 self.cores.table.select_ident(self.holder.d["cores"][core]["position_key"] or core)
             else:
                 self.cores.table.select_ident(pid)
+        else:
+            self.cores.table.select_ident("")
         self.cores.numbering_changed()                # Select ▸ Click numbers in the clicked order
         self.refresh_view()
         self._sync_enabled()
@@ -127,29 +129,33 @@ class ShapesMixin:
         return [s for s in self.selection if s in d["pieces"]]
 
     def _delete_selected(self):
-        """Delete removes the selected shapes of the OPEN tab only, in one
-        undo step; a deleted piece is gone (user 2026-10-18), a core left
-        without pieces goes and frees its number."""
+        """Delete the selected shapes across tabs in one undo step."""
         if not self.selection or self.holder is None or self.holder.read_only:
             return
-        if any(not self.ctl.editable_shape(s) for s in self.selection):
-            self.say("The selection contains shapes that cannot be deleted here.")
-            return
-        if any(s in self.holder.d["exclusions"] for s in self.selection) and any(
-                s in self.holder.d["pieces"] for s in self.selection):
-            self.say("Delete core masks and exclusions separately.")
-            return
-        if all(s in self.holder.d["exclusions"] for s in self.selection):
-            self.edit(D.delete_exclusions, list(self.selection))
-            return
-        if self.exclusions_tab_open():
-            uids = [s for s in self.selection if s in self.holder.d["exclusions"]]
-            if uids:
-                self.edit(D.delete_exclusions, uids)      # in every workspace
-        elif self.cores_editable():
-            ids = self.selected_pieces()
-            if ids:
-                self.edit(D.delete_pieces, ids)
+        selection = list(self.selection)
+        if self.ctl.busy() or self.ctl.pressed:
+            self.ctl.abort_gesture()
+            self.selection = selection
+        d = self.holder.d
+        pieces = [s for s in selection if s in d["pieces"]]
+        probe = self.cores._scope_probe()
+        outside = [s for s in pieces if not self.cores.in_scope(d["pieces"][s]["owner"] or s, probe)]
+        pieces = [s for s in pieces if s not in outside]
+        exclusions = [s for s in selection if s in d["exclusions"]]
+        targets = pieces + exclusions
+        if self.ctl.transform is not None and self.ctl.transform.sid in targets:
+            self.cancel_transform()
+        if targets:
+            def delete(draft):
+                if pieces:
+                    D.delete_pieces(draft, pieces)
+                if exclusions:
+                    D.delete_exclusions(draft, exclusions)
+            self.edit(delete)
+        self._selection_changed()                 # also when nothing could go: an aborted gesture's halo
+        if outside:
+            message = "Core pieces outside the current ROI were not deleted."
+            self.say(message)
 
     # ── masks <-> exclusions (user 2026-10-18) ──
     def masks_to_exclusions(self, ids, reasons, channels, note):

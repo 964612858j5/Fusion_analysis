@@ -91,8 +91,8 @@
 ## 3. 选择与合并
 - **选中的单位是"组织块"**（`piece_id`）：高亮、框选、Delete、拖动点都针对块，不再整颗核心一起高亮。Exclusions 标签页里选中的单位是排除区。
 - **框选**：按块的面积重心判断是否落在框里，刚好在边界上的也算。待用户定（§8 第 4 条）。
-- **Delete**（多选时一次删多个，一步撤销全部恢复）：
-  - 核心块：标为"不纳入"，这块就脱离了它的核心。如果这是核心的最后一块，这个核心就没了，它的位置变回"未对应"——**这不等于把整颗核心标为"排除"**；整颗排除仍用表格里的 `Exclude…`。
+- **Delete**（2026-12-17：任一标签页跨类型混选时一次删多个，一步撤销全部恢复）：
+  - 核心块：删除；最后一块删除时核心也删除并释放位置。整颗排除仍用表格里的 `Exclude…`。
   - 排除区：删除。
 - **Merge**（选中 ≥ 2 块）：按块**所属的核心**来判断，不按块数。
   - 涉及的已编号核心（带位置编号或自定义编号）**只有一个**：它就是接收的核心，保留原来的内部编号、位置绑定、位置上的质控 / 跑的勾选，以及自定义编号。其他选中的块并进来。
@@ -267,7 +267,7 @@
     - 回车确认：整次变换算一步撤销；
     - Esc 放弃：形状恢复原样，工具不关；
     - 变换中按 Ctrl+Z：退回上一次拖动，退到头就结束这次变换（形状没变）；
-    - 其他操作会先自动确认当前变换：选中别的形状、换工具、换标签页、Delete、Merge、Lock、切换版本、关闭页面。
+    - 其他操作会先自动确认当前变换：选中别的形状、换工具、换标签页、Merge、Lock、切换版本、关闭页面。Delete 若包含变换对象则先取消该变换再删除，否则先确认变换。
     - 变换中的形状以虚线框表示"还没确认"，提示栏写"回车确认，Esc 放弃"。
   - 鼠标光标：框内为移动光标，角点、边中点为对应方向的缩放光标，旋转区为旋转光标。
   - 只读版本和 ROI 工作区里的核心一律不能变换（规则同前）。
@@ -394,7 +394,9 @@ All workspaces of a slide share its Regions document, cores, map, numbering, Run
 
 ### 12.2 ROI operations
 
-ROI workspaces permit Choose / Attach map, Find, numbering and Run for intersecting objects. Remove number and Confirm number are available on an eligible core's context menu. A position held by a core outside the ROI cannot be rebound or exchanged there. Core geometry, merging, deletion, QC, missing and restricted conversions remain protected; read-only documents remain read-only.
+ROI workspaces permit Choose / Attach map, Find, numbering and Run for intersecting objects. Remove number and Confirm number are available on an eligible core's context menu. A position held by a core outside the ROI cannot be rebound or exchanged there. Delete removes selected pieces of an intersecting core without a dialog, checking an unowned piece on its own; out-of-scope pieces remain with a status message. Core geometry, merging, QC, missing and restricted conversions remain protected; read-only documents remain read-only.
+
+Until multi-ROI support is complete, Regions reports that it uses the first ROI. Step2 refuses multiple ROI inputs if the slide's latest formal Regions Save contains any core or classified exclusion; separate workspaces can be used. Multiple ROI runs without such Regions content remain available.
 
 ### 12.3 Find and Attach
 

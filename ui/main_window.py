@@ -2336,6 +2336,10 @@ class MainWindow(QMainWindow):
                 return None, "this TMA project has no saved Regions result: Save in Regions first"
             return None, ""
         doc = saved["document"]
+        from ..core.regions.document import classified_exclusions
+        if len(rois or []) > 1 and (doc.get("cores") or any(classified_exclusions(doc))):
+            return None, ("multiple ROIs cannot run with saved Regions cores or exclusions; "
+                          "put the ROIs in separate workspaces")
         if not tma and doc.get("map_sha256"):
             return None, ""                       # existing missing-study compatibility
         try:
@@ -2346,7 +2350,6 @@ class MainWindow(QMainWindow):
         parent = {"region_id": None, "bbox_fullres": [int(v) for v in bbox], "polygon_fullres": poly}
         mode = RA.analysis_mode(doc, study, parent)
         tma, cored = mode == "tma", mode == "cores"
-        from ..core.regions.document import classified_exclusions
         if mode == "roi" and not any(classified_exclusions(doc)):
             return None, ""
         kind = preseg_input.INPUT_KIND.get(method)
@@ -5938,10 +5941,12 @@ class MainWindow(QMainWindow):
                 source = "parameters from a pre-segmentation run that was deleted"
                 tag = "pre-seg deleted"
         label = run_store.display_name(run_dir)
+        geometry_rois = (params.get("geometry") or {}).get("regions") or []
         rois = [{"name": r.get("roi_name"), "bbox_fullres": r.get("bbox_fullres"),
                  "polygon_fullres": r.get("polygon_fullres")}
-                for r in (params.get("geometry") or {}).get("regions") or []
-                if r.get("roi_name") and r.get("roi_name") != "full"]
+                for r in geometry_rois
+                if r.get("roi_name") and not (len(geometry_rois) == 1 and r.get("roi_name") == "full"
+                                              and not r.get("polygon_fullres"))]
         return {"run": run_dir, "label": label, "tag": tag, "zarr": first, "regions": regions,
                 "rois": rois, "tooltip": label + (f"\n{source}" if source else "")}
 
@@ -6059,7 +6064,14 @@ class MainWindow(QMainWindow):
             self._stop_all_loaders()
         self._stack.setCurrentWidget(self._regions)
         self._set_step_active(self.REGIONS_STEP)
+        rois = self.__dict__.get("_rois") or []
+        if len(rois) > 1:
+            name = rois[0].get("name") or "ROI_1"
+            message = f"This workspace has {len(rois)} ROIs; Regions works on the first one ({name}) for now."
+            context["regions_roi_notice"] = message
         self._regions.set_context(context)
+        if len(rois) > 1:
+            self._regions.say(message)
 
     def _regions_refused(self, text):
         QMessageBox.information(self, "Step 0.5: Regions", text.replace("Step1", "Regions"))

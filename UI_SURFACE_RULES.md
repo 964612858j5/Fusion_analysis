@@ -603,7 +603,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   width); with no tool or `Select: Click` a drag on blank ground pans, and
   Space held pans with any tool. Ctrl+Z steps back one level (the
   half-done gesture, then an unconfirmed numbering, then the last edit)
-  and keeps the tool; Delete removes the selected shapes. Over a third
+  and keeps the tool; Delete removes selected shapes across all three tabs and types in one undoable edit. In an ROI, selected pieces of an intersecting core can be deleted without a dialog; an unowned piece is checked on its own. Out-of-scope pieces remain and a status message explains. Read-only documents cannot be changed. Over a third
   resident Step1 viewer with a
   transparent overlay (outlines, labels, the numbering line). Right-click
   menus on a shape (an exclusion: `Delete exclusion`; a
@@ -642,7 +642,11 @@ row, and the duplicate Tissue Preview button in the step bar.
   another area's cores may now run as an ordinary ROI. Step1 sampling and
   Step2's core or grid layout follow that same parent. The earlier wording
   above about ROI pieces being read-only refers to their geometry, not these
-  explicitly permitted numbering and Run operations.
+  explicitly permitted numbering, Run and Delete operations. With multiple
+  ROIs, Regions reports that it uses the first. Step2 refuses a multi-ROI
+  input when the latest formal Regions Save has any core or classified
+  exclusion, suggesting separate workspaces; without such content the
+  ordinary multi-ROI run remains available.
 
 ## 5. How this rule is enforced
 

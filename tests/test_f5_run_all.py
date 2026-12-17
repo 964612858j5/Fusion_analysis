@@ -35,26 +35,41 @@ def test_run_all_and_none_act_on_the_shown_positions_only(app):
     t.set_rows(_rows(), "", read_only=False)
     got = []
     t.runs_set.connect(lambda keys, on: got.append((keys, on)))
-    t.btn_run_all.click()
+    t.select_all.click()
     assert got == [(["k1", "k3"], True)]                 # only the unticked; never a core row
     got.clear()
     t.find.setText("liver")                              # narrow the list first
-    t.btn_run_none.click()
-    assert got == []                                     # k3 is unticked already
+    t.select_all.click()
+    assert got == [(["k3"], True)]
+    got.clear()
     t.find.setText("k2024")
-    t.btn_run_none.click()
-    assert got == [(["k2"], False)]
+    t.select_all.click()
+    assert got == [(["k1"], True)]
 
 
 def test_a_read_only_table_offers_neither(app):
     from block01.ui.tma.core_table import CoreTable
     t = CoreTable()
     t.set_rows(_rows(), "", read_only=True)
-    assert not t.btn_run_all.isEnabled() and not t.btn_run_none.isEnabled()
+    assert not t.select_all.isEnabled()
     got = []
     t.runs_set.connect(lambda keys, on: got.append(keys))
     t._set_shown_runs(True)
     assert got == []
+
+
+def test_select_all_tracks_visible_rows_and_empty_filter(app):
+    from block01.qt.QtCore import Qt
+    from block01.ui.tma.core_table import CoreTable
+    t = CoreTable()
+    t.set_rows(_rows(), "", read_only=False)
+    assert t.select_all.checkState() == Qt.PartiallyChecked
+    t.find.setText("liver")
+    assert t.select_all.checkState() == Qt.Unchecked
+    t.find.setText("X1-Y02")
+    assert t.select_all.checkState() == Qt.Checked
+    t.find.setText("no matching row")
+    assert not t.select_all.isEnabled()
 
 
 def test_set_runs_is_one_edit_and_one_undo_step():

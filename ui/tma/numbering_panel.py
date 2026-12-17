@@ -64,8 +64,6 @@ class NumberingPanel(QWidget):
     confirm = Signal()
     reverse = Signal()
     cancel = Signal()
-    bind_single = Signal(str)         # the text in the number box
-    custom_single = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -94,37 +92,30 @@ class NumberingPanel(QWidget):
         self.preview = QListWidget()
         self.preview.setMaximumHeight(110)
         lay.addWidget(self.preview)
-        single = QHBoxLayout()
-        single.addWidget(QLabel("Selected core:"))
-        self.number = QLineEdit()
-        self.number.setPlaceholderText("position or donor, e.g. X1-Y02")
-        single.addWidget(self.number, 1)
-        self.btn_bind = QPushButton("Number")
-        self.btn_custom = QPushButton("Custom")
-        single.addWidget(self.btn_bind)
-        single.addWidget(self.btn_custom)
-        lay.addLayout(single)
         self.start.picked.connect(self.target_changed.emit)
         self.end.picked.connect(self.target_changed.emit)
         self.btn_confirm.clicked.connect(self.confirm.emit)
         self.btn_reverse.clicked.connect(self.reverse.emit)
         self.btn_cancel.clicked.connect(self.cancel.emit)
-        self.btn_bind.clicked.connect(lambda: self.bind_single.emit(self.number.text()))
-        self.btn_custom.clicked.connect(lambda: self.custom_single.emit(self.number.text()))
         self.show_plan(None)
 
     # ── the map's records ──
     def set_records(self, records: List[Dict]):
         """Every non-empty map record: position_id, label, donor."""
         items = [(f"{r['label']}  {r['donor']}", r["position_id"]) for r in records]
+        if items == [(self.start.itemText(i), self.start.itemData(i)) for i in range(self.start.count())]:
+            return
+        old_start, old_end = self.start.currentData(), self.end.currentData()
         self.start.set_items(items)
         self.end.set_items(items)
         if records:
-            self.end.setCurrentIndex(len(records) - 1)
-        comp = QCompleter([f"{r['label']} {r['donor']}" for r in records])
-        comp.setCaseSensitivity(Qt.CaseInsensitive)
-        comp.setFilterMode(Qt.MatchContains)
-        self.number.setCompleter(comp)
+            self.start.blockSignals(True)
+            self.end.blockSignals(True)
+            self.start.setCurrentIndex(max(0, self.start.findData(old_start)))
+            end_index = self.end.findData(old_end)
+            self.end.setCurrentIndex(end_index if end_index >= 0 else len(records) - 1)
+            self.start.blockSignals(False)
+            self.end.blockSignals(False)
         self.target_changed.emit()
 
     def target(self):

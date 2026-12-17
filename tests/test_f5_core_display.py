@@ -30,6 +30,57 @@ def _some_ticked(n=3, named=True):
     return s, d
 
 
+def test_sample_override_reaches_saved_table_snapshot_and_spatialdata(project):
+    from types import SimpleNamespace
+    from block01.core.tma import cores as TC
+    from block01.workers.feature_extract_worker import _spatialdata_shapes
+    s, d = _some_ticked()
+    key = next(k for k, p in d["positions"].items() if p["run"])
+    original = next(p for p in s["map_sheet"]["positions"]
+                    if TC.position_key(SID, s["map_sheet"]["sha256"], p["position_id"]) == key)
+    K.save(project, d, s)
+    old = A.build_snapshot(project, SID, ["DAPI"], study=s)
+    D.set_sample_field(d, key, "donor", "Corrected", original["donor_block_id"])
+    D.set_sample_field(d, key, "sample", "0007", original["sample_id"])
+    K.save(project, d, s)
+    snap = A.build_snapshot(project, SID, ["DAPI"], study=s)
+    table = TC.read_table(K.table_path(project))
+    assert next(r for r in table if r["position_key"] == key)["sample_id"] == "0007"
+    assert next(c for c in snap["cores"] if c["position_key"] == key)["donor_block_id"] == "Corrected"
+    assert next(p for p in snap["positions"] if p["position_key"] == key)["tma_unique_sample_id"] == "0007"
+    assert old["identity"] != snap["identity"]
+    shapes = _spatialdata_shapes(SimpleNamespace(snapshot=snap))
+    assert "Corrected" in next(c["name"] for c in shapes if c["position_key"] == key)
+    assert next(c for c in old["cores"] if c["position_key"] == key)["donor_block_id"] == original["donor_block_id"]
+    unselected = next(k for k, p in d["positions"].items() if not p["run"] and any(
+        TC.position_key(SID, s["map_sheet"]["sha256"], x["position_id"]) == k and x["donor_block_id"]
+        for x in s["map_sheet"]["positions"]))
+    unselected_map = next(x for x in s["map_sheet"]["positions"]
+                          if TC.position_key(SID, s["map_sheet"]["sha256"], x["position_id"]) == unselected)
+    D.set_sample_field(d, unselected, "donor", "Other", unselected_map["donor_block_id"])
+    K.save(project, d, s)
+    later = A.build_snapshot(project, SID, ["DAPI"], study=s)
+    assert later["identity"] == snap["identity"]
+    assert later["regions"]["content_sha256"] != snap["regions"]["content_sha256"]
+    assert next(p for p in later["positions"] if p["position_key"] == unselected)["donor_block_id"] == "Other"
+
+
+def test_override_restoration_and_sample_clear_rules():
+    import pytest
+    from block01.core.tma import cores as TC
+    s, d = _some_ticked()
+    key = next(k for k, p in d["positions"].items() if p["run"])
+    p = next(p for p in s["map_sheet"]["positions"]
+             if TC.position_key(SID, s["map_sheet"]["sha256"], p["position_id"]) == key)
+    D.set_sample_field(d, key, "sample", "0007", "")
+    D.set_sample_field(d, key, "sample", "", "")
+    assert "sample_override" not in d["positions"][key]
+    with pytest.raises(D.RegionsError):
+        D.set_sample_field(d, key, "sample", "", p["sample_id"])
+    with pytest.raises(D.RegionsError):
+        D.set_sample_field(d, key, "donor", "", p["donor_block_id"])
+
+
 def test_the_snapshot_freezes_every_core_green_or_yellow_outside_its_identity(project):
     s, d = _some_ticked()
     K.save(project, d, s)

@@ -13,9 +13,9 @@ from __future__ import annotations
 from typing import Dict, List
 
 from ...qt import is_checked
-from ...qt.QtCore import Qt, Signal
+from ...qt.QtCore import Qt, Signal, QModelIndex
 from ...qt.QtGui import QColor
-from ...qt.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel,
+from ...qt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
                              QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
                              QWidget)
 
@@ -31,11 +31,30 @@ def status_en(text: str) -> str:
     return " · ".join(STATUS_EN.get(p, p) for p in text.split("·"))
 
 
+class _SelectAll(QCheckBox):
+    def nextCheckState(self):
+        self.setCheckState(Qt.Unchecked if is_checked(self.checkState()) else Qt.Checked)
+
+
+class _CoreGrid(QTableWidget):
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_F2, Qt.Key_Return, Qt.Key_Enter):
+            index = self.currentIndex()
+            if index.isValid() and not self.isRowHidden(index.row()) and index.flags() & Qt.ItemIsEditable:
+                self.edit(index)
+                return
+        super().keyPressEvent(event)
+
+
 class CoreTable(QWidget):
     row_clicked = Signal(str, str, bool)      # kind ("position" / "core" / "piece"), id, ctrl held
+    current_row_changed = Signal(str, str)
     run_toggled = Signal(str, bool)
     runs_set = Signal(list, bool)                 # Run all / Run none on the rows shown
     context_requested = Signal(str, str, object)   # kind, id, global position
+    search_requested = Signal(str, bool)           # text, explicit Enter
+    hidden_selection = Signal()
+    cell_edited = Signal(str, str, int, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -46,30 +65,25 @@ class CoreTable(QWidget):
         self.filter = QComboBox()
         self.filter.addItems(FILTERS)
         row.addWidget(self.filter)
-        row.addWidget(QLabel("Find:"))
         self.find = QLineEdit()
-        self.find.setPlaceholderText("position / donor / sample")
+        self.find.setPlaceholderText("Search by number, donor or sample")
         row.addWidget(self.find, 1)
-        # user ruling 2026-10-20: tick or untick Run for every core SHOWN (the
-        # Show / Find filter narrows it), in one edit
-        self.btn_run_all = QPushButton("Run all")
-        self.btn_run_none = QPushButton("Run none")
-        for b, on in ((self.btn_run_all, True), (self.btn_run_none, False)):
-            b.setToolTip(("Tick" if on else "Untick") + " Run for every position shown in the list "
-                         "(use Show / Find to narrow it first).")
-            b.clicked.connect(lambda _c=False, on=on: self._set_shown_runs(on))
-            row.addWidget(b)
         lay.addLayout(row)
-        self.table = QTableWidget(0, len(COLUMNS))
+        self.table = _CoreGrid(0, len(COLUMNS))
         self.table.setObjectName("tma_core_table")
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         lay.addWidget(self.table, 1)
+        self.select_all = _SelectAll("Select all")
+        self.select_all.setTristate(True)
+        self.select_all.setToolTip("Include all visible rows in the run. Hidden rows are unchanged.")
+        self.select_all.clicked.connect(lambda _checked: self._set_shown_runs(is_checked(self.select_all.checkState())))
+        lay.addWidget(self.select_all)
         self.counts = QLabel("")
         self.counts.setWordWrap(True)
         lay.addWidget(self.counts)
@@ -77,7 +91,10 @@ class CoreTable(QWidget):
         self._filling = False
         self.filter.currentIndexChanged.connect(self._apply_filter)
         self.find.textChanged.connect(self._apply_filter)
+        self.find.textEdited.connect(self._search_edited)
+        self.find.returnPressed.connect(lambda: self.search_requested.emit(self.find.text(), True))
         self.table.cellClicked.connect(self._clicked)
+        self.table.currentCellChanged.connect(self._current_cell_changed)
         self.table.itemChanged.connect(self._item_changed)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context)
@@ -110,6 +127,8 @@ class CoreTable(QWidget):
             cells = (r["position"], r["donor"], r["sample"], status_en(status), r["pieces"], r["tissue"])
             for j, v in enumerate(cells, start=1):
                 it = QTableWidgetItem("" if v is None else str(v))
+                if read_only or j not in r.get("editable", ()):
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 if j == 4:
                     key = status.split("·")[0]
                     if key in STATUS_COLOR:
@@ -120,21 +139,29 @@ class CoreTable(QWidget):
         self.table.setUpdatesEnabled(True)
         self.counts.setText(counts_text)
         self._read_only = bool(read_only)
-        for b in (self.btn_run_all, self.btn_run_none):
-            b.setEnabled(not read_only)
         self._filling = False
         self._apply_filter()
 
     def select_ident(self, ident: str):
         for i, r in enumerate(self._rows):
             if r["id"] == ident:
+                if self.table.isRowHidden(i):
+                    self.table.clearSelection()
+                    self.table.setCurrentIndex(QModelIndex())
+                    self.hidden_selection.emit()
+                    return
                 self.table.blockSignals(True)
+                col = self.table.currentColumn() if self.table.currentRow() == i else 0
                 self.table.selectRow(i)
+                self.table.setCurrentCell(i, max(0, col))
                 self.table.blockSignals(False)
                 self.table.scrollToItem(self.table.item(i, 1))
                 return
+        self.table.clearSelection()
+        self.table.setCurrentIndex(QModelIndex())
 
     def _apply_filter(self):
+        self.table.blockSignals(True)
         f = self.filter.currentText()
         q = self.find.text().strip().lower()
         for i, r in enumerate(self._rows):
@@ -149,6 +176,25 @@ class CoreTable(QWidget):
             if q and not any(q in str(r.get(k) or "").lower() for k in ("position", "donor", "sample")):
                 show = False
             self.table.setRowHidden(i, not show)
+        current = self.table.currentRow()
+        if current >= 0 and self.table.isRowHidden(current):
+            self.table.clearSelection()
+            self.table.setCurrentIndex(QModelIndex())
+        self.table.blockSignals(False)
+        self._sync_select_all()
+
+    def _search_edited(self, text):
+        self._apply_filter()
+        self.search_requested.emit(text, False)
+
+    def _sync_select_all(self):
+        values = [bool(r["run"]) for i, r in enumerate(self._rows)
+                  if r["run"] is not None and not self.table.isRowHidden(i)]
+        self.select_all.blockSignals(True)
+        self.select_all.setEnabled(bool(values) and not getattr(self, "_read_only", True))
+        self.select_all.setCheckState(Qt.Checked if values and all(values) else
+                                      Qt.PartiallyChecked if any(values) else Qt.Unchecked)
+        self.select_all.blockSignals(False)
 
     def _clicked(self, row, col):
         if col == 0 or not (0 <= row < len(self._rows)):
@@ -157,6 +203,11 @@ class CoreTable(QWidget):
         ctrl = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
         r = self._rows[row]
         self.row_clicked.emit(r["kind"], r["id"], ctrl)
+
+    def _current_cell_changed(self, row, col, previous_row, previous_col):
+        if row != previous_row and 0 <= row < len(self._rows) and not self._filling:
+            r = self._rows[row]
+            self.current_row_changed.emit(r["kind"], r["id"])
 
     def _context(self, pos):
         row = self.table.rowAt(pos.y())
@@ -174,9 +225,22 @@ class CoreTable(QWidget):
             self.runs_set.emit(keys, bool(on))
 
     def _item_changed(self, item):
-        if self._filling or item.column() != 0:
+        if self._filling:
+            return
+        if self.table.isRowHidden(item.row()):
+            self.table.blockSignals(True)
+            r = self._rows[item.row()]
+            if item.column() == 0 and r['run'] is not None:
+                item.setCheckState(Qt.Checked if r['run'] else Qt.Unchecked)
+            elif item.column() > 0:
+                item.setText(str(r.get(COLUMNS[item.column()].lower()) or ''))
+            self.table.blockSignals(False)
             return
         r = self._rows[item.row()]
+        if item.column() != 0:
+            if item.column() in r.get("editable", ()):
+                self.cell_edited.emit(r["kind"], r["id"], item.column(), item.text())
+            return
         if r["run"] is None:
             return
         self.run_toggled.emit(r["id"], is_checked(item.checkState()))

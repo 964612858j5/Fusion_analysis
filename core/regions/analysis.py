@@ -39,7 +39,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import geometry as G
 from . import lock as K
-from .document import RegionsError, classified_exclusions, exclusion_type
+from .document import RegionsError, classified_exclusions, exclusion_type, effective_sample
 
 SNAPSHOT_VERSION = 1
 POLICIES = {
@@ -334,17 +334,19 @@ def build_snapshot(project_dir, slide_id: str, seg_channels: Sequence[str],
         by_pid = {p["position_id"]: p for p in study["map_sheet"]["positions"]}
         for c in selected:
             p = by_pid[c["position_id"]]
-            cores.append(dict(c, label=f"X{p['x']}-Y{p['y']:02d}", donor_block_id=p["donor_block_id"],
-                              tma_unique_sample_id=p.get("sample_id", ""),
+            donor, sample = effective_sample(doc, c["position_key"], p)
+            cores.append(dict(c, label=f"X{p['x']}-Y{p['y']:02d}", donor_block_id=donor,
+                              tma_unique_sample_id=sample,
                               annotation=p.get("annotation", ""), core_height=p.get("core_height", ""),
                               qc=doc["positions"][c["position_key"]]["qc"]))
         chosen = {c["position_key"] for c in cores}
         why = {o["position_key"]: o["reason"] for o in omitted}
         for pid, p in sorted(by_pid.items()):
             key = _key(study["slide_id"], study["map_sheet"]["sha256"], pid)
+            donor, sample = effective_sample(doc, key, p)
             positions.append({"position_key": key, "position_id": pid, "label": f"X{p['x']}-Y{p['y']:02d}",
-                              "occupied": bool(p["donor_block_id"]), "donor_block_id": p["donor_block_id"],
-                              "tma_unique_sample_id": p.get("sample_id", ""),
+                              "occupied": bool(p["donor_block_id"]), "donor_block_id": donor,
+                              "tma_unique_sample_id": sample,
                               "annotation": p.get("annotation", ""), "core_height": p.get("core_height", ""),
                               "spot_slide": p.get("spot_slide", ""), "selected": key in chosen,
                               "reason": "" if key in chosen else why.get(key, "empty" if not p["donor_block_id"]

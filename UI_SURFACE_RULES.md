@@ -563,9 +563,15 @@ row, and the duplicate Tissue Preview button in the step bar.
   core `1 → X1-Y01`; Reverse turns only the numbers round (1 2 3 -> 3 2 1,
   in the list and on the viewer), never which core gets which record (user
   2026-10-19: to give the records the other way round, swap Start and End);
-  the single-core
-  number box -- the core
-  table) and `Exclusions` (R3: the
+  the core table has one search box and editable Position cells for numbering
+  and Custom, and one tri-state `Select all` for visible Run rows. Bound
+  positions allow Donor / Sample edits after confirmation; overrides apply
+  to the whole slide, enter later analyses only after Save, and do not alter
+  historical results or the original map. In an ROI these edits are limited
+  to intersecting bound cores. Formal exclusions are numbered with Start =
+  End and Confirm, then set a Custom label in the core row. A core-origin
+  exclusion may instead have its reason cleared to restore the core, subject
+  to the existing ROI restriction, then be edited in that row.) and `Exclusions` (R3: the
   mask and exclusion list -- number, reasons, channels, area, core --;
   masks have no exclusion effect until Blur, Fold or Other is chosen;
   the reason boxes `Blur` / `Fold` / `Other`, `All channels` + `Channels…`

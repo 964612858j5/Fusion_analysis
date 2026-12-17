@@ -547,3 +547,24 @@ def test_legacy_frozen_snapshot_is_read_by_step3_and_step4(tmp_path):
         assert set(data.obs['core_position_key']) == {'k0', 'k1'}
     assert json.dumps(snap, sort_keys=True) == before
     assert display.snapshot_items(snap) == items
+
+
+def test_corrected_and_frozen_sample_values_reexport(tmp_path):
+    for name, donor, sample in [('old', 'Original', '0001'), ('new', 'Corrected', '0007')]:
+        p = _proj(tmp_path, name)
+        snap = _snapshot(donors=(donor, 'D2'), samples=(sample, 'S2'))
+        snap['positions'][0]['donor_block_id'] = donor
+        snap['positions'][0]['tma_unique_sample_id'] = sample
+        _add_regions(p, snap, _facts(p['labels']['Full WSI'], 40))
+        for suffix in ('first', 'again'):
+            result = few.run_extraction(p['run_dir'], str(tmp_path / (name + suffix)), write_csv=True)
+            data = _read(result['h5ad'])
+            selected = data.obs[data.obs['core_position_key'] == 'k0']
+            assert set(selected['donor_block_id']) == {donor}
+            assert set(selected['tma_unique_sample_id']) == {sample}
+            assert data.uns['tma_cores']['donor_block_id'][0] == donor
+            assert data.uns['tma_cores']['tma_unique_sample_id'][0] == sample
+            hdr, rows = _csv(result['csv'])
+            matching = [r for r in rows if r[hdr.index('core_position_key')] == 'k0']
+            assert matching and {r[hdr.index('tma_unique_sample_id')] for r in matching} == {sample}
+            assert {r[hdr.index('donor_block_id')] for r in matching} == {donor}

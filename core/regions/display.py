@@ -65,14 +65,16 @@ def core_name(label, donor) -> str:
     return f"{label or '?'} {donor or ''}".strip()
 
 
-def _names(study: Optional[Dict]) -> Dict[str, str]:
+def _names(study: Optional[Dict], doc: Dict) -> Dict[str, str]:
     """position_key -> the core's Regions name, for every sheet position."""
     if not study:
         return {}
     from ..tma.cores import position_key
+    from .document import effective_sample
     sheet = study["map_sheet"]
     return {position_key(study["slide_id"], sheet["sha256"], p["position_id"]):
-            core_name(f"X{p['x']}-Y{int(p['y']):02d}", p.get("donor_block_id"))
+            core_name(f"X{p['x']}-Y{int(p['y']):02d}", effective_sample(
+                doc, position_key(study["slide_id"], sheet["sha256"], p["position_id"]), p)[0])
             for p in sheet["positions"]}
 
 
@@ -83,7 +85,7 @@ def display_cores(doc: Dict, study: Optional[Dict], run_uids, why: Optional[Dict
     order. `run_uids`: the cores the analysis runs; `why`: position_key ->
     the reason a bound core does not run; `why_uid`: uid -> the reason a
     core of a map-less snapshot does not run (its inventory)."""
-    names = _names(study)
+    names = _names(study, doc)
     keys = set()
     if study:
         from ..tma.cores import position_key

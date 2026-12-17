@@ -299,15 +299,13 @@ def test_single_number_conflict_and_draft_restored_on_reopen(app, env, monkeypat
     page.frame.left_tabs.setCurrentWidget(page.cores)
     page._set_tool("select")
     page.ctl.click(*_centre(1, 1))
-    page.cores.numbering.number.setText("X1-Y02")
-    page.cores.numbering.btn_bind.click()
+    page.cores.edit_cell("core", page.selected_core(), 1, "X1-Y02")
     uid = page.selected_core()
     assert _label_of(page, uid) == "X1-Y02"
     monkeypatch.setattr(QMessageBox, "exec", lambda self: (setattr(self, "_clicked", self.buttons()[0]), 0)[1])
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: getattr(self, "_clicked", None))
     page.ctl.click(*_centre(1, 2))
-    page.cores.numbering.number.setText("X1-Y02")
-    page.cores.numbering.btn_bind.click()
+    page.cores.edit_cell("core", page.selected_core(), 1, "X1-Y02")
     assert _label_of(page, page.selected_core()) == "X1-Y02" and _label_of(page, uid) is None
     page.flush_draft()
     from block01.ui.regions.page import RegionsPage
@@ -350,7 +348,7 @@ def test_roi_numbering_and_run_reject_objects_outside_parent(app, env, monkeypat
     page.selected = outside_piece
     assert page.cores._selected_object() is None
     before = dict(d["cores"][outside])
-    page.cores.custom_single("outside")
+    page.cores.edit_cell("core", outside, 1, "outside")
     assert d["cores"][outside] == before
     page.shutdown()
 
@@ -401,6 +399,187 @@ def test_row_clicks_jump_the_shared_camera(app, env, monkeypatch):
     key = next(c["position_key"] for c in page.holder.d["cores"].values() if c["position_key"])
     page.cores.row_clicked("position", key, False)
     assert len(page.jumps) == 1 and len(page.jumps[0]) == 4 and page.selected is not None
+    page.shutdown()
+
+
+def test_search_locates_and_preserves_a_hidden_selection_filter(app, env, monkeypatch):
+    from block01.qt.QtTest import QTest
+    page = _page(app, env, monkeypatch)
+    table = page.cores.table
+    row = next(r for r in table._rows if r["kind"] == "core")
+    table.find.setFocus()
+    QTest.keyClicks(table.find, row["position"].upper())
+    assert page.selected in page.holder.d["cores"][row["id"]]["pieces"]
+    assert page.jumps
+    table.find.setText("no such core")
+    before = len(page.jumps)
+    page.cores.search_rows(table.find.text(), False)
+    table.select_ident(row["id"])
+    assert len(page.jumps) == before
+    assert table.find.text() == "no such core"
+    assert "hidden" in page.cores.lbl_info.text()
+    page.shutdown()
+
+
+def _c3_click_edit(app, page, row, column, value, cancel=False):
+    from block01.qt.QtTest import QTest
+    from block01.qt.QtWidgets import QLineEdit
+    table = page.cores.table.table
+    page.activateWindow()
+    table.scrollToItem(table.item(row, column))
+    app.processEvents()
+    QTest.mouseClick(table.viewport(), QtCore.Qt.LeftButton,
+                     pos=table.visualItemRect(table.item(row, column)).center())
+    assert table.currentColumn() == column
+    assert table.item(row, column).flags() & QtCore.Qt.ItemIsEditable
+    QTest.keyClick(table, QtCore.Qt.Key_F2)
+    app.processEvents()
+    editor = app.focusWidget()
+    assert isinstance(editor, QLineEdit)
+    editor.selectAll()
+    QTest.keyClicks(editor, value)
+    QTest.keyClick(editor, QtCore.Qt.Key_Escape if cancel else QtCore.Qt.Key_Return)
+    app.processEvents()
+
+
+def _c3_numbered(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    _set_target(page, 'X1-Y01', 'X1-Y03')
+    _line(page, (1, 1), (1, 3))
+    page.cores.numbering.btn_confirm.click()
+    page._set_tool('select')
+    app.processEvents()
+    return page
+
+
+def test_c3_hidden_current_and_keyboard_edit(app, env, monkeypatch):
+    from block01.qt.QtTest import QTest
+    page = _c3_numbered(app, env, monkeypatch)
+    widget = page.cores.table
+    row = next(i for i, r in enumerate(widget._rows) if r['position'] == 'X1-Y01')
+    _c3_click_edit(app, page, row, 1, 'ignored', cancel=True)
+    revision = page.holder.revision
+    widget.find.setFocus()
+    QTest.keyClicks(widget.find, 'X1-Y02')
+    assert widget.table.currentRow() == -1 or not widget.table.isRowHidden(widget.table.currentRow())
+    widget.table.setFocus()
+    QTest.keyClick(widget.table, QtCore.Qt.Key_Space)
+    assert page.holder.revision == revision
+    page.shutdown()
+
+
+def test_c3_original_ambiguity_and_same_position_keyboard(app, env, monkeypatch):
+    page = _c3_numbered(app, env, monkeypatch)
+    records = page.cores.records()
+    first, second = records[:2]
+    original = first['sample']
+    assert original and original != second['sample']
+    monkeypatch.setattr(QMessageBox, 'exec', lambda self: QMessageBox.Apply)
+    def row(key):
+        return next(i for i, r in enumerate(page.cores.table._rows) if r['id'] == key)
+    _c3_click_edit(app, page, row(first['position_key']), 3, '0007')
+    _c3_click_edit(app, page, row(second['position_key']), 3, original)
+    third = records[2]
+    revision = page.holder.revision
+    _c3_click_edit(app, page, row(third['position_key']), 1, original)
+    assert page.holder.revision == revision
+    assert 'explicit position' in page.cores.lbl_info.text()
+    _c3_click_edit(app, page, row(first['position_key']), 1, first['label'].lower())
+    assert page.holder.revision == revision
+    _c3_click_edit(app, page, row(first['position_key']), 1, '0007')
+    assert page.holder.revision == revision
+    page.shutdown()
+
+
+def test_c3_exchange_custom_selection_and_single_undo(app, env, monkeypatch):
+    from block01.qt.QtCore import QTimer
+    page = _c3_numbered(app, env, monkeypatch)
+    table = page.cores.table
+    first = next(i for i, r in enumerate(table._rows) if r['position'] == 'X1-Y01')
+    uid = D.holder_of(page.holder.d, table._rows[first]['id'])
+    def exchange():
+        box = app.activeModalWidget()
+        next(b for b in box.buttons() if b.text() == 'Exchange').click()
+    QTimer.singleShot(50, exchange)
+    _c3_click_edit(app, page, first, 1, 'X1-Y02')
+    key = page.holder.d['cores'][uid]['position_key']
+    assert page.selected_core() == uid
+    assert table._rows[table.table.currentRow()]['id'] == key
+    row = table.table.currentRow()
+    _c3_click_edit(app, page, row, 1, 'custom-1')
+    assert page.selected_core() == uid
+    assert table._rows[table.table.currentRow()]['id'] == uid
+    page.btn_undo.click()
+    assert page.holder.d['cores'][uid]['position_key'] == key
+    page.shutdown()
+
+
+def test_c3_set_records_emits_once(app):
+    from block01.ui.tma.numbering_panel import NumberingPanel
+    panel = NumberingPanel()
+    calls = []
+    panel.target_changed.connect(lambda: calls.append(1))
+    panel.set_records([{'label': 'X1-Y01', 'donor': 'A', 'position_id': 1},
+                       {'label': 'X1-Y02', 'donor': 'B', 'position_id': 2}])
+    assert len(calls) == 1
+
+
+def test_c3_empty_and_unchanged_edit_leave_transform_pending(app, env, monkeypatch):
+    page = _c3_numbered(app, env, monkeypatch)
+    cy, cx = _centre(1, 1)
+    page.ctl.click(cy, cx)
+    _drag(page, (cy, cx), (cy + 10, cx + 10))
+    assert page.ctl.transform is not None
+    table = page.cores.table
+    row = next(i for i, r in enumerate(table._rows) if r['position'] == 'X1-Y01')
+    revision = page.holder.revision
+    _c3_click_edit(app, page, row, 1, ' ')
+    assert page.ctl.transform is not None and page.holder.revision == revision
+    _c3_click_edit(app, page, row, 1, 'X1-Y01')
+    assert page.ctl.transform is not None and page.holder.revision == revision
+    page.shutdown()
+
+
+def test_sample_override_apply_cancel_and_undo(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool("select")
+    page.ctl.click(*_centre(1, 1))
+    page.cores.bind_single("X1-Y01")
+    key = page.holder.d["cores"][page.selected_core()]["position_key"]
+    table = page.cores.table
+    index = next(i for i, row in enumerate(table._rows) if row["id"] == key)
+    revision = page.holder.revision
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Cancel)
+    table.table.item(index, 3).setText("0007")
+    assert page.holder.revision == revision
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Apply)
+    index = next(i for i, row in enumerate(table._rows) if row["id"] == key)
+    table.table.item(index, 3).setText("0007")
+    assert page.holder.d["positions"][key]["sample_override"] == "0007"
+    page.btn_undo.click()
+    assert "sample_override" not in page.holder.d["positions"][key]
+    page.shutdown()
+
+
+def test_sample_override_rechecks_revision_after_confirmation(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool("select")
+    page.ctl.click(*_centre(1, 1))
+    page.cores.bind_single("X1-Y01")
+    key = page.holder.d["cores"][page.selected_core()]["position_key"]
+    table = page.cores.table
+    index = next(i for i, row in enumerate(table._rows) if row["id"] == key)
+
+    def apply_after_another_edit(box):
+        page.edit(D.set_run, key, not page.holder.d["positions"][key]["run"])
+        return QMessageBox.Apply
+
+    monkeypatch.setattr(QMessageBox, "exec", apply_after_another_edit)
+    table.table.item(index, 3).setText("0007")
+    assert "sample_override" not in page.holder.d["positions"][key]
+    assert "changed" in page.cores.lbl_info.text()
     page.shutdown()
 
 
@@ -695,8 +874,7 @@ def test_roi_cannot_take_number_held_by_another_roi(app, env, monkeypatch):
     page.frame.left_tabs.setCurrentWidget(page.cores)
     page._set_tool('select')
     page.ctl.click(*_centre(2, 1))
-    page.cores.numbering.number.setText('X1-Y01')
-    page.cores.numbering.btn_bind.click()
+    page.cores.edit_cell("core", page.selected_core(), 1, 'X1-Y01')
     outside = page.selected_core()
     page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
                           parent={'bbox_fullres': [0, 350, 0, 350], 'polygon_fullres': None}))
@@ -704,8 +882,7 @@ def test_roi_cannot_take_number_held_by_another_roi(app, env, monkeypatch):
     page._set_tool('select')
     page.ctl.click(*_centre(1, 1))
     before = copy.deepcopy(page.holder.d)
-    page.cores.numbering.number.setText('X1-Y01')
-    page.cores.numbering.btn_bind.click()
+    page.cores.edit_cell("core", page.selected_core(), 1, 'X1-Y01')
     assert page.holder.d == before and _label_of(page, outside) == 'X1-Y01'
     assert 'outside this ROI' in page.cores.lbl_info.text()
     _set_target(page, 'X1-Y01', 'X1-Y01')
@@ -766,10 +943,10 @@ def test_roi_batch_run_changes_only_intersecting_cores(app, env, monkeypatch):
                        for label in ('X1-Y01', 'X2-Y01'))
     page.edit(D.set_run, inside, False)
     page.edit(D.set_run, outside, True)
-    page.cores.table.btn_run_all.click()
+    page.cores.table.select_all.click()
     assert page.holder.d['positions'][inside]['run']
     assert page.holder.d['positions'][outside]['run']
-    page.cores.table.btn_run_none.click()
+    page.cores.table.select_all.click()
     assert not page.holder.d['positions'][inside]['run']
     assert page.holder.d['positions'][outside]['run']
     page.shutdown()
@@ -993,3 +1170,234 @@ def test_outside_roi_keeps_numbering_style_and_label(app, env, monkeypatch):
         assert it['color'] == COLOR['not_analysed'] and it['dot']
     finally:
         page.shutdown()
+
+
+def test_sample_edit_risks_restore_and_reopen(app, env, monkeypatch):
+    import copy
+    from pathlib import Path
+    from block01.ui.regions.page import RegionsPage
+    page = _page(app, env, monkeypatch)
+    study_before = copy.deepcopy(page.cores.study)
+    excel_before = Path(env[1]).read_bytes()
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    page.ctl.click(*_centre(1, 1))
+    page.cores.bind_single('X1-Y01')
+    key = page.holder.d['cores'][page.selected_core()]['position_key']
+    records = page.cores.records()
+    rec = next(r for r in records if r['position_key'] == key)
+    other = next(r for r in records if r['occupied'] and r['position_key'] != key)
+    messages = []
+    monkeypatch.setattr(QMessageBox, 'exec', lambda box: messages.append(box.text()) or QMessageBox.Apply)
+    page.cores.edit_cell('position', key, 2, other['donor'])
+    assert 'differs from the original' in messages[-1] and 'Also used at:' in messages[-1]
+    page.cores.edit_cell('position', key, 3, other['sample'])
+    assert 'ambiguous' in messages[-1]
+    page.undo()
+    page.redo()
+    assert page.holder.d['positions'][key]['sample_override'] == other['sample']
+    rev = page.holder.revision
+    page.cores.edit_cell('position', key, 2, '')
+    page.cores.edit_cell('position', key, 3, '')
+    assert page.holder.revision == rev
+    page.cores.edit_cell('position', key, 2, rec['donor'])
+    page.cores.edit_cell('position', key, 3, rec['sample'])
+    assert 'donor_override' not in page.holder.d['positions'][key]
+    assert 'sample_override' not in page.holder.d['positions'][key]
+    assert 'override will be removed' in messages[-1]
+    page.cores.edit_cell('position', key, 2, 'Corrected')
+    page.flush_draft()
+    again = RegionsPage()
+    again.set_context(page.ctx)
+    assert again.holder.d['positions'][key]['donor_override'] == 'Corrected'
+    assert page.cores.study == study_before and Path(env[1]).read_bytes() == excel_before
+    again.shutdown()
+    page.shutdown()
+
+
+def test_roi_sample_edit_is_shared_and_rejects_outside(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    keys = []
+    for y in (1, 2):
+        page.ctl.click(*_centre(1, y))
+        page.cores.bind_single(f'X1-Y{y:02d}')
+        keys.append(page.holder.d['cores'][page.selected_core()]['position_key'])
+    page.flush_draft()
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 350, 0, 350], 'polygon_fullres': None}))
+    messages = []
+    monkeypatch.setattr(QMessageBox, 'exec', lambda box: messages.append(box.text()) or QMessageBox.Apply)
+    page.cores.edit_cell('position', keys[0], 2, 'ROI correction')
+    assert page.holder.d['positions'][keys[0]]['donor_override'] == 'ROI correction'
+    assert 'whole slide' in messages[-1]
+    page.cores.edit_cell('position', keys[1], 2, 'Outside')
+    assert 'donor_override' not in page.holder.d['positions'][keys[1]]
+    assert len(messages) == 1
+    page.shutdown()
+
+
+def test_find_replacement_confirms_and_clears_sample_overrides(app, env, monkeypatch):
+    from block01.ui.theme import dialogs as theme_dialogs
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    page.ctl.click(*_centre(1, 1))
+    page.cores.bind_single('X1-Y01')
+    key = page.holder.d['cores'][page.selected_core()]['position_key']
+    monkeypatch.setattr(QMessageBox, 'exec', lambda box: QMessageBox.Apply)
+    page.cores.edit_cell('position', key, 2, 'Corrected')
+    prompts = []
+    monkeypatch.setattr(theme_dialogs, 'confirm_danger',
+                        lambda parent, title, text, **kw: prompts.append(text) or False)
+    page.cores._detect_done(page.cores._gen, page.cores.candidates)
+    assert 'sample overrides' in prompts[-1]
+    assert page.holder.d['positions'][key]['donor_override'] == 'Corrected'
+    monkeypatch.setattr(theme_dialogs, 'confirm_danger', lambda *args, **kw: True)
+    page.cores._detect_done(page.cores._gen, page.cores.candidates)
+    assert 'donor_override' not in page.holder.d['positions'][key]
+    page.shutdown()
+
+
+def test_sample_override_save_revert_and_reopen(app, env, monkeypatch):
+    from block01.ui.regions.page import RegionsPage
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    page.ctl.click(*_centre(1, 1))
+    page.cores.bind_single('X1-Y01')
+    key = page.holder.d['cores'][page.selected_core()]['position_key']
+    monkeypatch.setattr(QMessageBox, 'exec', lambda box: QMessageBox.Apply)
+    page.cores.edit_cell('position', key, 2, 'Saved donor')
+    page.btn_save.click()
+    page.cores.edit_cell('position', key, 2, 'Draft donor')
+    page.btn_revert.click()
+    assert page.holder.d['positions'][key]['donor_override'] == 'Saved donor'
+    page.flush_draft()
+    again = RegionsPage()
+    again.set_context(page.ctx)
+    assert again.holder.d['positions'][key]['donor_override'] == 'Saved donor'
+    again.shutdown()
+    page.shutdown()
+
+
+@pytest.mark.parametrize('value', ['x1-y01', 'sample'])
+def test_c3_equivalent_number_keeps_pending_transform(app, env, monkeypatch, value):
+    import copy
+    page = _c3_numbered(app, env, monkeypatch)
+    cy, cx = _centre(1, 1)
+    page.ctl.click(cy, cx)
+    _drag(page, (cy, cx), (cy + 10, cx + 10))
+    table = page.cores.table
+    row = next(i for i, r in enumerate(table._rows) if r['position'] == 'X1-Y01')
+    if value == 'sample':
+        value = table._rows[row]['sample']
+    before, revision = copy.deepcopy(page.holder.d), page.holder.revision
+    _c3_click_edit(app, page, row, 1, value)
+    assert page.ctl.transform is not None
+    assert page.holder.revision == revision and page.holder.d == before
+    page.shutdown()
+
+
+def test_c3_search_replacement_and_no_results_use_current_filter(app, env, monkeypatch):
+    from block01.qt.QtTest import QTest
+    page = _c3_numbered(app, env, monkeypatch)
+    table = page.cores.table
+    first, second = table._rows[:2]
+    table.find.setFocus()
+    QTest.keyClicks(table.find, first['position'])
+    assert page.selected_core() == D.holder_of(page.holder.d, first['id'])
+    table.find.selectAll()
+    QApplication.clipboard().setText(second['position'])
+    QTest.keyClick(table.find, QtCore.Qt.Key_V, QtCore.Qt.ControlModifier)
+    assert page.selected_core() == D.holder_of(page.holder.d, second['id'])
+    jumps = len(page.jumps)
+    QTest.keyClicks(table.find, 'no-match')
+    assert len(page.jumps) == jumps
+    page.refresh()
+    page.btn_undo.click()
+    page.btn_redo.click()
+    assert len(page.jumps) == jumps
+    page.shutdown()
+
+
+def test_c3_refresh_selection_after_exchange_and_custom_undo(app, env, monkeypatch):
+    from block01.qt.QtCore import QTimer
+    page = _c3_numbered(app, env, monkeypatch)
+    table = page.cores.table
+    first = next(i for i, r in enumerate(table._rows) if r['position'] == 'X1-Y01')
+    uid = D.holder_of(page.holder.d, table._rows[first]['id'])
+    def exchange():
+        box = app.activeModalWidget()
+        next(b for b in box.buttons() if b.text() == 'Exchange').click()
+    QTimer.singleShot(50, exchange)
+    _c3_click_edit(app, page, first, 1, 'X1-Y02')
+    jumps = len(page.jumps)
+    page.btn_undo.click()
+    key = page.holder.d['cores'][uid]['position_key']
+    assert page.selected_core() == uid and table._rows[table.table.currentRow()]['id'] == key
+    assert len(page.jumps) == jumps
+    page.btn_redo.click()
+    key = page.holder.d['cores'][uid]['position_key']
+    assert table._rows[table.table.currentRow()]['id'] == key
+    _c3_click_edit(app, page, table.table.currentRow(), 1, 'custom-1')
+    page.btn_undo.click()
+    assert page.selected_core() == uid and table._rows[table.table.currentRow()]['id'] == key
+    table.find.setText('no match')
+    jumps = len(page.jumps)
+    page.refresh()
+    assert table.find.text() == 'no match' and table.table.currentRow() == -1
+    assert len(page.jumps) == jumps
+    page.shutdown()
+
+
+def test_c3_keyboard_run_follows_current_row(app, env, monkeypatch):
+    from block01.qt.QtTest import QTest
+    from block01.ui.regions.page import RegionsPage
+    from block01.ui.tma.draft import DraftHolder
+    import test_regions_r1 as r1
+    study, document = r1._finished()
+    D.set_session(document, 'full', '', '')
+    page = RegionsPage()
+    page.set_context(dict(shape=r1.SHAPE, full_wsi=True, workspace_id='full', channel_names=['DAPI']))
+    page.holder = DraftHolder(document)
+    page.cores.study = study
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page.resize(1700, 1050)
+    page.jumps = []
+    page.jump_box = page.jumps.append
+    page.refresh()
+    page.show()
+    app.processEvents()
+    table = page.cores.table
+    grid = table.table
+    rows = [next(i for i, r in enumerate(table._rows) if r['position'] == f'X1-Y0{n}')
+            for n in (1, 2, 3)]
+    keys = [table._rows[i]['id'] for i in rows]
+    before = [page.holder.d['positions'][key]['run'] for key in keys]
+    page.activateWindow()
+    grid.scrollToItem(grid.item(rows[0], 1))
+    app.processEvents()
+    QTest.mouseClick(grid.viewport(), QtCore.Qt.LeftButton,
+                     pos=grid.visualItemRect(grid.item(rows[0], 1)).center())
+    grid.setFocus()
+    jumps = len(page.jumps)
+    QTest.keyClick(grid, QtCore.Qt.Key_Left)
+    QTest.qWait(40)
+    assert grid.currentColumn() == 0
+    for row in rows[1:]:
+        QTest.keyClick(grid, QtCore.Qt.Key_Down)
+        QTest.qWait(40)
+        assert grid.currentRow() == row
+        assert grid.currentColumn() == 0
+        assert [i.row() for i in grid.selectionModel().selectedRows()] == [row]
+        assert grid.item(row, 0).flags() & QtCore.Qt.ItemIsUserCheckable
+        assert grid.item(row, 0).flags() & QtCore.Qt.ItemIsEnabled
+        assert page.selected_core() == D.holder_of(page.holder.d, table._rows[row]['id'])
+        QTest.keyClick(grid, QtCore.Qt.Key_Space)
+        QTest.qWait(40)
+        assert grid.currentRow() == row
+    assert [page.holder.d['positions'][key]['run'] for key in keys] == [before[0], not before[1], not before[2]]
+    assert len(page.jumps) == jumps
+    page.shutdown()

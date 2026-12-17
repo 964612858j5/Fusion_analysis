@@ -244,3 +244,42 @@ def test_three_rois_exclusions_and_unrunnable_core(project):
     doc['pieces'][a]['polygon'] = G.circle_polygon(220, 220, 40, SHAPE)
     K.save(project, doc, None)
     assert A.build_snapshot(project, SID, ['DAPI'], parent=pb)['identity'] == b['identity']
+
+
+def test_roi_candidate_append_preserves_sample_overrides():
+    from test_regions_r1 import _finished
+    from block01.core.tma.cores import position_key
+    study, doc = _finished()
+    original = next(p for p in study['map_sheet']['positions'] if p['donor_block_id'])
+    key = position_key(SID, study['map_sheet']['sha256'], original['position_id'])
+    D.set_sample_field(doc, key, 'donor', 'Corrected', original['donor_block_id'])
+    parent = {'bbox_fullres': [0, SHAPE[0], 0, SHAPE[1]], 'polygon_fullres': None}
+    rec = {'slide_id': SID, 'version': doc['candidates_version'], 'core_diameter_px': 20,
+           'candidates': [{'candidate_id': 999, 'cy': 1300, 'cx': 1000, 'radius': 10, 'area': 300}]}
+    D.append_candidates(doc, rec, parent, study)
+    assert doc['positions'][key]['donor_override'] == 'Corrected'
+
+
+def test_sample_override_changes_each_roi_that_selects_the_shared_core(project):
+    from test_regions_r1 import _finished
+    from block01.core.tma.cores import position_key
+    study, doc = _finished()
+    uid, core = next((u, c) for u, c in doc['cores'].items() if c['position_key'])
+    key = core['position_key']
+    original = next(p for p in study['map_sheet']['positions']
+                    if position_key(SID, study['map_sheet']['sha256'], p['position_id']) == key)
+    D.set_run(doc, key, True)
+    bbox = list(G.bbox_of(doc['pieces'][core['pieces'][0]]['polygon'], SHAPE))
+    parents = [{'bbox_fullres': bbox, 'polygon_fullres': None},
+               {'bbox_fullres': [max(0, bbox[0]-10), min(SHAPE[0], bbox[1]+10),
+                                 max(0, bbox[2]-10), min(SHAPE[1], bbox[3]+10)],
+                'polygon_fullres': None}]
+    K.save(project, doc, study)
+    before = [A.build_snapshot(project, SID, ['DAPI'], study=study, parent=p) for p in parents]
+    D.set_sample_field(doc, key, 'donor', 'Shared correction', original['donor_block_id'])
+    K.save(project, doc, study)
+    after = [A.build_snapshot(project, SID, ['DAPI'], study=study, parent=p) for p in parents]
+    for old, new in zip(before, after):
+        assert any(c['position_key'] == key for c in new['cores'])
+        assert old['identity'] != new['identity']
+        assert next(c for c in new['cores'] if c['position_key'] == key)['donor_block_id'] == 'Shared correction'

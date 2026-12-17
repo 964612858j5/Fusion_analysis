@@ -1896,8 +1896,7 @@ def test_a2_line_exchange_one_toolbar_undo(app, env, monkeypatch):
     assert page.selected_core() is not None
     monkeypatch.setattr(QMessageBox, "exec", lambda box: (setattr(box, "_clicked", next(b for b in box.buttons() if b.text() == "Exchange")), 0)[1])
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: getattr(box, "_clicked", None))
-    page.cores.numbering.number.setText("X1-Y02")
-    page.cores.numbering.btn_bind.click()
+    page.cores.edit_cell("core", page.selected_core(), 1, "X1-Y02")
     assert page.holder.d["cores"] != before
     page.btn_undo.click()
     assert page.holder.d["cores"] == before
@@ -1949,9 +1948,9 @@ def test_roi_numbering_commits_transform_before_scope_check(app, env, monkeypatc
     if action == 'confirm':
         page.cores.confirm_numbering()
     elif action == 'single':
-        page.cores.bind_single('X1-Y01')
+        page.cores.edit_cell('mask', sid, 1, 'X1-Y01')
     else:
-        page.cores.custom_single('custom')
+        page.cores.edit_cell('mask', sid, 1, 'custom')
     assert page.ctl.transform is None
     assert sid in page.holder.d['exclusions']
     assert not page.cores.in_scope(sid)
@@ -1972,4 +1971,56 @@ def test_roi_classified_exclusion_can_be_numbered_in_line_preview(app, env, monk
     page.frame.left_tabs.setCurrentWidget(page.cores)
     page.select(sid)
     assert sid in page.cores.base_sequence()
+    page.shutdown()
+
+
+def test_formal_exclusion_number_then_edit_custom(app, env, monkeypatch):
+    import copy
+    from block01.qt.QtCore import Qt
+    from block01.qt.QtTest import QTest
+    from block01.qt.QtWidgets import QLineEdit
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    _square(page, 40, 40, 60)
+    page._key('enter')
+    sid = page.selected
+    page.frame.left_tabs.setCurrentWidget(page.exclusions)
+    page.exclusions.cb['fold'].setChecked(True)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page.select(sid)
+    label = page.cores.numbering.start.currentText()
+    _set_target(page, label, label)
+    before = set(page.holder.d['cores'])
+    page.cores.numbering.btn_confirm.click()
+    assert sid not in page.holder.d['exclusions']
+    uid = (set(page.holder.d['cores']) - before).pop()
+    key = page.holder.d['cores'][uid]['position_key']
+    bound_document = copy.deepcopy(page.holder.d)
+    page._set_tool('select')
+    table = page.cores.table.table
+    row = next(i for i, r in enumerate(page.cores.table._rows) if r['id'] == key)
+    page.activateWindow()
+    table.scrollToItem(table.item(row, 1))
+    app.processEvents()
+    QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.item(row, 1)).center())
+    assert (table.currentRow(), table.currentColumn()) == (row, 1)
+    assert table.item(row, 1).flags() & Qt.ItemIsEditable
+    table.setFocus()
+    QTest.keyClick(table, Qt.Key_F2)
+    app.processEvents()
+    editor = app.focusWidget()
+    assert isinstance(editor, QLineEdit)
+    assert editor.parent() is table.viewport(), (editor, editor.parent(), table.state())
+    editor.selectAll()
+    QTest.keyClicks(editor, 'Custom A')
+    QTest.keyClick(editor, Qt.Key_Return)
+    app.processEvents()
+    assert page.holder.d['cores'][uid]['custom_label'] == 'Custom A'
+    custom_document = copy.deepcopy(page.holder.d)
+    assert page.cores.select_preview_pending()
+    page.btn_undo.click()
+    assert not page.cores.select_preview_pending()
+    assert page.holder.d == custom_document
+    page.btn_undo.click()
+    assert page.holder.d == bound_document
     page.shutdown()

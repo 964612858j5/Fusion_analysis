@@ -429,3 +429,20 @@ minimum for selected cores. Valid numbering previews share the same label
 carrier, and a transform preview updates the centre and bounds. Masks and
 exclusions retain their classification styles. These are display changes;
 numbering, analysis eligibility, selection and saved data are unchanged.
+
+## 14. C block — Cores table and sample information
+
+The Cores table has one search field, two-way shape location, inline Position
+editing, and a tri-state Select all for visible, editable Run rows. Formal
+exclusions use Start = End and Confirm, then the resulting core row can be
+changed to Custom. When a numberable selection or preview is present, the first
+Undo clears that preview and the second undoes the edit, as elsewhere in Regions.
+Clearing the last reason retains the existing behavior: a
+core-origin exclusion restores its core (refused in an ROI), while a hand-drawn
+exclusion becomes an unclassified mask.
+Bound, occupied positions permit confirmed Donor and Sample overrides, also in
+an ROI for intersecting cores. Overrides belong to the shared position, preserve
+the original map and schema version, and affect future saved results; historical
+snapshots retain their values. An existing Sample cannot be actively cleared,
+except to restore an originally empty map value. Replacing whole-slide Find
+results clears overrides; ROI Find appends and preserves them.

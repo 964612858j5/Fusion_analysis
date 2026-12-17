@@ -199,6 +199,27 @@ def log(d: Dict, op: Dict) -> None:
                                 handoff_sha256=s.get("handoff_sha256", "")))
 
 
+def effective_sample(d: Dict, key: str, original: Dict) -> Tuple[str, str]:
+    pos = (d.get("positions") or {}).get(key, {})
+    return (pos.get("donor_override", original.get("donor_block_id", "")),
+            pos.get("sample_override", original.get("sample_id", "")))
+
+
+def set_sample_field(d: Dict, key: str, field: str, value: str, original: str) -> None:
+    if field not in ("donor", "sample") or key not in d["positions"]:
+        raise RegionsError("invalid sample field or position")
+    value = value.strip()
+    if not value and (field == "donor" or original):
+        raise RegionsError("this field cannot be cleared")
+    pos = d["positions"][key]
+    name = field + "_override"
+    if value == original:
+        pos.pop(name, None)
+    else:
+        pos[name] = value
+    log(d, {"kind": "sample_edit", "position_key": key, "field": field, "value": value})
+
+
 def shape_of(d: Dict) -> Tuple[int, int]:
     return tuple(d["slide_shape"])
 

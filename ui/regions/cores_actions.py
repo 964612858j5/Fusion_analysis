@@ -36,10 +36,21 @@ class CoresActions:
             return
         if self._missing_targets(plan):
             return
+        h, revision, context = page.holder, page.holder.revision, dict(page.ctx)
+        exclusions = [p["object"] for p in plan["pairs"] if p["object"] in h.d["exclusions"]]
+        if exclusions and QMessageBox.question(
+                page, "Number masks", "The selected masks will become independent cores; "
+                "any formal exclusions will lose their exclusion effect. Continue?") != QMessageBox.Yes:
+            return
         if plan["conflicts"]:
             if QMessageBox.question(page, "Rebind", f"{len(plan['conflicts'])} conflicting number(s) will be rebound; "
                                     "the cores pushed off keep their outlines. Continue?") != QMessageBox.Yes:
                 return
+        if (page.holder is not h or h.read_only or h.revision != revision or page.ctx != context
+                or not self.numbering_allowed() or any(not self.in_scope(p["object"]) for p in plan["pairs"])
+                or any(c["kind"] == "record_held" and not self.in_scope(c["core"]) for c in plan["conflicts"])):
+            self.say("The workspace or draft changed; number the cores again.")
+            return
         extra = {}
         if page.ctl.line is not None:
             extra = {"line": [list(page.ctl.line[0]), list(page.ctl.line[1])], "band": page.ctl.band}
@@ -62,7 +73,7 @@ class CoresActions:
         t = (text or "").strip().lower()
         if not t:
             return None
-        recs = [r for r in self.records() if r["donor"]]
+        recs = [r for r in self.records() if r["occupied"]]
         hit = [r for r in recs if t.split()[0] == r["label"].lower()]
         if not hit:
             hit = [r for r in recs if t in (r["donor"].lower(), r["sample"].lower())]
@@ -80,13 +91,143 @@ class CoresActions:
         obj = p["owner"] or pid
         return obj if self.in_scope(obj) else None
 
-    def bind_single(self, text):
+    def edit_cell(self, kind, ident, column, text):
+        page = self.page
+        h = page.holder
+        try:
+            if h is None or not self.numbering_allowed():
+                return
+            if column in (2, 3):
+                self.edit_sample(kind, ident, column, text)
+                return
+            if column != 1:
+                return
+            text = text.strip()
+            current = next((r for r in self.table._rows if r["kind"] == kind and r["id"] == ident), None)
+            if not text or (current and text == current["position"]):
+                return
+            d = h.d
+            obj = D.holder_of(d, ident) if kind == "position" else ident
+            recs = self.records()
+            t = text.casefold()
+            hits = [r for r in recs if r["label"].casefold() == t]
+            if not hits:
+                hits = [r for r in recs if t in (r["donor"].strip().casefold(), r["sample"].strip().casefold()) and t]
+                original_ids = {p['position_id'] for p in self.study['map_sheet']['positions']
+                                if t in (str(p.get('donor_block_id') or '').strip().casefold(),
+                                         str(p.get('sample_id') or '').strip().casefold())}
+                if original_ids - {r['position_id'] for r in hits}:
+                    self.say("This original sample information has changed; use an explicit position number.")
+                    return
+            if (len(hits) == 1 and hits[0]["occupied"]
+                    and d["cores"].get(obj, {}).get("position_key") == hits[0]["position_key"]):
+                return
+            page.commit_transform()
+            d = h.d
+            obj = D.holder_of(d, ident) if kind == "position" else ident
+            if obj is None or not self.in_scope(obj):
+                self.say("The object is no longer in this workspace.")
+                return
+            if len(hits) > 1:
+                self.say("Several records match; use an explicit position number.")
+            elif hits and not hits[0]["occupied"]:
+                self.say("This position is empty and cannot be numbered.")
+            elif hits:
+                if d['cores'].get(obj, {}).get('position_key') == hits[0]['position_key']:
+                    return
+                self.bind_single(hits[0]["label"], obj=obj)
+            else:
+                originals = self.study["map_sheet"]["positions"]
+                if any(t in (str(p.get("donor_block_id") or "").strip().casefold(),
+                             str(p.get("sample_id") or "").strip().casefold()) for p in originals):
+                    self.say("This original sample information has changed; use an explicit position number.")
+                    return
+                revision, context = h.revision, dict(page.ctx)
+                core = d["cores"].get(obj, {})
+                warning = (" The existing number will be released and this core will leave formal TMA analysis."
+                           if core.get("position_key") else "")
+                if obj in d["exclusions"]:
+                    warning += " This mask will become an independent core."
+                if QMessageBox.question(page, "Custom", f"Use '{text}' as a custom number?{warning}") != QMessageBox.Yes:
+                    return
+                if page.holder is not h or h.read_only or h.revision != revision or page.ctx != context or not self.numbering_allowed() or not self.in_scope(obj):
+                    self.say("The workspace or draft changed; edit the row again.")
+                    return
+                if page.edit(N.set_custom, obj, text) is not None:
+                    page.ctl.cancel()
+        finally:
+            page.refresh()
+            if page.selected is not None and page.holder is not None:
+                pid = page.selected
+                core = page.selected_core()
+                key = (page.holder.d['cores'][core]['position_key'] or core) if core else pid
+                self.table.select_ident(key)
+
+    def edit_sample(self, kind, key, column, value):
+        page, h = self.page, self.page.holder
+        if kind != "position" or h is None or not self.numbering_allowed():
+            return
+        uid = D.holder_of(h.d, key)
+        rec = next((r for r in self.records() if r["position_key"] == key), None)
+        if (uid is None or rec is None or not rec["occupied"] or not self.in_scope(uid)
+                or h.d["positions"][key].get("observed") == "missing"):
+            return
+        field = "donor" if column == 2 else "sample"
+        orig = next(p for p in self.study["map_sheet"]["positions"] if p["position_id"] == rec["position_id"])
+        original = orig["donor_block_id" if field == "donor" else "sample_id"]
+        value = value.strip()
+        if value == rec[field]:
+            return
+        if not value and (field == "donor" or original):
+            self.say("This field cannot be cleared.")
+            return
+        others = [r["label"] for r in self.records() if r["position_key"] != key and value
+                  and r[field].strip().casefold() == value.casefold()]
+        message = (f"Position: {rec['label']}\nField: {field.title()}\nMap sheet: {original}\n"
+                   f"Current: {rec[field]}\nNew value: {value}\n")
+        if value != original:
+            message += "\nThe new value differs from the original map sheet.\n"
+        if others:
+            message += f"\nAlso used at: {', '.join(others)}. " + (
+                "This may make the sample ID ambiguous.\n" if field == "sample" else "This may indicate shared tissue.\n")
+        original_field = "donor_block_id" if field == "donor" else "sample_id"
+        original_matches = [f"X{p['x']}-Y{int(p['y']):02d}" for p in self.study["map_sheet"]["positions"]
+                            if p["position_id"] != rec["position_id"] and value
+                            and str(p.get(original_field) or "").strip().casefold() == value.casefold()]
+        if set(original_matches) != set(others):
+            message += f"\nOriginal map matches: {', '.join(original_matches) or 'none'}.\n"
+        if value == original:
+            message += "\nThe override will be removed.\n"
+        if field == "donor" and original and original in orig.get("spot_slide", ""):
+            message += "\nThe original spot annotation still contains the original donor.\n"
+        message += ("\nThis change applies to the whole slide. The original Excel map sheet remains unchanged. "
+                    "Existing analyses and exports will not be updated. Save Regions to use this value in future analyses.")
+        box = QMessageBox(page)
+        box.setWindowTitle("Edit sample information")
+        box.setText(message)
+        box.setStandardButtons(QMessageBox.Apply | QMessageBox.Cancel)
+        box.setDefaultButton(QMessageBox.Cancel)
+        revision, context = h.revision, dict(page.ctx)
+        if box.exec() != QMessageBox.Apply:
+            return
+        if (page.holder is not h or h.read_only or h.revision != revision or page.ctx != context
+                or not self.numbering_allowed() or D.holder_of(h.d, key) != uid or not self.in_scope(uid)):
+            self.say("The workspace or draft changed; edit the row again.")
+            return
+        page.commit_transform()
+        if (page.holder is not h or h.read_only or page.ctx != context or not self.numbering_allowed()
+                or D.holder_of(h.d, key) != uid or not self.in_scope(uid)):
+            self.say("The workspace or draft changed; edit the row again.")
+            return
+        page.edit(D.set_sample_field, key, field, value, original)
+
+    def bind_single(self, text, obj=None):
         page = self.page
         if not self.numbering_allowed():
             self.say(self.map_blocker() or "Numbering is not possible here.")
             return
         page.commit_transform()
-        obj = self._selected_object()
+        obj = self._selected_object() if obj is None else obj
         if obj is None:
             self.say("Select a core on the viewer first.")
             return
@@ -94,7 +235,7 @@ class CoresActions:
         if rec is None:
             self.say(f"'{text}' is not one record of the map sheet (use Custom for a number not on it).")
             return
-        rec = N.records_by_ids(self.study, [rec["position_id"]])[0]
+        N.records_by_ids(self.study, [rec["position_id"]])
         plan = N.plan_binding(page.holder.d, [obj], [rec])
         if not plan["ok"]:
             self.say("; ".join(plan["problems"]))
@@ -111,6 +252,8 @@ class CoresActions:
                       (" and cease to be an exclusion." if exclusion["reasons"] else ".")) if exclusion else ""
         preview = f"Selected core → {rec['label']}  {rec['donor']}" + conversion
         self.numbering.show_plan(plan, active=False)
+        h, revision, context = page.holder, page.holder.revision, dict(page.ctx)
+        swap_requested = False
         if not plan["conflicts"]:
             if QMessageBox.question(page, "Number", preview + "\n\nConfirm?") != QMessageBox.Yes:
                 return
@@ -124,26 +267,22 @@ class CoresActions:
             box.addButton(QMessageBox.Cancel)
             box.exec()
             if swap is not None and box.clickedButton() is swap:
-                page.edit(N.swap, plan["pairs"][0]["core"], held[0]["core"])
+                swap_requested = True
+            elif box.clickedButton() is not rebind:
                 return
-            if box.clickedButton() is not rebind:
-                return
+        if (page.holder is not h or h.read_only or h.revision != revision or page.ctx != context
+                or not self.numbering_allowed() or not self.in_scope(obj)
+                or any(not self.in_scope(c["core"]) for c in held)):
+            self.say("The workspace or draft changed; edit the row again.")
+            return
+        if swap_requested:
+            page.edit(N.swap, plan["pairs"][0]["core"], held[0]["core"])
+            return
         page.ctl.cancel()
         page.edit(N.apply_binding, plan, "single", rebind=bool(plan["conflicts"]))
 
-    def custom_single(self, text):
-        if not self.numbering_allowed():
-            return
-        self.page.commit_transform()
-        obj = self._selected_object()
-        if obj is None:
-            self.say("Select a core on the viewer first.")
-            return
-        self.page.ctl.cancel()
-        self.page.edit(N.set_custom, obj, text)
-
     # ── table ──
-    def row_clicked(self, kind, ident, ctrl):
+    def row_clicked(self, kind, ident, ctrl, jump=True):
         page = self.page
         h = page.holder
         if h is None:
@@ -168,7 +307,8 @@ class CoresActions:
             polys = [d["exclusions"][ident]["polygon"]]
         else:
             return
-        self._jump_to(polys)
+        if jump:
+            self._jump_to(polys)
         page.select(sid)
 
     def _jump_to(self, polys):
@@ -209,7 +349,7 @@ class CoresActions:
             return
         d = h.d
         rec = self.labels_by_key().get(ident, {})
-        if not rec.get("donor") or ident not in d["positions"]:
+        if not rec.get("occupied") or ident not in d["positions"]:
             return
         st = d["positions"][ident]
         m = QMenu(page)
@@ -391,7 +531,7 @@ class CoresActions:
         # (button restyle plan §3); the words stay Yes / No
         if has_cores and not theme_dialogs.confirm_danger(
                 page, "New candidates", f"Found {n} candidates (v{rec['version']}). Replace the cores of the draft "
-                "with them? All numbering and position marks (missing, QC, Run) are cleared; the exclusions are "
+                "with them? All numbering, sample overrides and position marks (missing, QC, Run) are cleared; the exclusions are "
                 "kept.", action="Yes", cancel="No"):
             page.refresh()
             return

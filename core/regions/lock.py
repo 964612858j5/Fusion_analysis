@@ -28,7 +28,7 @@ from typing import Dict, List, Optional, Tuple
 
 from . import geometry as G
 from .document import (SCHEMA_VERSION, RegionsError, _now, classified_exclusions, core_centre, exclusion_type, piece_counter, shape_of,
-                       status_text)
+                       status_text, effective_sample)
 
 DRAFT_FILE = "regions_draft.json"
 SAVED_FILE = "regions.json"
@@ -225,10 +225,12 @@ def save(project_dir, d: Dict, study: Optional[Dict], channel_names: Optional[Li
     if study is not None and d.get("map_sha256"):
         from ..tma import cores as tc
         occupied = {p["position_id"]: bool(p["donor_block_id"]) for p in study["map_sheet"]["positions"]}
+        originals = {p["position_id"]: p for p in study["map_sheet"]["positions"]}
         held = {c["position_key"]: uid for uid, c in d["cores"].items() if c["position_key"]}
         rows = []
         for row in tc.draft_rows(study):
             key = row["position_key"]
+            row["donor_block_id"], row["sample_id"] = effective_sample(d, key, originals[row["position_id"]])
             row["layout_version"] = count
             row["status"] = status_text(d, key, occupied[row["position_id"]])
             uid = held.get(key)

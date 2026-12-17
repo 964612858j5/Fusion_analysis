@@ -62,12 +62,51 @@ class CoresPanel(QWidget, CoresActions):
         self.numbering.confirm.connect(self.confirm_numbering)
         self.numbering.reverse.connect(self.reverse_numbering)
         self.numbering.cancel.connect(self.cancel_numbering)
-        self.numbering.bind_single.connect(self.bind_single)
-        self.numbering.custom_single.connect(self.custom_single)
         self.table.row_clicked.connect(self.row_clicked)
+        self.table.current_row_changed.connect(self.table_current_row_changed)
         self.table.run_toggled.connect(self.run_toggled)
         self.table.runs_set.connect(self.runs_set)
         self.table.context_requested.connect(self.row_menu)
+        self.table.search_requested.connect(self.search_rows)
+        self.table.hidden_selection.connect(lambda: self.say("The selected shape is hidden by the current table filter."))
+        self.table.cell_edited.connect(self.edit_cell)
+
+    def table_current_row_changed(self, kind, ident):
+        ctl = self.page.ctl
+        if len(self.page.selection) > 1 or ctl.line is not None or ctl.transform is not None:
+            return
+        self.row_clicked(kind, ident, False, jump=False)
+
+    def search_rows(self, text, explicit):
+        q = text.strip().casefold()
+        if not q or self.page.holder is None:
+            return
+        ctl = self.page.ctl
+        if not explicit and (len(self.page.selection) > 1 or ctl.line is not None or ctl.transform is not None):
+            return
+        rows = [r for i, r in enumerate(self.table._rows) if not self.table.table.isRowHidden(i)]
+        d = self.page.holder.d
+
+        def has_geometry(r):
+            if r["kind"] == "position":
+                return any(c["position_key"] == r["id"] and c["pieces"] for c in d["cores"].values())
+            return r["kind"] in ("core", "piece", "mask")
+
+        def exact(r, fields):
+            return any(str(r.get(k) or "").strip().casefold() == q for k in fields)
+
+        positions = [r for r in rows if exact(r, ("position",))]
+        fields = [r for r in rows if exact(r, ("donor", "sample"))]
+        geometric = [r for r in rows if has_geometry(r)]
+        chosen = (positions[0] if len(positions) == 1 else
+                  fields[0] if len(fields) == 1 else
+                  geometric[0] if len(geometric) == 1 or (explicit and geometric) else None)
+        if chosen is None and explicit and rows:
+            chosen = rows[0]
+        if chosen is not None:
+            self.table.select_ident(chosen["id"])
+            if has_geometry(chosen):
+                self.row_clicked(chosen["kind"], chosen["id"], False)
 
     # ── state ──
     def reset(self):
@@ -97,17 +136,22 @@ class CoresPanel(QWidget, CoresActions):
             n = da.next_version(ctx["project_dir"]) - 1
             if n >= 1:
                 self.candidates = da.load_candidates(ctx["project_dir"], n)
-            self.numbering.set_records([r for r in self.records() if r["donor"]])
+            self.numbering.set_records([r for r in self.records() if r["occupied"]])
 
     def records(self):
         from ...core.tma.cores import position_key
         if self.study is None:
             return []
         sheet = self.study["map_sheet"]
-        return [{"position_id": p["position_id"], "x": p["x"], "y": p["y"],
-                 "label": f"X{p['x']}-Y{int(p['y']):02d}", "donor": p["donor_block_id"], "sample": p["sample_id"],
-                 "position_key": position_key(self.study["slide_id"], sheet["sha256"], p["position_id"])}
-                for p in sheet["positions"]]
+        doc = self.page.holder.d if self.page.holder is not None else {}
+        out = []
+        for p in sheet["positions"]:
+            key = position_key(self.study["slide_id"], sheet["sha256"], p["position_id"])
+            donor, sample = D.effective_sample(doc, key, p)
+            out.append({"position_id": p["position_id"], "x": p["x"], "y": p["y"],
+                        "label": f"X{p['x']}-Y{int(p['y']):02d}", "donor": donor, "sample": sample,
+                        "occupied": bool(p["donor_block_id"]), "position_key": key})
+        return out
 
     def labels_by_key(self):
         return {r["position_key"]: r for r in self.records()}
@@ -215,6 +259,23 @@ class CoresPanel(QWidget, CoresActions):
         return items, sel, handles, order
 
     # ── the table ──
+    def _set_table_rows(self, rows, counts, read_only):
+        h = self.page.holder
+        if h is not None and self.numbering_allowed():
+            d = h.d
+            for row in rows:
+                kind, ident = row["kind"], row["id"]
+                obj = (D.holder_of(d, ident) if kind == "position" else ident)
+                if obj in d["cores"] or obj in d["exclusions"] or (
+                        obj in d["pieces"] and not d["pieces"][obj]["dropped"]):
+                    row["editable"] = ((1, 2, 3) if kind == "position" and row.get("occupied")
+                                       and d["positions"][ident].get("observed") != "missing" else (1,))
+        self.table.set_rows(rows, counts, read_only)
+        if h is not None and self.page.selected is not None:
+            uid = self.page.selected_core()
+            ident = (h.d["cores"][uid]["position_key"] or uid) if uid else self.page.selected
+            self.table.select_ident(ident)
+
     def _mask_rows(self, probe=None):
         h = self.page.holder
         if h is None:
@@ -226,6 +287,7 @@ class CoresPanel(QWidget, CoresActions):
     def refresh(self):
         h = self.page.holder
         recs = self.records()
+        self.numbering.set_records([r for r in recs if r["occupied"]])
         probe = self._scope_probe()
         # classified masks get no row; their scope is found here, once, with the
         # same probe, so a Line gesture over a Fold need not rasterise the ROI again
@@ -233,7 +295,7 @@ class CoresPanel(QWidget, CoresActions):
                              if e["reasons"]} if h is not None and probe is not None else {})
         if h is None or not h.d.get("map_sha256"):
             rows = [{"kind": "position", "id": r["position_key"], "run": None, "position": r["label"],
-                     "donor": r["donor"], "sample": r["sample"], "status": "未对应" if r["donor"] else "空位",
+                     "donor": r["donor"], "sample": r["sample"], "status": "未对应" if r["occupied"] else "空位",
                      "pieces": "", "tissue": ""} for r in recs if self.page.cores_editable()]
             rows.extend(self._mask_rows(probe))
             if h is not None and h.d["pieces"]:
@@ -263,11 +325,11 @@ class CoresPanel(QWidget, CoresActions):
                 what = "Attach the map sheet" if self.study is not None else "Choose the map sheet"
                 ticked = (f" ({sum(1 for u in scoped if D.core_runs(d, u))} ticked to run; only they are "
                           "analysed)" if own_run else "")
-                self.table.set_rows(rows, f"{len(scoped)} cores found{ticked}, {free} unassigned pieces. "
+                self._set_table_rows(rows, f"{len(scoped)} cores found{ticked}, {free} unassigned pieces. "
                                     f"{what} to number them.", h.read_only)
                 return
-            n = sum(1 for r in recs if r["donor"])
-            self.table.set_rows(rows, f"With samples {n}." if rows else "", True)
+            n = sum(1 for r in recs if r["occupied"])
+            self._set_table_rows(rows, f"With samples {n}." if rows else "", True)
             if self.candidates is not None and not self._detecting:
                 self.lbl_info.setText(f"Candidates v{self.candidates['version']}: {len(self.candidates['candidates'])} found")
             return
@@ -282,7 +344,7 @@ class CoresPanel(QWidget, CoresActions):
         waiting = 0
         rows, n = [], {"numbered": 0, "review": 0, "open": 0, "missing": 0, "excluded": 0}
         for r in recs:
-            key, occ = r["position_key"], bool(r["donor"])
+            key, occ = r["position_key"], r["occupied"]
             st = D.status_text(d, key, occ) if key in d["positions"] else ("未对应" if occ else "空位")
             uid = held.get(key)
             if not self.page.cores_editable() and (uid is None or not self.in_scope(uid, probe)):
@@ -291,7 +353,7 @@ class CoresPanel(QWidget, CoresActions):
                     and (d["positions"].get(key) or {}).get("observed") != "missing"):
                 waiting += occ
                 continue
-            rows.append({"kind": "position", "id": key,
+            rows.append({"kind": "position", "id": key, "occupied": occ,
                          "run": d["positions"][key]["run"] if occ and key in d["positions"] else None,
                          "position": r["label"], "donor": r["donor"], "sample": r["sample"], "status": st,
                          "pieces": len(d["cores"][uid]["pieces"]) if uid else "", "tissue": self._tissue(uid)})
@@ -320,15 +382,15 @@ class CoresPanel(QWidget, CoresActions):
                          "donor": "", "sample": "",
                          "status": f"Left out: {p['dropped']}" if p["dropped"] else "Unassigned piece",
                          "pieces": 1, "tissue": "" if p.get("tissue") is None else f"{p['tissue']:.2f}"})
-        total = (sum(1 for r in recs if r["donor"]) if self.page.cores_editable() else
-                 sum(1 for row in rows if row["kind"] == "position" and row["donor"]))
+        total = (sum(1 for r in recs if r["occupied"]) if self.page.cores_editable() else
+                 sum(1 for row in rows if row["kind"] == "position" and row["occupied"]))
         counts = (f"With samples {total}: numbered {n['numbered']}, to confirm {n['review']}, not numbered "
                   f"{n['open']}, missing {n['missing']}, excluded {n['excluded']}. "
                   f"Pieces: unassigned {free}, left out {dropped}.")
         if waiting:
             counts = (f"{waiting} map position(s) waiting for a core: number the cores found. " + counts)
         rows.extend(self._mask_rows(probe))
-        self.table.set_rows(rows, counts, h.read_only)
+        self._set_table_rows(rows, counts, h.read_only)
 
     def _tissue(self, uid):
         if uid is None:
@@ -461,7 +523,8 @@ class CoresPanel(QWidget, CoresActions):
         a, b = self.numbering.target()
         if a is None or b is None:
             raise D.RegionsError("choose the start and the end record")
-        return N.walk_records(self.study, a, b)
+        effective = {r["position_id"]: r for r in self.records()}
+        return [effective[r["position_id"]] for r in N.walk_records(self.study, a, b)]
 
     def select_preview_pending(self) -> bool:
         """A Select ▸ Click numbering ready to confirm (Ctrl+Z drops it

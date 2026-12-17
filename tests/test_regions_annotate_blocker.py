@@ -45,29 +45,27 @@ def test_choosing_line_without_cores_shows_the_message_and_sets_no_tool(app, mon
     assert shown and "Find cores" in shown[0] and tools == []
 
 
-def test_the_annotate_menu_closes_and_stays_closed_after_the_message(app, monkeypatch):
-    """The real menu: opening it with nothing to number closes it, then shows
-    the message once; it is not open again afterwards."""
-    from block01.qt import QtCore
-    shown = []
-
-    def real_modal(parent, title, text):
-        # a REAL modal message (its own event loop, where the old bug lived),
-        # dismissed by a timer
-        shown.append(text)
-        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Information, title, text, parent=parent)
-        QtCore.QTimer.singleShot(50, box.accept)
-        return box.exec()
-    monkeypatch.setattr(QtWidgets.QMessageBox, "information", staticmethod(real_modal))
+def test_select_menu_is_available_without_numbering(app):
     page = RegionsPage()
     page.show()
-    btn = page.family_buttons["Annotate"]
-    btn.setEnabled(True)
-    menu = btn.menu()
-    menu.popup(btn.mapToGlobal(QtCore.QPoint(0, btn.height())))
-    for _ in range(40):
-        app.processEvents()
-        QtCore.QThread.msleep(5)
-    assert len(shown) == 1 and "map sheet" in shown[0]
-    assert not menu.isVisible()
+    button = page.family_buttons["Select"]
+    assert button.isEnabled()
+    actions = {a.data(): a for a in button.menu().actions()}
+    assert actions["select"].isEnabled()
+    assert not actions["line"].isEnabled()
+    page.close()
+
+
+def test_line_menu_explains_missing_map_on_cores_tab(app):
+    from block01.core.regions import document as D
+    from block01.ui.tma.draft import DraftHolder
+    page = RegionsPage()
+    page.holder = DraftHolder(D.new_document("slide_0000000000000000", (100, 100)))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page.refresh()
+    menu = page.family_buttons["Select"].menu()
+    line = next(a for a in menu.actions() if a.data() == "line")
+    assert menu.toolTipsVisible() and not line.isEnabled()
+    assert "map sheet" in line.toolTip()
+    page.shutdown()
     page.close()

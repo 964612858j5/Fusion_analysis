@@ -353,3 +353,13 @@
 - 改为：按下的点和鼠标所在的点都在轮廓上，两点是对角关系。椭圆经过以这两点为对角的矩形的四个角（中心在两点中点，两个半轴为矩形半边长的 √2 倍）。
   - 按住 Shift：以两点连线为直径的正圆；
   - 按住 Alt：按下的点是中心，鼠标所在的点在轮廓上。
+
+## 11. Step0.5 Regions 重组：A 块（用户批准 2026-12-17）
+
+本节覆盖前文相冲突的工具入口与排除区规则，范围仅限 A 块。工具行为、下游过滤和验收以 `.handoff/plan_r2.md` §2 为准。
+
+- 工具行是 Select、Mask、Region、Undo、Redo；Select 包含 Click、Rectangle、Ellipse、Polygon、Line。Click 与 Line 共用编号流程，编号仅限 Cores；Shift+click 多选。
+- 空格拖动临时平移；单选形状的轮廓可拖边插点，手柄优先，挂起的自由变换须先确认或取消；一次拖动一步撤销。
+- 新 mask 默认无原因，选择 Blur、Fold 或 Other 后才生效。未分类 mask 保留在工作文档中，显示为非阻断 open issue，不进入分析、保存叠图或排除区派生结果。原生 exclusion 清空原因回到未分类；core 来源沿用恢复 core 的路径及 ROI 限制。
+- Exclusions 的 Region 菜单提供 Merge 与双向 Subtract。Merge 要求同类及相同通道范围；Subtract 从两侧去掉交集，保留各自属性。无效几何不提交；操作可一步撤销。Cores 和 Channels 保留原 Group / Union。
+- 不改变 schema、历史快照或 Viewer 内核；自动测试不代替真机操作及实际像素验收。

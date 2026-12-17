@@ -71,7 +71,7 @@ def _page(monkeypatch, tmp_path):
 
 def test_step2_draws_the_exclusions_under_the_cores_with_their_switch(app, monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path)
-    page.saved_exclusion_items = lambda: RD.saved_exclusion_items({"exclusions": {"e1": {"polygon": TRI}}})
+    page.saved_exclusion_items = lambda: RD.saved_exclusion_items({"exclusions": {"e1": {"polygon": TRI, "reasons": ["blur"]}}})
     page.refresh_core_outlines()
     ex, cores = page._exclusion_outlines.overlay, page._core_outlines.overlay
     assert [it["id"] for it in ex.items] == ["exclusion:e1"]
@@ -101,7 +101,7 @@ def test_step2s_zoomable_viewer_draws_them_too(app, monkeypatch, tmp_path):
     from test_f5_core_display import _view
     from block01.ui.step2_viewer import Step2DapiViewer
     page = _page(monkeypatch, tmp_path)
-    page.saved_exclusion_items = lambda: RD.saved_exclusion_items({"exclusions": {"e1": {"polygon": TRI}}})
+    page.saved_exclusion_items = lambda: RD.saved_exclusion_items({"exclusions": {"e1": {"polygon": TRI, "reasons": ["blur"]}}})
     view = _view(app)
 
     class Shown(Step2DapiViewer):
@@ -196,7 +196,7 @@ def test_step1_draws_the_last_saves_exclusions_under_its_cores(app, tmp_path, mo
     rig = sv._rig(app, tmp_path, monkeypatch)
     w = rig.w
     try:
-        excl = {"items": RD.saved_exclusion_items({"exclusions": {"e1": {"polygon": POLY}}})}
+        excl = {"items": RD.saved_exclusion_items({"exclusions": {"e1": {"polygon": POLY, "reasons": ["blur"]}}})}
         w._saved_exclusion_items = lambda: excl["items"]                # the last Save's (synthetic)
         w._saved_core_items = lambda: [{"id": "u#0", "polygon": POLY, "color": RD.GREEN}]
         sv._enter(rig, 1)
@@ -217,3 +217,12 @@ def test_step1_draws_the_last_saves_exclusions_under_its_cores(app, tmp_path, mo
         assert btn.isHidden()                                           # nothing to draw: no switch
     finally:
         w.close()
+
+
+def test_saved_overlay_omits_unclassified_but_keeps_classified(project):
+    s, d, uid = _saved_with_an_exclusion(project)
+    pending = D.add_exclusion(d, [[100, 100], [150, 100], [150, 150], [100, 150]], [])
+    K.save(project, d, s)
+    items = RD.saved_exclusion_items(K.load_saved(project, SID)['document'])
+    assert [i['id'] for i in items] == [f'exclusion:{uid}']
+    assert all(pending not in i['id'] for i in items)

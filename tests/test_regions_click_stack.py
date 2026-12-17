@@ -104,7 +104,7 @@ def test_the_hints_name_shift_only(app):
     import inspect
     assert "Shift+click adds" in FAMILIES[0][1][0][2] and "Ctrl+ or" not in FAMILIES[0][1][0][2]
     src = inspect.getsource(numbering_panel)
-    assert "Select ▸ Click, Shift+click for more" in src and "Ctrl+click for more" not in src
+    assert "Click (Shift+click for more)" in src and "Ctrl+click for more" not in src
 
 
 def test_ctrl_click_and_ctrl_marquee_no_longer_add(app, env, monkeypatch):

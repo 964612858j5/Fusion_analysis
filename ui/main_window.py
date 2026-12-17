@@ -2340,7 +2340,8 @@ class MainWindow(QMainWindow):
             # (docs/v17_cores_without_map_downstream_plan.md §3.5).
             doc = (saved or {}).get("document") or {}
             cored = saved is not None and not doc.get("map_sha256") and bool(doc.get("cores"))
-            if saved is None or doc.get("map_sha256") or not (doc.get("exclusions") or cored):
+            from ..core.regions.document import classified_exclusions
+            if saved is None or doc.get("map_sha256") or not (any(classified_exclusions(doc)) or cored):
                 return None, ""
         elif saved is None:
             return None, "this TMA project has no saved Regions result: Save in Regions first"

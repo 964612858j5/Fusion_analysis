@@ -306,6 +306,8 @@ def test_a_slide_without_cores_keeps_the_old_run_without_exclusions_or_a_save(pr
     assert freeze() == (None, "")                                   # no Save at all
     _no_map_save(project)                                           # a Save, no exclusion
     assert freeze() == (None, "")
+    _no_map_save(project, (400, 400, [], "all"))                  # unclassified is not an exclusion
+    assert freeze() == (None, "")
     s, d = _finished()                                              # a map sheet but no study: unchanged
     K.save(project, d, s)
     assert freeze() == (None, "")
@@ -429,3 +431,11 @@ def test_a_measurement_only_exclusion_keeps_the_cells_and_marks_them(tmp_path, m
     assert all(bits[i - 1] == 1 for i in marked)
     assert all(bits[i - 1] == 0 for i in range(1, n + 1) if i not in marked)
     assert list(facts["measurement_exclusions"]) == ["excl_a"]
+
+
+def test_manual_step2_freezes_only_classified_masks_when_mixed(project, monkeypatch, tmp_path):
+    _no_map_save(project, (400, 400, [], 'all'), (600, 600, ['fold'], 'all'))
+    freeze, _ = _window(project, monkeypatch, tmp_path, None)
+    req, why = freeze()
+    assert why == '' and len(req['snapshot']['exclusions']) == 1
+    assert req['snapshot']['exclusions'][0]['reasons'] == ['fold']

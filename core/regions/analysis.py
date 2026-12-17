@@ -39,7 +39,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import geometry as G
 from . import lock as K
-from .document import RegionsError, exclusion_type
+from .document import RegionsError, classified_exclusions, exclusion_type
 
 SNAPSHOT_VERSION = 1
 POLICIES = {
@@ -330,7 +330,7 @@ def build_snapshot(project_dir, slide_id: str, seg_channels: Sequence[str],
         if pairs:
             raise AnalysisError("selected cores overlap: " + ", ".join(f"{a} / {b}" for a, b in pairs))
     exclusions = []
-    for uid, e in sorted(doc["exclusions"].items()):
+    for uid, e in sorted(classified_exclusions(doc)):
         g = G.region_outline([e["polygon"]], shape)
         if not G.has_area(g):
             continue                                       # listed as an open issue by the Save

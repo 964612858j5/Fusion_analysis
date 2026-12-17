@@ -77,6 +77,7 @@ def test_clicking_the_first_vertex_closes_and_a_circle_works_too(app, env, monke
 def test_select_vertex_reasons_channels_and_delete_each_one_undo_step(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
+    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 100, 100, 80)
     page._key("enter")
     uid = page.selected
@@ -102,8 +103,8 @@ def test_select_vertex_reasons_channels_and_delete_each_one_undo_step(app, env, 
     page.exclusions.set_channel_choice(["CD8"])
     assert page.holder.d["exclusions"][uid]["channels"] == ["CD8"]
     page.exclusions.cb["blur"].setChecked(False)
-    page.exclusions.cb["other"].setChecked(False)                     # no reason left: a core mask
-    assert uid not in page.holder.d["exclusions"] and page.selected in page.holder.d["pieces"]
+    page.exclusions.cb["other"].setChecked(False)                     # native mask becomes unclassified
+    assert page.holder.d["exclusions"][uid]["reasons"] == []
     page.undo()                                                       # the exclusion back
     assert page.holder.d["exclusions"][uid]["reasons"] == ["other"]
     page.undo()                                                       # blur back
@@ -138,6 +139,7 @@ def test_an_roi_workspace_draws_exclusions_but_not_cores(app, env, monkeypatch):
 def test_exclusions_stay_when_the_cores_are_replaced_and_save_with_their_core(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
+    page.exclusions.cb["blur"].setChecked(True)
     cy, cx = _centre(1, 1)
     _square(page, cy - 20, cx - 20, 40)                               # inside core X1-Y01
     page._key("enter")
@@ -210,6 +212,7 @@ def test_a_tool_switch_shows_the_selected_exclusions_handles(app, env, monkeypat
 def test_deselecting_shows_the_defaults_again_and_drags_are_logged(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
+    page.exclusions.cb["blur"].setChecked(True)
     page.exclusions.cb["fold"].setChecked(True)                       # defaults: blur + fold
     _square(page, 100, 100, 80)
     page._key("enter")
@@ -258,6 +261,7 @@ def test_an_old_locked_version_is_the_starting_point_when_nothing_was_saved(app,
     page = _page(app, env, monkeypatch)
     pd = page.ctx["project_dir"]
     _open_exclusions(page)
+    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 700, 500, 60)
     page._key("enter")
     rec = K.save(pd, page.holder.d, page.cores.study)
@@ -371,7 +375,7 @@ def test_several_selected_exclusions_have_no_shared_fields(app, env, monkeypatch
     page._key("enter")
     page.select_many(list(page.holder.d["exclusions"]))
     assert page.exclusions.lbl_target.text() == "Several exclusions selected."
-    assert not page.exclusions.cb["blur"].isEnabled() and not page.btn_merge.isEnabled()
+    assert not page.exclusions.cb["blur"].isEnabled() and page.btn_merge.isEnabled()
     page._delete_selected()
     assert page.holder.d["exclusions"] == {}
     page.shutdown()
@@ -580,6 +584,7 @@ def test_a_polygon_point_goes_down_with_the_button_even_if_the_mouse_moves(app, 
         ov.eventFilter(vp, ev(QEvent.MouseButtonRelease, 100, 160))
         assert page.ctl.poly_pts == [(100.0, 100.0)] or len(page.ctl.poly_pts) == 1
         page._escape()
+    page.shutdown()
 
 
 def test_circle_keeps_the_press_on_its_outline_however_far_the_drag_goes(app, env, monkeypatch):
@@ -643,6 +648,7 @@ def test_esc_drops_a_transform_and_a_reopen_never_brings_it_back(app, env, monke
 def test_save_applies_a_pending_transform_first(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
+    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 700, 500, 120)                                      # big enough on screen: the centre moves
     page._key("enter")
     uid = page.selected
@@ -1008,6 +1014,7 @@ def test_start_and_end_are_typed_and_matched(app, env, monkeypatch):
 
 def test_select_click_numbers_cores_in_the_clicked_order_and_one_core_alone(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     nb = page.cores.numbering
     page._set_tool("select")
     for y in (3, 1, 2):                                             # clicked bottom first
@@ -1036,6 +1043,7 @@ def test_select_click_numbers_cores_in_the_clicked_order_and_one_core_alone(app,
 def test_reverse_goes_by_core_undo_drops_a_ready_selection_first_and_an_empty_line_can_be_cancelled(app, env, monkeypatch):
     from block01.core.regions import document as D
     page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     nb = page.cores.numbering
     d = page.holder.d
     a = page.ctl.object_at(*_centre(1, 1))
@@ -1067,6 +1075,7 @@ def test_reverse_goes_by_core_undo_drops_a_ready_selection_first_and_an_empty_li
 
 def test_ctrl_z_steps_back_a_pending_transform_before_the_numbering_and_roi_has_no_numbering_preview(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     page._set_tool("select")
     cy, cx = _centre(1, 1)
     page.ctl.click(cy, cx)
@@ -1088,6 +1097,7 @@ def test_ctrl_z_steps_back_a_pending_transform_before_the_numbering_and_roi_has_
 def test_after_confirming_a_select_numbering_undo_undoes_the_numbering(app, env, monkeypatch):
     from test_tma_f3_page import _label_of
     page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     page._set_tool("select")
     page.ctl.click(*_centre(1, 1))
     _set_target(page, "X1-Y02", "X1-Y02")
@@ -1143,6 +1153,7 @@ def test_right_click_turns_a_mask_into_an_exclusion_and_back(app, env, monkeypat
 
 def test_reverse_shows_3_2_1_in_the_list_and_turns_the_viewer_numbers_round(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     nb = page.cores.numbering
     page._set_tool("select")
     for y, ctrl in ((1, False), (2, True), (3, True)):
@@ -1182,6 +1193,7 @@ def test_an_roi_workspace_never_turns_core_masks_into_exclusions(app, env, monke
 def test_reverse_then_confirm_is_undone_by_one_ctrl_z_and_roi_shows_no_numbering_labels(app, env, monkeypatch):
     from test_tma_f3_page import _label_of
     page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     nb = page.cores.numbering
     page._set_tool("select")
     for y, ctrl in ((1, False), (2, True), (3, True)):
@@ -1247,4 +1259,234 @@ def test_a_mask_selected_in_exclusions_is_dropped_when_the_workspace_becomes_an_
     assert page.selected in page.holder.d["pieces"]
     page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
     assert page.selection == [] and "tick a reason" not in page.exclusions.lbl_target.text()
+    page.shutdown()
+
+
+@pytest.mark.parametrize('tool,point', [('select', (100, 175)), ('vertex', (175, 100))])
+def test_dragging_an_edge_inserts_one_vertex_and_undo_restores_it(app, env, monkeypatch, tool, point):
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    _square(page, 100, 100, 300)
+    page._key('enter')
+    uid = page.selected
+    original = [p[:] for p in page.holder.d['exclusions'][uid]['polygon']]
+    page._set_tool(tool)
+    _drag(page, point, (point[0] - 25, point[1] - 25))
+    changed = page.holder.d['exclusions'][uid]['polygon']
+    assert len(changed) == len(original) + 1
+    page.undo()
+    assert page.holder.d['exclusions'][uid]['polygon'] == original
+    page.redo()
+    assert page.holder.d['exclusions'][uid]['polygon'] == changed
+    page.shutdown()
+
+
+def test_unclassified_mask_classification_and_defaults_are_independent(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    _square(page, 100, 100, 120)
+    page._key('enter')
+    uid = page.selected
+    assert page.holder.d['exclusions'][uid]['reasons'] == []
+    item = next(i for i in page.viewer.overlay.items if i['id'] == uid)
+    assert item['dash'] and not item['hatch']
+    page.exclusions.cb['blur'].setChecked(True)
+    assert page.holder.d['exclusions'][uid]['reasons'] == ['blur']
+    page.select(None)
+    _square(page, 500, 500, 120)
+    page._key('enter')
+    assert page.holder.d['exclusions'][page.selected]['reasons'] == []
+    page.select(uid)
+    page.exclusions.cb['blur'].setChecked(False)
+    assert page.holder.d['exclusions'][uid]['reasons'] == []
+    page.undo()
+    assert page.holder.d['exclusions'][uid]['reasons'] == ['blur']
+    page.shutdown()
+
+
+def test_mask_region_menu_merge_and_subtract_undo(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    _square(page, 100, 100, 120)
+    page._key('enter')
+    a = page.selected
+    _square(page, 100, 180, 120)
+    page._key('enter')
+    b = page.selected
+    before = {u: [p[:] for p in page.holder.d['exclusions'][u]['polygon']] for u in (a, b)}
+    page.select_many([a, b])
+    page._mask_merge.trigger()
+    assert len(page.holder.d['exclusions']) == 1
+    page.undo()
+    assert {u: page.holder.d['exclusions'][u]['polygon'] for u in (a, b)} == before
+    page.select_many([a, b])
+    page._mask_subtract.trigger()
+    assert len(page.holder.d['exclusions']) == 2
+    assert all(not G.contains(e['polygon'], 160, 200) for e in page.holder.d['exclusions'].values())
+    page.undo()
+    assert {u: page.holder.d['exclusions'][u]['polygon'] for u in (a, b)} == before
+    page.shutdown()
+
+
+def test_unclassified_mask_does_not_get_a_core_link_in_the_list(app, env, monkeypatch):
+    from block01.core.regions import document as D
+    page = _page(app, env, monkeypatch)
+    cy, cx = _centre(1, 1)
+    pending = page.edit(D.add_exclusion, G.circle_polygon(cy, cx, 20, page.shape()), [])
+    formal = page.edit(D.add_exclusion, G.circle_polygon(cy, cx, 15, page.shape()), ['fold'])
+    _open_exclusions(page)
+    links = page.exclusions._links(page.holder.d)
+    assert pending not in links and formal in links
+    row = page.exclusions._rows.index(pending)
+    assert page.exclusions.table.item(row, 1).text() == 'Unclassified'
+    assert page.exclusions.table.item(row, 4).text() == ''
+    page.shutdown()
+
+
+def test_edge_drag_cancels_without_leaving_a_vertex(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    _square(page, 100, 100, 300)
+    page._key('enter')
+    uid = page.selected
+    original = [p[:] for p in page.holder.d['exclusions'][uid]['polygon']]
+    page._set_tool('select')
+    assert page.ctl.press(100, 175)
+    page.ctl.drag(80, 175)
+    assert len(page.holder.d['exclusions'][uid]['polygon']) == len(original) + 1
+    page.undo()
+    assert page.holder.d['exclusions'][uid]['polygon'] == original
+    assert not page.holder.dragging
+    page.ctl.released()
+    page.shutdown()
+
+
+def test_space_pan_preserves_in_progress_polygon_and_line_selection(app, env, monkeypatch):
+    from block01.qt import QtCore, QtTest
+    from test_f5_regions_camera import _drag as camera_drag
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    _line(page, (1, 1), (1, 3))
+    sequence = list(page.ctl.sequence)
+    before = page.viewer.view_box.viewRange()
+    QtTest.QTest.keyPress(page.viewer.graphics, QtCore.Qt.Key_Space)
+    camera_drag(page.viewer, 45, 20)
+    QtTest.QTest.keyRelease(page.viewer.graphics, QtCore.Qt.Key_Space)
+    assert page.viewer.view_box.viewRange() != before and page.ctl.sequence == sequence
+    _open_exclusions(page)
+    page._set_tool('polygon')
+    page.ctl.click(100, 100)
+    page.ctl.click(100, 200)
+    points = list(page.ctl.poly_pts)
+    before = page.viewer.view_box.viewRange()
+    QtTest.QTest.keyPress(page.viewer.graphics, QtCore.Qt.Key_Space)
+    camera_drag(page.viewer, -40, 20)
+    QtTest.QTest.keyRelease(page.viewer.graphics, QtCore.Qt.Key_Space)
+    assert page.viewer.view_box.viewRange() != before and page.ctl.poly_pts == points
+    page.ctl.click(200, 200)
+    page._key('enter')
+    assert page.selected in page.holder.d['exclusions']
+    page.shutdown()
+
+
+def test_edge_click_and_pending_transform_do_not_insert_vertices(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    _square(page, 100, 100, 300)
+    page._key('enter')
+    uid = page.selected
+    original = [p[:] for p in page.holder.d['exclusions'][uid]['polygon']]
+    page._set_tool('select')
+    step = page.view.screen_px()
+    assert page.ctl.press(100, 175)
+    page.ctl.drag(100 + step, 175, finish=True)
+    page.ctl.released()
+    assert page.holder.d['exclusions'][uid]['polygon'] == original
+    _drag(page, (250, 250), (260, 260))
+    assert page.ctl.transform is not None
+    assert page.ctl.cursor_at(100, 175) != 'cross'
+    page._escape()
+    assert page.holder.d['exclusions'][uid]['polygon'] == original
+    page.shutdown()
+
+
+def test_cancelled_edge_drag_does_not_autosave_temporary_vertex(app, env, monkeypatch):
+    from block01.qt import QtTest
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    _square(page, 100, 100, 300)
+    page._key("enter")
+    uid = page.selected
+    page._set_tool("select")
+    _drag(page, (100, 175), (80, 175))
+    assert len(page.holder.d["exclusions"][uid]["polygon"]) == 5
+    assert page.ctl.press(180, 100)
+    page.ctl.drag(180, 75)
+    assert len(page.holder.d["exclusions"][uid]["polygon"]) == 6
+    QtTest.QTest.qWait(750)
+    page._escape()
+    page.ctl.released()
+    QtTest.QTest.qWait(750)
+    page.shutdown()
+    from block01.ui.regions.page import RegionsPage
+    reopened = RegionsPage()
+    reopened.set_context(page.ctx)
+    assert len(reopened.holder.d["exclusions"][uid]["polygon"]) == 5
+    reopened.shutdown()
+    reopened.close()
+
+
+def test_edge_threshold_and_return_to_press_use_screen_pixels(app, env, monkeypatch):
+    from block01.qt import QtCore, QtGui, QtWidgets
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    _square(page, 100, 100, 300)
+    page._key("enter")
+    uid = page.selected
+    page._set_tool("select")
+    ov = page.viewer.overlay
+    vp = ov.viewport()
+    start = ov.to_widget(175, 100).toPoint()
+    def send(kind, pos, button, buttons):
+        ev = QtGui.QMouseEvent(kind, QtCore.QPointF(pos), button, buttons, QtCore.Qt.NoModifier)
+        QtWidgets.QApplication.sendEvent(vp, ev)
+    for distance in (3, 4, 5):
+        page.select(uid)
+        send(QtCore.QEvent.MouseButtonPress, start, QtCore.Qt.LeftButton, QtCore.Qt.LeftButton)
+        end = start + QtCore.QPoint(0, -distance)
+        send(QtCore.QEvent.MouseMove, end, QtCore.Qt.NoButton, QtCore.Qt.LeftButton)
+        if distance == 5:
+            end = start
+            send(QtCore.QEvent.MouseMove, end, QtCore.Qt.NoButton, QtCore.Qt.LeftButton)
+        send(QtCore.QEvent.MouseButtonRelease, end, QtCore.Qt.LeftButton, QtCore.Qt.NoButton)
+        assert len(page.holder.d["exclusions"][uid]["polygon"]) == (5 if distance == 5 else 4)
+        if distance == 5:
+            assert page.selected == uid
+    page.shutdown()
+
+
+def test_mask_menu_tooltips_and_merge_preflight(app, env, monkeypatch):
+    from block01.core.regions import document as D
+    from block01.qt.QtWidgets import QMessageBox
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    assert "at least two" in page.btn_merge.toolTip()
+    a = page.edit(D.add_exclusion, [[100,100],[200,100],[200,200],[100,200]], [])
+    b = page.edit(D.add_exclusion, [[400,400],[500,400],[500,500],[400,500]], [])
+    page.select_many([a, b])
+    assert "selected masks" in page.btn_merge.toolTip()
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *args: prompts.append(args[2]) or QMessageBox.Yes))
+    page.mask_operation()
+    assert not prompts and "do not touch" in page.exclusions.lbl_info.text()
+    page.edit(D.update_exclusion, b, channels=["CD8"])
+    page.mask_operation()
+    assert not prompts and "channel scopes" in page.exclusions.lbl_info.text()
+    page.edit(D.update_exclusion, b, reasons=["fold"])
+    page.select_many([a, b])
+    assert "unclassified" in page.btn_merge.toolTip()
+    c = page.edit(D.add_exclusion, [[150,100],[250,100],[250,200],[150,200]], [])
+    page.select_many([a, c])
+    page.mask_operation()
+    assert len(prompts) == 1 and "sources" not in prompts[0]
     page.shutdown()

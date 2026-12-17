@@ -68,6 +68,20 @@ def test_an_exclusion_invalidates_segmentation_only_for_all_or_segmentation_chan
 
 # ── the snapshot ────────────────────────────────────────────────────────
 
+def test_unclassified_mask_does_not_change_snapshot_identity(project):
+    d = D.new_document(SID, SHAPE)
+    K.save(project, d, None)
+    before = A.build_snapshot(project, SID, ["DAPI"], study=None)
+    D.add_exclusion(d, G.circle_polygon(400, 400, 50, SHAPE), [])
+    K.save(project, d, None)
+    after = A.build_snapshot(project, SID, ["DAPI"], study=None)
+    assert after["exclusions"] == [] and after["identity"] == before["identity"]
+    raster = R.AnalysisRaster(after)
+    win = (350, 450, 350, 450)
+    assert not raster.seg_invalid(win).any() and raster.measurement_exclusions(win) == []
+    verdict = O.evaluate_object(np.ones((10, 10), dtype=bool), 395, 395, raster)
+    assert verdict.keep and not verdict.excluded_channels
+
 def test_the_snapshot_freezes_the_save_and_its_identity_ignores_history(project):
     s, d = _ticked()
     cy, cx = _place(1, 1)

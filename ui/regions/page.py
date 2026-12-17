@@ -33,7 +33,7 @@ from .versions import VersionsMixin
 
 # the three tool families (docs/regions_tools_redesign.md §1, §9): a click on
 # the button opens its menu; choosing an item lights the family
-FAMILIES = (("Select", (("Click", "select", "Click a shape; Shift+click adds / removes; a drag on blank "
+FAMILIES = (("Select", (("Click", "select", "Click a shape; Shift+click adds / removes; drag an edge to insert a vertex; a drag on blank "
                                             "ground pans. The selected shape has a transform box as Photoshop's "
                                             "Ctrl+T: drag inside to move, a handle to resize (Shift keeps the "
                                             "ratio, Alt about the centre), just outside a corner to rotate "
@@ -41,16 +41,14 @@ FAMILIES = (("Select", (("Click", "select", "Click a shape; Shift+click adds / r
                         ("Rectangle", "select_rect", "Drag a rectangle: the shapes whose centre is inside"),
                         ("Ellipse", "select_ellipse", "Drag an ellipse: the shapes whose centre is inside"),
                         ("Polygon", "select_polygon", "Click the corners; Enter / double-click / the first "
-                                                      "point closes it: the shapes whose centre is inside"))),
+                                                      "point closes it: the shapes whose centre is inside"),
+                        ("Line", "line", "Drag across cores in order. Use the wheel to adjust the band. Click to add or remove a core."))),
             ("Mask", (("Circle", "circle", "Press on the outline, drag to the opposite side: the press stays on the "
                                           "outline (Shift: a circle on that diameter, Alt: from the centre)"),
                       ("Polygon", "polygon", "Click the vertices; Enter or a click on the first closes it, "
                                              "Backspace drops the last"),
-                      ("Vertex", "vertex", "Drag one vertex of the selected shape"))),
-            ("Annotate", (("Line", "line", "Drag a line along the cores (the wheel while dragging sets the band "
-                                           "width); a click on a core of the line adds / removes it"),
-                          ("Clicks", "click", "Click the cores in order; Backspace drops the last, Enter ends"))))
-CORE_TOOLS = ("line", "click")
+                      ("Vertex", "vertex", "Drag a vertex or drag an edge to insert a vertex"))))
+CORE_TOOLS = ("line",)
 VIEWER_PENDING_TEXT = "The whole-slide view opens when Regions is entered."
 
 
@@ -61,9 +59,6 @@ class _NoView:
         pass
 
     def set_line(self, *a):
-        pass
-
-    def set_sequence(self, *a):
         pass
 
     def set_circle(self, *a):
@@ -172,16 +167,12 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
                 act.setData(key)
                 act.triggered.connect(lambda _c=False, k=key: self._set_tool(k))
             menu.setToolTipsVisible(True)
-            if fam == "Annotate":
-                # user 2026-10-25: numbering with nothing found to number was a
-                # silent "Selected 0" -- say what to do first, instead
-                menu.aboutToShow.connect(lambda m=menu: self._annotate_menu_opening(m))
             b.setMenu(menu)
             b.setProperty("family", fam)
             self.family_buttons[fam] = b
             tools.addWidget(b)
         self.btn_merge = QToolButton()               # user 2026-10-18: two kinds, the user chooses
-        self.btn_merge.setText("Merge ▾")
+        self.btn_merge.setText("Region ▾")
         self.btn_merge.setPopupMode(QToolButton.InstantPopup)
         mmenu = QMenu(self.btn_merge)
         mmenu.setToolTipsVisible(True)
@@ -193,6 +184,10 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
             act = mmenu.addAction(text)
             act.setToolTip(tip)
             act.triggered.connect(lambda _c=False, m=mode: self.merge_selected(m))
+        self._core_region_actions = list(mmenu.actions())
+        self._mask_merge = mmenu.addAction("Merge", lambda: self.mask_operation(False))
+        self._mask_subtract = mmenu.addAction("Subtract", lambda: self.mask_operation(True))
+        self._mask_subtract.setToolTip("Remove the overlap from both masks.")
         self.btn_merge.setMenu(mmenu)
         tools.addWidget(self.btn_merge)
         self.btn_undo, self.btn_redo = QToolButton(), QToolButton()
@@ -329,6 +324,9 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
             self._save_now()
 
     def _save_now(self):
+        if self.holder is not None and self.holder.dragging:
+            self._save_timer.start()
+            return
         if self.holder is not None and not self.holder.read_only and self.ctx.get("project_dir"):
             K.save_draft(self.ctx["project_dir"], self.holder.d)
 
@@ -408,40 +406,32 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         """Why numbering cannot start yet (no map sheet / no core found), or ""."""
         if getattr(self.cores, "study", None) is None:
             return ("No TMA map sheet is loaded yet.\n\nFind cores works without one; choose the map sheet "
-                    "to number the cores with Annotate.")
+                    "to number the cores with Select Line.")
         h = getattr(self, "holder", None)
         if h is not None and h.d["pieces"] and not h.d.get("map_sha256"):
             return ("The map sheet is not attached to these cores yet.\n\nClick Attach map sheet (Cores tab), "
-                    "then number the cores with Annotate.")
+                    "then number the cores with Select Line.")
         if not self.numbering_objects():
             return ("No TMA cores have been found yet.\n\nClick Find cores (Cores tab) first, "
-                    "then number the cores with Annotate.")
+                    "then number the cores with Select Line.")
         return ""
-
-    def _annotate_menu_opening(self, menu):
-        why = self.annotate_blocker()
-        if why:
-            # AFTER aboutToShow returns: close the menu, then say why (a modal
-            # opened in here ran the queued close too early and the menu came
-            # back once the message was dismissed -- codex 2026-10-25)
-            def refuse():
-                menu.close()
-                QtWidgets.QMessageBox.information(self, "Annotate", why)
-            QTimer.singleShot(0, refuse)
 
     def _set_tool(self, tool):
         self.commit_transform()
         if tool in CORE_TOOLS and self.annotate_blocker():
-            QtWidgets.QMessageBox.information(self, "Annotate", self.annotate_blocker())
+            QtWidgets.QMessageBox.information(self, "Select Line", self.annotate_blocker())
             self._show_tool()
             return
         if tool in CORE_TOOLS and not self.cores_editable():
             self.say("TMA numbering is done in a whole-slide workspace.")
-        if tool in CORE_TOOLS and self.exclusions_tab_open():
+        if tool in CORE_TOOLS and self.frame.left_tabs.currentWidget() is not self.cores:
             self.say("Numbering is done in the Cores tab.")
             tool = None
         self.ctl.set_tool(tool)
         self._show_tool()
+        graphics = getattr(self.view, "graphics", None)
+        if graphics is not None:
+            graphics.setFocus(Qt.OtherFocusReason)
 
     def _show_tool(self):
         """The lit family shows its tool: "Select: Rectangle ▾"."""
@@ -541,7 +531,6 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self.view.set_live(live, None if box is None else [list(q) for q in box])
         self.refresh_preview()
         self.view.set_line(self.ctl.line_band())
-        self.view.set_sequence(self.ctl.sequence_points() if self.ctl.tool == "click" else [])
 
     def refresh_preview(self):
         """Only what follows the mouse (the polygon being clicked, a marquee,
@@ -573,10 +562,35 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         has = self.holder is not None
         editable = has and not self.holder.read_only
         self.family_buttons["Mask"].setEnabled(editable)
-        self.family_buttons["Annotate"].setEnabled(editable and self.cores_editable() and not self.exclusions_tab_open())
+        for act in self.family_buttons["Select"].menu().actions():
+            if act.data() == "line":
+                act.setEnabled(self.cores.numbering_allowed() and bool(self.numbering_objects()))
+                blocker = self.annotate_blocker() if editable and self.cores_editable() and self.frame.left_tabs.currentWidget() is self.cores else ""
+                act.setToolTip(blocker or next(tip for _, items in FAMILIES for _, name, tip in items if name == "line"))
         why = self.merge_blocker()
+        masks = self.exclusions_tab_open()
+        for action in self._core_region_actions:
+            action.setVisible(not masks)
+        self._mask_merge.setVisible(masks)
+        self._mask_subtract.setVisible(masks)
+        if masks:
+            ids = self.selection
+            valid = editable and len(ids) >= 2 and all(u in self.holder.d["exclusions"] for u in ids)
+            same = valid and len({bool(self.holder.d["exclusions"][u]["reasons"]) for u in ids}) == 1
+            self._mask_merge.setEnabled(bool(same))
+            self._mask_subtract.setEnabled(bool(same and len(ids) == 2))
+            if not editable:
+                why = "Read-only."
+            elif len(ids) < 2:
+                why = "Select at least two masks."
+            elif not valid:
+                why = "The selection includes a core piece."
+            elif not same:
+                why = "Select either unclassified masks or exclusions, not both."
+            else:
+                why = None
         self.btn_merge.setEnabled(why is None)
-        self.btn_merge.setToolTip("Merge the selected pieces into one core" + (f" ({why})" if why else ""))
+        self.btn_merge.setToolTip(("Merge / Subtract the selected masks" if masks else "Merge the selected pieces into one core") + (f" ({why})" if why else ""))
         self._sync_undo()
         self.btn_save.setEnabled(editable and bool(self.ctx.get("project_dir")))
         self.btn_revert.setEnabled(editable and self._saved_info is not None)

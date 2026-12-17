@@ -28,6 +28,7 @@ def test_bound_cores_and_exclusions_are_drawn_thick(app, env, monkeypatch):
     assert all(by_id[p]["width"] == BOUND_WIDTH == 3.0 for p in bound)
     assert all(by_id[p]["width"] == BOUND_WIDTH for p in unbound)     # every core 3 px (B28)
     _open_exclusions(page)
+    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 100, 100, 80)
     page._key("enter")
     ex = page.exclusions.draw_items()
@@ -150,6 +151,7 @@ def test_cores_are_never_hatched_and_exclusions_are(app, env, monkeypatch):
     items = page.cores.draw_parts()[0]
     assert items and not any(it.get("hatch") or it.get("hatch_style") for it in items)
     _open_exclusions(page)
+    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 100, 100, 80)
     page._key("enter")
     ex = page.exclusions.draw_items()

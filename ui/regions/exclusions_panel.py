@@ -38,7 +38,7 @@ class ExclusionsPanel(QWidget):
         self.page = page
         self._filling = False
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Draw on the viewer with Polygon or Circle; Select / Vertex edit, Delete removes."))
+        lay.addWidget(QLabel("Choose Blur, Fold or Other to make a mask an exclusion."))
         self.lbl_info = QLabel("")
         self.lbl_info.setWordWrap(True)
         lay.addWidget(self.lbl_info)
@@ -61,7 +61,6 @@ class ExclusionsPanel(QWidget):
             row.addWidget(c)
         row.addStretch()
         lay.addLayout(row)
-        self.cb["blur"].setChecked(True)
         crow = QHBoxLayout()
         self.cb_all = QCheckBox("All channels")
         self.cb_all.setChecked(True)
@@ -77,7 +76,7 @@ class ExclusionsPanel(QWidget):
         nrow.addWidget(self.note, 1)
         lay.addLayout(nrow)
         self._channels = []
-        self._defaults = (["blur"], [], "")     # the next exclusion's reasons / channels / note
+        self._defaults = ([], [], "")     # the next exclusion's reasons / channels / note
         self._rows = []
         self.table.cellClicked.connect(self._row_clicked)
         for c in self.cb.values():
@@ -94,8 +93,9 @@ class ExclusionsPanel(QWidget):
         return "all" if self.cb_all.isChecked() or not self._channels else list(self._channels)
 
     def defaults(self):
-        """What a new exclusion gets: the ticked reasons (blur when none)."""
-        return (self.reasons() or ["blur"]), self.channels(), self.note.text().strip()
+        """Explicit settings for the next mask, independent of selected masks."""
+        reasons, channels, note = self._defaults
+        return list(reasons), list(channels) if channels else "all", note
 
     def _selected_uid(self):
         h = self.page.holder
@@ -130,14 +130,14 @@ class ExclusionsPanel(QWidget):
             self._show_fields()
             return
         reasons = self.reasons()
-        if not reasons:                                      # no reason left: a core mask again (user 2026-10-19)
+        e = self.page.holder.d["exclusions"][uid]
+        if not reasons and "from_core" in e:                 # restore a converted core mask
             if self.page._can_convert_cores():
                 self.page.exclusion_to_core(uid)
                 return
             self.page.say("An exclusion needs at least one reason (cores are not edited in this workspace).")
             self._show_fields()
             return
-        e = self.page.holder.d["exclusions"][uid]
         new = (sorted(reasons), self.channels(), self.note.text().strip())
         if new != (e["reasons"], e["channels"], e["note"]):
             self.page.edit(D.update_exclusion, uid, reasons=new[0], channels=new[1], note=new[2])
@@ -222,7 +222,7 @@ class ExclusionsPanel(QWidget):
                 a = G.area(e["polygon"])
                 area = f"{a * um2 / 1e6:.3f} mm²" if um2 else f"{a:.0f} px²"
                 core = links.get(uid)
-                cells = (str(n), ", ".join(e["reasons"]),
+                cells = (str(n), ", ".join(e["reasons"]) or "Unclassified",
                          "all" if e["channels"] == "all" else ", ".join(e["channels"]), area,
                          self._core_label(d, core))
                 r = self.table.rowCount()
@@ -246,7 +246,8 @@ class ExclusionsPanel(QWidget):
         if not d["exclusions"] or not d.get("map_sha256"):
             return {}
         try:
-            return K.exclusion_cores(d, K.exclusion_regions(d), K.core_regions(d, include_excluded=True))
+            exclusions = K.exclusion_regions(d)
+            return K.exclusion_cores(d, exclusions, K.core_regions(d, include_excluded=True)) if exclusions else {}
         except Exception:                                   # noqa: BLE001
             return {}
 
@@ -271,9 +272,10 @@ class ExclusionsPanel(QWidget):
             return []
         out = []
         for n, (uid, e) in enumerate(h.d["exclusions"].items(), start=1):
-            out.append({"id": uid, "polygon": e["polygon"], "color": EXCL_COLOR, "hatch": True,
+            classified = bool(e.get("reasons"))
+            out.append({"id": uid, "polygon": e["polygon"], "color": EXCL_COLOR if classified else "#dddddd", "hatch": classified, "dash": not classified,
                         "hatch_style": "screen", "width": BOUND_WIDTH,
-                        "label": f"E{n} {'/'.join(e['reasons'])}"})
+                        "label": f"E{n}" + (" " + "/".join(e["reasons"]) if classified else "")})
         return out
 
     def menu(self, uid):

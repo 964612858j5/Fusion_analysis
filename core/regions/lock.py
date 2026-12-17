@@ -27,7 +27,7 @@ import os
 from typing import Dict, List, Optional, Tuple
 
 from . import geometry as G
-from .document import (SCHEMA_VERSION, RegionsError, _now, core_centre, exclusion_type, piece_counter, shape_of,
+from .document import (SCHEMA_VERSION, RegionsError, _now, classified_exclusions, core_centre, exclusion_type, piece_counter, shape_of,
                        status_text)
 
 DRAFT_FILE = "regions_draft.json"
@@ -145,7 +145,7 @@ def exclusion_regions(d: Dict) -> Dict[str, Dict]:
     """exclusion_uid -> outline + type + region_id."""
     from ..project_identity import region_id
     out = {}
-    for uid, e in d["exclusions"].items():
+    for uid, e in classified_exclusions(d):
         g = G.region_outline([e["polygon"]], shape_of(d))
         g["type"] = exclusion_type(e["reasons"])
         g["region_id"] = region_id(d["slide_id"], g["type"], g["bbox_fullres"], g["polygon_fullres"]) \
@@ -155,7 +155,8 @@ def exclusion_regions(d: Dict) -> Dict[str, Dict]:
 
 
 def exclusion_problems(d: Dict, channel_names: Optional[List[str]] = None) -> List[str]:
-    out, seen = [], {}
+    out = [f"exclusion {uid}: no reason" for uid, e in d["exclusions"].items() if not e.get("reasons")]
+    seen = {}
     for uid, g in exclusion_regions(d).items():
         e = d["exclusions"][uid]
         if g["region_id"] is None:
@@ -164,8 +165,6 @@ def exclusion_problems(d: Dict, channel_names: Optional[List[str]] = None) -> Li
             out.append(f"exclusions {seen[g['region_id']]} and {uid}: the same shape and type")
         else:
             seen[g["region_id"]] = uid
-        if not e["reasons"]:
-            out.append(f"exclusion {uid}: no reason")
         if channel_names is not None and e["channels"] != "all":
             unknown = [c for c in e["channels"] if c not in channel_names]
             if unknown:

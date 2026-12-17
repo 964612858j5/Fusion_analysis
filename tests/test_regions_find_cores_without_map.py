@@ -61,6 +61,7 @@ def _without_map(app, env, monkeypatch):
     d = page.holder.d
     assert len(d["pieces"]) == N_CORES and len(d["cores"]) == N_CORES
     assert not d["map_sha256"] and d["positions"] == {}
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     return page
 
 

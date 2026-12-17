@@ -98,3 +98,123 @@ def test_step1_and_regions_keep_one_camera_under_real_input(app, monkeypatch, tm
         _same(w._step1_mount.current_camera(), cam_n)
     finally:
         _close(rig)
+
+
+def test_space_drag_pans_with_every_regions_tool(app, monkeypatch, tmp_path):
+    import copy
+    rig = _window(app, monkeypatch, tmp_path)
+    try:
+        _enter_regions(rig)
+        _pump(10)
+        page = rig.w._regions
+        from block01.core.regions import document as D
+        from block01.ui.tma.draft import DraftHolder
+        page.holder = DraftHolder(D.new_document("slide_0000000000000000", (SLIDE_H, SLIDE_W)))
+        mount = rig.w._regions_view.mount
+        view = mount.host.stack.view
+        for tool in ('select', 'select_rect', 'select_ellipse', 'select_polygon', 'circle', 'polygon', 'vertex'):
+            page._set_tool(tool)
+            before = mount.current_camera()
+            document = copy.deepcopy(page.holder.d)
+            selection = list(page.selection)
+            QtTest.QTest.keyPress(view.graphics, QtCore.Qt.Key_Space)
+            _drag(view, 60, 25)
+            QtTest.QTest.keyRelease(view.graphics, QtCore.Qt.Key_Space)
+            after = mount.current_camera()
+            assert (after[0], after[1]) != (before[0], before[1]), tool
+            assert page.holder.d == document and page.selection == selection
+    finally:
+        _close(rig)
+
+
+def test_space_pan_after_focusing_reason_checkbox(app, monkeypatch, tmp_path):
+    rig = _window(app, monkeypatch, tmp_path)
+    try:
+        _enter_regions(rig)
+        _pump(10)
+        page = rig.w._regions
+        from block01.core.regions import document as D
+        from block01.ui.tma.draft import DraftHolder
+        page.holder = DraftHolder(D.new_document("slide_0000000000000000", (SLIDE_H, SLIDE_W)))
+        page.refresh()
+        page.frame.left_tabs.setCurrentWidget(page.exclusions)
+        page._set_tool("circle")
+        checkbox = page.exclusions.cb["fold"]
+        rig.w.activateWindow()
+        checkbox.setFocus(QtCore.Qt.MouseFocusReason)
+        QtTest.QTest.mouseClick(checkbox, QtCore.Qt.LeftButton)
+        _pump(2)
+        assert checkbox.hasFocus()
+        view = rig.w._regions_view.mount.host.stack.view
+        before = rig.w._regions_view.mount.current_camera()
+        count = len(page.holder.d["exclusions"])
+        QtTest.QTest.keyPress(QtWidgets.QApplication.focusWidget(), QtCore.Qt.Key_Space)
+        _drag(view, 60, 25)
+        QtTest.QTest.keyRelease(QtWidgets.QApplication.focusWidget(), QtCore.Qt.Key_Space)
+        after = rig.w._regions_view.mount.current_camera()
+        assert (after[0], after[1]) != (before[0], before[1])
+        assert len(page.holder.d["exclusions"]) == count
+        from block01.qt.QtWidgets import QLineEdit
+        entry = QLineEdit(page)
+        entry.show()
+        entry.setFocus()
+        QtTest.QTest.keyClicks(entry, "a b")
+        assert entry.text() == "a b"
+    finally:
+        _close(rig)
+
+
+def test_numbering_boxes_accept_spaces_and_release_clears_pan(app, monkeypatch, tmp_path):
+    rig = _window(app, monkeypatch, tmp_path)
+    try:
+        _enter_regions(rig)
+        page = rig.w._regions
+        page.frame.left_tabs.setCurrentWidget(page.cores)
+        page.cores.numbering.setEnabled(True)
+        for box in (page.cores.numbering.start, page.cores.numbering.end):
+            box.set_items([])
+            box.setFocus()
+            QtTest.QTest.keyClicks(box, "a b")
+            assert box.currentText() == "a b"
+        checkbox = page.exclusions.cb["fold"]
+        page.frame.left_tabs.setCurrentWidget(page.exclusions)
+        QtTest.QTest.keyPress(checkbox, QtCore.Qt.Key_Space)
+        assert page.view._space
+        QtTest.QTest.keyRelease(page.cores.numbering.start, QtCore.Qt.Key_Space)
+        assert not page.view._space
+    finally:
+        _close(rig)
+
+
+def test_cancel_close_keeps_mask_drawing_active(app, monkeypatch, tmp_path):
+    rig = _window(app, monkeypatch, tmp_path)
+    try:
+        rig.w._step1_context_ready = True
+        _to_step1(rig)
+        _enter_regions(rig)
+        _pump(10)
+        page = rig.w._regions
+        from block01.core.regions import document as D
+        from block01.ui.tma.draft import DraftHolder
+        page.holder = DraftHolder(D.new_document("slide_0000000000000000", (SLIDE_H, SLIDE_W)))
+        page.ctx["shape"] = (SLIDE_H, SLIDE_W)
+        page.refresh()
+        page.frame.left_tabs.setCurrentWidget(page.exclusions)
+        page._set_tool("circle")
+        view = rig.w._regions_view.mount.host.stack.view
+        _drag(view, 60, 25)
+        assert len(page.holder.d["exclusions"]) == 1
+        with monkeypatch.context() as m:
+            m.setattr(rig.w, "_rm_save_view", lambda *_: ["synthetic failure"])
+            def refuse_close():
+                dialog = QtWidgets.QApplication.activeModalWidget()
+                assert isinstance(dialog, QtWidgets.QMessageBox)
+                QtTest.QTest.mouseClick(dialog.button(QtWidgets.QMessageBox.No), QtCore.Qt.LeftButton)
+            QtCore.QTimer.singleShot(0, refuse_close)
+            rig.w.close()
+        assert rig.w.isVisible()
+        page._set_tool("circle")
+        _drag(view, 80, 45)
+        assert len(page.holder.d["exclusions"]) == 2
+    finally:
+        _close(rig)

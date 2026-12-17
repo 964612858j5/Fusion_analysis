@@ -165,8 +165,9 @@ def saved_exclusion_items(doc: Dict) -> List[Dict]:
     """The last Save's exclusions (Step2 before a run): every exclusion of
     the document, as a run started now freezes them (one without area is
     left out there; here it draws as a line, if at all)."""
+    from .document import classified_exclusions
     return _exclusion_items((uid, e.get("polygon"))
-                            for uid, e in sorted((doc.get("exclusions") or {}).items()))
+                            for uid, e in sorted(classified_exclusions(doc)))
 
 
 def split_keyhole(poly: Sequence) -> List[List]:

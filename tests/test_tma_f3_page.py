@@ -172,6 +172,7 @@ def _merge(page, mode="Group"):
 
 
 def _line(page, a, b):
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     page._set_tool("line")
     _drag(page, _centre(*a), _centre(*b))
 
@@ -186,14 +187,14 @@ def test_number_by_line_and_clicks_merge_undo_and_lock(app, env, monkeypatch):
     assert page.cores.numbering.btn_confirm.isEnabled()
     page.cores.numbering.btn_confirm.click()
     assert sorted(filter(None, (_label_of(page, u) for u in page.holder.d["cores"]))) == ["X1-Y01", "X1-Y02", "X1-Y03"]
-    page._set_tool("click")
-    assert page.family_buttons["Annotate"].text() == "Annotate: Clicks ▾"
+    page._set_tool("select")
+    assert page.family_buttons["Select"].text() == "Select: Click ▾"
     _set_target(page, "X2-Y01", "X2-Y02", "Along column")
-    for y in (1, 2):
-        page.ctl.click(*_centre(2, y))
-    page._key("enter")                                                # ends; Confirm still commits
-    page.ctl.click(*_centre(1, 1))
-    assert len(page.ctl.sequence) == 2
+    page.ctl.click(*_centre(2, 1))
+    with monkeypatch.context() as m:
+        m.setattr(type(page), "shift_held", staticmethod(lambda: True))
+        page.ctl.click(*_centre(2, 2))
+    assert len(page.cores.numbering_sequence()) == 2
     page.cores.numbering.btn_confirm.click()
     assert sum(1 for u in page.holder.d["cores"] if _label_of(page, u)) == 5
     # a circle drawn by a drag, merged into X1-Y01 with the Merge button, then undone
@@ -294,6 +295,7 @@ def test_the_overlay_routes_a_left_drag_to_the_tool_or_to_the_view(app, env, mon
 
 def test_single_number_conflict_and_draft_restored_on_reopen(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     page._set_tool("select")
     page.ctl.click(*_centre(1, 1))
     page.cores.numbering.number.setText("X1-Y02")
@@ -327,7 +329,7 @@ def test_an_roi_workspace_shows_the_cores_read_only(app, env, monkeypatch):
     assert not roi.cores.btn_find.isEnabled() and not roi.cores.numbering.isEnabled()
     assert roi.cores.lbl_roi.isVisibleTo(roi.cores)
     roi._set_tool("line")
-    assert roi.ctl.press(*_centre(1, 1)) is True and roi.ctl._drag is None      # no line here
+    assert roi.ctl.tool != "line" and roi.ctl._drag is None      # no line outside Cores
     page.shutdown()
 
 
@@ -599,6 +601,7 @@ def test_line_and_circle_drags_hold_the_view_and_the_wheel_zooms_between_them(ap
     drag never pans, the wheel zooms unless a drag is under way (a Line
     drag's wheel sets the band width); Select / no tool pans again."""
     page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
     _set_target(page, "X1-Y01", "X1-Y03", "Along column")
     page._set_tool("line")
     assert page.ctl.wheel(120, dragging=False) is False               # zooms

@@ -28,7 +28,7 @@ class ShapesMixin:
                           if self._can_convert_cores() else [])
         if self.ctl.busy() or self.ctl.pressed:
             self.ctl.abort_gesture()
-        if self.ctl.tool in ("line", "click") and self.exclusions_tab_open():
+        if self.ctl.tool == "line" and self.frame.left_tabs.currentWidget() is not self.cores:
             self.ctl.set_tool(None)                     # numbering belongs to the Cores tab
             self._show_tool()
         self.ctl.cancel()
@@ -174,6 +174,27 @@ class ShapesMixin:
             self.say("It is a core mask again.")
 
     # ── Merge ──
+    def mask_operation(self, subtract=False):
+        if self.holder is None or self.holder.read_only or not self.exclusions_tab_open():
+            return
+        ids = list(self.selection)
+        try:
+            _, masks = D._mask_inputs(self.holder.d, ids, subtract=subtract)
+            if not subtract:
+                import copy
+                D.merge_exclusions(copy.deepcopy(self.holder.d), ids)
+        except D.RegionsError as exc:
+            self.say(str(exc))
+            return
+        if not subtract:
+            sources = [("from_core" in e, e.get("from_core")) for e in masks]
+            warning = " Different core sources will be cleared." if any(s != sources[0] for s in sources[1:]) else ""
+            if QMessageBox.question(self, "Merge", f"Merge {len(ids)} masks?{warning}") != QMessageBox.Yes:
+                return
+        result = self.edit(D.subtract_exclusions if subtract else D.merge_exclusions, ids)
+        if result:
+            self.select_many(result if subtract else [result])
+
     def merge_blocker(self):
         """None when Merge can run, else why not (the button's tooltip)."""
         if self.holder is None or self.holder.read_only:

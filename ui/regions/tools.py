@@ -3,12 +3,12 @@ a mouse action on the viewer means. Shapes are polygons (level-0 whole
 pixels); the overlay delivers level-0 points.
 
 Families (one dropdown each): Select -- `select` (click; Shift+click adds /
-removes -- Shift only, the user 2026-11-12), `select_rect`, `select_ellipse`, `select_polygon`; Mask --
+removes -- Shift only, the user 2026-11-12), `select_rect`, `select_ellipse`, `select_polygon`, `line`; Mask --
 `circle` (an ellipse whose outline passes through the press and the
 pointer, diagonally opposite -- the press stays put: Shift a circle on that
 diameter, Alt the press is the centre),
 `polygon` (a vertex at each press), `vertex` (drag a vertex of the one
-selected shape); Annotate -- `line` (drag), `click` (click in order).
+selected shape).
 Select ▸ Click by default and on every entry into the page (B19); Esc
 turns the tool off (`tool is None`). With `select`, the one selected shape has
 Photoshop's free-transform box (`core.regions.transform`, §10.5): it is a
@@ -39,10 +39,9 @@ from ...core.regions import transform as T
 from .overlay import CLICK_SLOP_PX
 
 TOOLS = (None, "select", "select_rect", "select_ellipse", "select_polygon",
-         "circle", "polygon", "vertex", "line", "click")
+         "circle", "polygon", "vertex", "line")
 SELECT_TOOLS = ("select", "select_rect", "select_ellipse", "select_polygon")
 MASK_TOOLS = ("circle", "polygon", "vertex")
-ANNOTATE_TOOLS = ("line", "click")
 HANDLE_TOL_PX = 8
 
 
@@ -55,7 +54,6 @@ class ToolController:
         self.sequence: List[str] = []
         self.removed: set = set()
         self.added: set = set()
-        self.finished = False
         self.poly_pts: List = []      # a polygon (mask or selection) being clicked, [(y, x)]
         self.pointer = None
         self.marquee = None           # ("rect" | "ellipse", (y0, x0), (y1, x1)) while dragging
@@ -76,7 +74,6 @@ class ToolController:
     def cancel(self):
         """Everything half done goes (not the selection)."""
         self.line, self.sequence, self.removed, self.added = None, [], set(), set()
-        self.finished = False
         self._circle = None
         self.poly_pts = []
         self.marquee = None
@@ -105,8 +102,7 @@ class ToolController:
         """Numbering gestures only where the document has its map sheet
         (docs/v17_find_cores_without_map_plan.md §3.2.4)."""
         page = self.page
-        return (page.holder is not None and not page.holder.read_only and page.cores_editable()
-                and self.target() == "pieces" and bool(page.holder.d.get("map_sha256")))
+        return page.cores.numbering_allowed()
 
     # ── hit tests ──
     def shown(self, sid, s):
@@ -215,6 +211,10 @@ class ToolController:
         """The pointer's shape over the box: "move", "rotate", or a resize
         direction "hor" / "ver" / "fdiag" / "bdiag" for a handle."""
         h = self.box_hit(y, x)
+        if self.transform is None and self.can_edit() and self.tool in ("select", "vertex"):
+            if not (self.tool == "select" and h is not None and h[0] == "handle"):
+                if not (self.tool == "vertex" and self.vertex_at(y, x) is not None) and self.edge_at(y, x):
+                    return "cross"
         if h is None or (h[0] == "rotate" and self._other_shape_at(y, x)):
             return None
         kind, i = h
@@ -236,6 +236,23 @@ class ToolController:
             if dist <= tol and (best is None or dist < best[0]):
                 best = (dist, i)
         return best[1] if best else None
+
+    def edge_at(self, y, x):
+        _sid, poly = self._single()
+        if not poly:
+            return None
+        best = None
+        tolerance = 6 * self.page.view.screen_px()
+        for i, (ax, ay) in enumerate(poly):
+            bx, by = poly[(i + 1) % len(poly)]
+            dx, dy = bx - ax, by - ay
+            length = dx * dx + dy * dy
+            t = max(0., min(1., ((x - ax) * dx + (y - ay) * dy) / length)) if length else 0.
+            px, py = ax + t * dx, ay + t * dy
+            dist = math.hypot(x - px, y - py)
+            if dist <= tolerance and (best is None or dist < best[0]):
+                best = (dist, i + 1, py, px)
+        return best
 
     # ── gestures ──
     def busy(self) -> bool:
@@ -277,6 +294,11 @@ class ToolController:
             return False
         if tool == "select":
             h = self.box_hit(y, x)
+            edge = self.edge_at(y, x) if self.can_edit() and self.transform is None and not page.shift_held() else None
+            if edge and not (h is not None and h[0] == "handle"):
+                sid, poly = self._single()
+                self._drag = ("edge", sid, poly, edge, (y, x))
+                return True
             if h is not None and h[0] == "rotate" and self._other_shape_at(y, x):
                 h = None                          # the rotate zone never hides a neighbour's click
             if h is not None:
@@ -305,6 +327,11 @@ class ToolController:
                 sid, poly = self._single()
                 self._drag = ("vertex", sid, poly, i)
                 page.holder.begin_drag()
+            elif self.can_edit() and self.transform is None:
+                edge = self.edge_at(y, x)
+                if edge:
+                    sid, poly = self._single()
+                    self._drag = ("edge", sid, poly, edge, (y, x))
             return True
         if tool == "circle":
             if self.can_edit():
@@ -322,7 +349,7 @@ class ToolController:
             self._swallow = True                  # its release adds nothing more
         return True                               # polygon / select_polygon / click: clicks, no pan
 
-    def drag(self, y, x, finish=False, mods=None):
+    def drag(self, y, x, finish=False, mods=None, screen_moved=None):
         """The pointer moved with the button down; `mods`: the keyboard
         modifiers now (Shift / Alt act at any moment of a drag)."""
         if self._drag is None:
@@ -332,6 +359,21 @@ class ToolController:
         mods = flag_value(mods)
         shift = bool(mods & flag_value(Qt.ShiftModifier))
         alt = bool(mods & flag_value(Qt.AltModifier))
+        if kind == "edge":
+            _, sid, poly, edge, start = self._drag
+            if not (screen_moved if screen_moved is not None else abs(y - start[0]) + abs(x - start[1]) > CLICK_SLOP_PX * page.view.screen_px()):
+                if finish:
+                    self._drag = None
+                return
+            page.holder.begin_drag()
+            index = edge[1]
+            inserted = poly[:index] + [[int(round(edge[3])), int(round(edge[2]))]] + poly[index:]
+            self._drag = ("vertex", sid, poly, index)
+            self.shapes()[sid]["polygon"] = G.move_vertex(inserted, index, y, x, shape)
+            page.refresh_view()
+            if finish:
+                self._finish("vertex")
+            return
         if kind == "xf":
             if self.transform is None:            # applied meanwhile (an edit during the drag)
                 self._drag = None
@@ -343,7 +385,8 @@ class ToolController:
             return
         elif kind == "vertex":
             _k, sid, poly, i = self._drag
-            self.shapes()[sid]["polygon"] = G.move_vertex(poly, i, y, x, shape)
+            current = self.shapes()[sid]["polygon"]
+            self.shapes()[sid]["polygon"] = G.move_vertex(current if len(current) != len(poly) else poly, i, y, x, shape)
         elif kind == "marquee":
             self.marquee = ("rect" if self.tool == "select_rect" else "ellipse", self._drag[1], (y, x))
         elif kind == "circle":
@@ -402,6 +445,8 @@ class ToolController:
             self._swallow = not inside
             page.refresh_view()
         elif kind == "vertex":
+            if len(self.shapes()[drag[1]]["polygon"]) != len(drag[2]):
+                self._swallow = True
             if G.area(self.shapes()[drag[1]]["polygon"]) <= 0:
                 page.holder.cancel_drag()
                 page.say("That would leave the shape without an area.")
@@ -472,11 +517,6 @@ class ToolController:
                     self.added.add(obj)
                     self.removed.discard(obj)
                 self._reselect()
-        elif tool == "click" and self.can_number() and not self.finished:
-            obj = self.object_at(y, x)
-            if obj is not None and obj not in self.sequence:
-                self.sequence.append(obj)
-                self.page.numbering_changed()
 
     def hover(self, y, x):
         self.pointer = (y, x)
@@ -508,14 +548,6 @@ class ToolController:
                 return True
             if name == "enter":
                 return self._close_polygon()
-        if name == "backspace" and self.tool == "click" and self.sequence and not self.finished:
-            self.sequence.pop()
-            self.page.numbering_changed()
-            return True
-        if name == "enter" and self.tool == "click" and self.sequence:
-            self.finished = True
-            self.page.say("Sequence finished: check the preview, then Confirm.")
-            return True
         return False
 
     # ── polygons ──
@@ -619,7 +651,3 @@ class ToolController:
             sel = sorted(sel + extra, key=lambda o: pos.get(o, 0.0))
         self.sequence = sel
         page.numbering_changed()
-
-    def sequence_points(self):
-        centres = {o: (cy, cx) for o, cy, cx in self.page.numbering_objects()}
-        return [centres[o] for o in self.sequence if o in centres]

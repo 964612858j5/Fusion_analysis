@@ -36,7 +36,7 @@ class CoresActions:
         extra = {}
         if page.ctl.line is not None:
             extra = {"line": [list(page.ctl.line[0]), list(page.ctl.line[1])], "band": page.ctl.band}
-        method = {"line": "line", "click": "click"}.get(page.ctl.tool, "select")
+        method = "line" if page.ctl.tool == "line" else "select"
         if page.edit(N.apply_binding, plan, method, rebind=bool(plan["conflicts"]), extra=extra) is not None:
             self.reversed = False
             if page.ctl.tool == "select":
@@ -202,9 +202,9 @@ class CoresActions:
                 c = d["cores"][p["owner"]]
                 if len(c["pieces"]) > 1:
                     m.addAction("Remove from core", lambda: page.edit(D.unmerge, pid))
-                if c["mapping"] == "review":
+                if self.numbering_allowed() and c["mapping"] == "review":
                     m.addAction("Confirm number", lambda: page.edit(N.confirm_number, p["owner"]))
-                if c["position_key"]:
+                if self.numbering_allowed() and c["position_key"]:
                     m.addAction("Remove number", lambda: page.edit(D.unbind, p["owner"]))
         m.addAction("Delete" if len(ids) == 1 else f"Delete {len(ids)} pieces",
                     lambda: page.edit(D.delete_pieces, ids))

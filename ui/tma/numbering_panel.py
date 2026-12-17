@@ -79,9 +79,7 @@ class NumberingPanel(QWidget):
         self.end = RecordBox()
         grid.addWidget(self.end, 0, 3)
         lay.addLayout(grid)
-        hint = QLabel("Type or pick the first and the last record. Cores are numbered in the order you "
-                      "click them (Select ▸ Click, Shift+click for more), click them (Annotate ▸ Clicks) "
-                      "or line them up (Annotate ▸ Line).")
+        hint = QLabel("Choose Start and End. Select cores in order with Click (Shift+click for more) or Line.")
         hint.setWordWrap(True)
         lay.addWidget(hint)
         row = QHBoxLayout()
@@ -141,7 +139,7 @@ class NumberingPanel(QWidget):
         for b in (self.btn_confirm, self.btn_reverse, self.btn_cancel):
             b.setEnabled(active)
         if plan is None:
-            self.count.setText("Select, click or line up cores to number them")
+            self.count.setText("Choose Start and End, then select cores with Click or Line")
             self.btn_confirm.setText("Confirm")
             return
         n_sel = len(plan["pairs"]) if plan["ok"] else None

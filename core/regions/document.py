@@ -422,9 +422,13 @@ def status_text(d: Dict, key: str, occupied: bool) -> str:
 
 # ── exclusions (plan §3) ────────────────────────────────────────────────
 
+def classified_exclusions(d: Dict):
+    """Iterate only masks that have explicitly been given a reason."""
+    return ((uid, e) for uid, e in (d.get("exclusions") or {}).items() if e.get("reasons"))
+
 def _check_exclusion_fields(reasons, channels):
-    if not reasons or any(r not in REASONS for r in reasons):
-        raise RegionsError(f"an exclusion needs at least one reason of {REASONS}")
+    if any(r not in REASONS for r in reasons):
+        raise RegionsError(f"exclusion reasons must be among {REASONS}")
     if channels != "all" and (not isinstance(channels, (list, tuple)) or not channels
                               or not all(isinstance(c, str) and c for c in channels)):
         raise RegionsError('channels are "all" or a list of channel names')
@@ -505,6 +509,54 @@ def delete_exclusions(d: Dict, uids: Sequence[str]) -> None:
     for u in ids:
         del d["exclusions"][u]
     log(d, {"kind": "delete_exclusions", "exclusions": ids})
+
+
+def _mask_inputs(d, uids, subtract=False):
+    ids = list(dict.fromkeys(uids))
+    if len(ids) < 2 or (subtract and len(ids) != 2) or any(u not in d["exclusions"] for u in ids):
+        raise RegionsError("Select two masks." if subtract else "Select at least two masks.")
+    masks = [d["exclusions"][u] for u in ids]
+    if len({bool(e["reasons"]) for e in masks}) != 1:
+        raise RegionsError("Select either unclassified masks or exclusions, not both.")
+    return ids, masks
+
+
+def merge_exclusions(d: Dict, uids: Sequence[str]) -> str:
+    ids, masks = _mask_inputs(d, uids)
+    scopes = [None if e["channels"] == "all" else frozenset(e["channels"]) for e in masks]
+    if any(scope != scopes[0] for scope in scopes[1:]):
+        raise RegionsError("The selected masks have different channel scopes.")
+    try:
+        poly = G.mask_boolean([e["polygon"] for e in masks], shape_of(d))[0][0]
+    except ValueError as exc:
+        raise RegionsError(str(exc)) from exc
+    reasons = sorted({r for e in masks for r in e["reasons"]})
+    notes = list(dict.fromkeys(e["note"] for e in masks if e["note"]))
+    uid = add_exclusion(d, poly, reasons, masks[0]["channels"], "\n".join(notes))
+    sources = [("from_core" in e, e.get("from_core")) for e in masks]
+    if all(s == sources[0] for s in sources) and sources[0][0]:
+        d["exclusions"][uid]["from_core"] = sources[0][1]
+    for old in ids:
+        del d["exclusions"][old]
+    log(d, {"kind": "merge_exclusions", "from": ids, "exclusion": uid})
+    return uid
+
+
+def subtract_exclusions(d: Dict, uids: Sequence[str]) -> List[str]:
+    import copy
+    ids, masks = _mask_inputs(d, uids, subtract=True)
+    try:
+        results = G.mask_boolean([e["polygon"] for e in masks], shape_of(d), subtract=True)
+    except ValueError as exc:
+        raise RegionsError(str(exc)) from exc
+    out = []
+    for uid, e, parts in zip(ids, masks, results):
+        for i, poly in enumerate(parts):
+            target = uid if i == 0 else "excl_" + uuid.uuid4().hex[:12]
+            d["exclusions"][target] = dict(copy.deepcopy(e), polygon=poly)
+            out.append(target)
+    log(d, {"kind": "subtract_exclusions", "from": ids, "exclusions": out})
+    return out
 
 
 def _position_number(d, key, study):
@@ -628,6 +680,8 @@ def pieces_to_exclusions(d: Dict, piece_ids: Sequence[str], reasons: Sequence[st
     ids = [p for p in dict.fromkeys(piece_ids) if p in d["pieces"]]
     if not ids:
         raise RegionsError("no core mask to turn into an exclusion")
+    if not reasons:
+        raise RegionsError("a core mask needs a reason to become an exclusion")
     polys = [[list(q) for q in d["pieces"][p]["polygon"]] for p in ids]
     out = [add_exclusion(d, poly, reasons, channels, note) for poly in polys]
     for uid, p in zip(out, ids):                    # where it came from: a way back

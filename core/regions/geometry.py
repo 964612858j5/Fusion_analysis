@@ -52,6 +52,46 @@ def ellipse_polygon(y0: float, x0: float, y1: float, x1: float, shape: Tuple[int
 UNION_MAX_PIXELS = 100_000_000
 
 
+def mask_boolean(polys, shape, subtract=False):
+    """Return polygon components of a union or the two directed differences."""
+    import cv2
+    y0, y1, x0, x1 = bbox_of([q for p in polys for q in p], shape)
+    if (y1 - y0 + 2) * (x1 - x0 + 2) > UNION_MAX_PIXELS:
+        raise ValueError("The selected masks are too far apart.")
+    box = (y0, y1, x0, x1)
+    if subtract:
+        masks = [np.pad(fill(p, box), 1) for p in polys]
+        if not np.any(masks[0] & masks[1]):
+            raise ValueError("The selected masks do not overlap.")
+        results = [masks[0] & ~masks[1], masks[1] & ~masks[0]]
+    else:
+        canvas = np.zeros((y1 - y0 + 2, x1 - x0 + 2), dtype=np.uint8)
+        for poly in polys:
+            pts = np.array([[int(x - x0 + 1), int(y - y0 + 1)] for x, y in poly], dtype=np.int32)
+            cv2.fillPoly(canvas, [pts], color=1)
+        results = [canvas]
+    out = []
+    for mask in results:
+        if not mask.any():
+            raise ValueError("The operation would remove an entire mask.")
+        n, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=4)
+        components = []
+        for label in range(1, n):
+            contours, hierarchy = cv2.findContours((labels == label).astype(np.uint8), cv2.RETR_CCOMP,
+                                                   cv2.CHAIN_APPROX_SIMPLE)
+            if hierarchy is None or any(h[3] >= 0 for h in hierarchy[0]):
+                raise ValueError("The result would contain a hole.")
+            for ring in contours:
+                poly = [_clip(int(q[0][0]) + x0 - 1, int(q[0][1]) + y0 - 1, shape) for q in ring]
+                if len(poly) < 3 or area(poly) <= 0:
+                    raise ValueError("The result has no valid area.")
+                components.append(poly)
+        if not subtract and len(components) != 1:
+            raise ValueError("The selected masks do not touch.")
+        out.append(components)
+    return out
+
+
 def union_outline(polys: Sequence[Polygon], shape):
     """(outline, None) -- the one outer outline of polygons that touch or
     overlap (Merge ▸ Union; holes inside are filled, vertices simplified

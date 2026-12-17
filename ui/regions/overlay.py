@@ -1,6 +1,6 @@
 """The Regions overlay (docs/region_qc_module_plan.md §2): ONE transparent
 widget above the viewer's GL picture that draws every shape, label, handle,
-numbering line and click sequence, and is the ONE input path.
+numbering line, and is the ONE input path.
 
 Placed like Step1's `MontageOverlay` (ui/step1_presegmentation/
 montage_view.py:75-118): a child of the viewer's viewport, transparent for
@@ -114,7 +114,6 @@ class RegionsOverlay(QtWidgets.QWidget):
         self.draft: List = []
         self.order_labels: Dict = {}
         self.line = None
-        self.sequence: List = []
         self.circle = None
         self._press = None            # (pos, claimed, space-pan)
         # the keyboard modifiers of the last press, as the system sent them
@@ -128,8 +127,11 @@ class RegionsOverlay(QtWidgets.QWidget):
         self.marquee = None
         self.live = None              # the shape under a pending transform, drawn over the cache
         viewport.setMouseTracking(True)       # hover previews (polygons)
-        viewport.installEventFilter(self)
-        graphics.installEventFilter(self)     # the Space key reaches the view, not its viewport
+        if isinstance(getattr(controller, "page", None), QtWidgets.QWidget):
+            QtWidgets.QApplication.instance().installEventFilter(self)
+        else:
+            viewport.installEventFilter(self)
+            graphics.installEventFilter(self)
         view_box.sigRangeChanged.connect(self._range_changed)
         self.setGeometry(viewport.rect())
         self.show()
@@ -140,6 +142,7 @@ class RegionsOverlay(QtWidgets.QWidget):
 
     def detach(self):
         try:
+            QtWidgets.QApplication.instance().removeEventFilter(self)
             self.viewport().removeEventFilter(self)
             self.graphics.removeEventFilter(self)
             self.vb.sigRangeChanged.disconnect(self._range_changed)
@@ -148,7 +151,7 @@ class RegionsOverlay(QtWidgets.QWidget):
         try:
             self.setParent(None)
             self.deleteLater()
-        except RuntimeError:          # already deleted with its viewer (a viewer rebuilt)
+        except RuntimeError:
             pass
 
     def _range_changed(self, *_a):
@@ -195,10 +198,6 @@ class RegionsOverlay(QtWidgets.QWidget):
         self.line = line
         self.update()
 
-    def set_sequence(self, points):
-        self.sequence = list(points)
-        self.update()
-
     def set_circle(self, circle):
         self.circle = circle
         self.update()
@@ -229,12 +228,21 @@ class RegionsOverlay(QtWidgets.QWidget):
     # ── input ──
     def eventFilter(self, watched, event):  # noqa: N802
         t = event.type()
-        if watched is not self.viewport():               # the view itself: only the Space key
-            if t in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease) and event.key() == Qt.Key_Space \
-                    and not event.isAutoRepeat():
-                self._space = t == QtCore.QEvent.KeyPress
-            elif t == QtCore.QEvent.FocusOut:
-                self._space = False                      # its release may land elsewhere
+        if watched is not self.viewport():
+            if t in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease) and event.key() == Qt.Key_Space:
+                if t == QtCore.QEvent.KeyRelease and not event.isAutoRepeat():
+                    self._space = False
+                page = getattr(self.controller, "page", None)
+                in_page = isinstance(watched, QtWidgets.QWidget) and page is not None and (watched is page or page.isAncestorOf(watched))
+                text_input = isinstance(watched, (QtWidgets.QLineEdit, QtWidgets.QTextEdit,
+                                                   QtWidgets.QPlainTextEdit, QtWidgets.QAbstractSpinBox)) or (
+                    isinstance(watched, QtWidgets.QComboBox) and watched.isEditable())
+                if watched is self.graphics or (in_page and not text_input):
+                    if not event.isAutoRepeat():
+                        self._space = t == QtCore.QEvent.KeyPress
+                    return page is not None
+            elif t == QtCore.QEvent.WindowDeactivate or (watched is self.graphics and t == QtCore.QEvent.FocusOut):
+                self._space = False
             return False
         if t in (QtCore.QEvent.Resize, QtCore.QEvent.Move, QtCore.QEvent.Show):
             self.setGeometry(watched.rect())
@@ -270,7 +278,11 @@ class RegionsOverlay(QtWidgets.QWidget):
             return claimed
         if t == QtCore.QEvent.MouseMove and self._press is not None and self._press[1]:
             y, x = self.to_level0(event.pos())
-            c.drag(y, x, mods=flag_value(event.modifiers()))
+            mods = flag_value(event.modifiers())
+            if getattr(c, "page", None) is not None:
+                c.drag(y, x, mods=mods, screen_moved=(event.pos() - self._press[0]).manhattanLength() > CLICK_SLOP_PX)
+            else:
+                c.drag(y, x, mods=mods)
             return True
         if t == QtCore.QEvent.MouseMove and self._press is None:
             y, x = self.to_level0(event.pos())
@@ -284,7 +296,11 @@ class RegionsOverlay(QtWidgets.QWidget):
             y, x = self.to_level0(event.pos())
             ctrl = bool(event.modifiers() & Qt.ControlModifier)
             if claimed:
-                c.drag(y, x, finish=True, mods=flag_value(event.modifiers()))
+                mods = flag_value(event.modifiers())
+                if getattr(c, "page", None) is not None:
+                    c.drag(y, x, finish=True, mods=mods, screen_moved=moved)
+                else:
+                    c.drag(y, x, finish=True, mods=mods)
                 if not moved:
                     c.click(y, x, ctrl)
                 c.released()
@@ -305,7 +321,7 @@ class RegionsOverlay(QtWidgets.QWidget):
             vp.unsetCursor()
             return
         shape = {"move": Qt.SizeAllCursor, "hor": Qt.SizeHorCursor, "ver": Qt.SizeVerCursor,
-                 "fdiag": Qt.SizeFDiagCursor, "bdiag": Qt.SizeBDiagCursor}.get(kind)
+                 "fdiag": Qt.SizeFDiagCursor, "bdiag": Qt.SizeBDiagCursor, "cross": Qt.CrossCursor}.get(kind)
         vp.setCursor(QtGui.QCursor(shape) if shape is not None else self._rotate_cursor())
 
     def _rotate_cursor(self):
@@ -327,7 +343,7 @@ class RegionsOverlay(QtWidgets.QWidget):
 
     # ── drawing ──
     def paintEvent(self, event):  # noqa: N802
-        if not (self.items or self.line or self.sequence or self.circle or self.draft or self.marquee
+        if not (self.items or self.line or self.circle or self.draft or self.marquee
                 or self.handles_for is not None or self.live is not None):
             return
         tr = self.canvas_transform()
@@ -501,9 +517,6 @@ class RegionsOverlay(QtWidgets.QWidget):
             p.drawPolygon(band)
             p.setPen(QtGui.QPen(QtGui.QColor(80, 160, 255), 2))
             p.drawLine(a, b)
-        if len(self.sequence) > 1:
-            p.setPen(QtGui.QPen(QtGui.QColor(255, 210, 60), 2))
-            p.drawPolyline(QtGui.QPolygonF([tr.map(QtCore.QPointF(x, y)) for y, x in self.sequence]))
         if self.circle is not None:                       # the ellipse in the dragged box
             y0, x0, y1, x1 = self.circle
             r = QtCore.QRectF(tr.map(QtCore.QPointF(x0, y0)), tr.map(QtCore.QPointF(x1, y1))).normalized()

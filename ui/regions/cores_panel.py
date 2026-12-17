@@ -316,7 +316,7 @@ class CoresPanel(QWidget, CoresActions):
         or with Select ▸ Click the selected cores in the order they were
         clicked (user 2026-10-18)."""
         page, ctl = self.page, self.page.ctl
-        if ctl.tool in ("line", "click"):
+        if ctl.tool == "line":
             return list(ctl.sequence)
         if ctl.tool != "select" or page.holder is None or page.exclusions_tab_open():
             return []
@@ -335,7 +335,7 @@ class CoresPanel(QWidget, CoresActions):
         (plan §3.2.4): after an Undo of the attach the study is still there,
         the positions are not."""
         h = self.page.holder
-        return (h is not None and not h.read_only and self.study is not None and self.page.cores_editable()
+        return (self.page.frame.left_tabs.currentWidget() is self and h is not None and not h.read_only and self.study is not None and self.page.cores_editable()
                 and bool(h.d.get("map_sha256")))
 
     def numbering_changed(self):

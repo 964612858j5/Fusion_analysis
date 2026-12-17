@@ -199,11 +199,23 @@ def test_exclusions_keep_their_uid_through_edits_and_type_follows_reasons():
     assert uid in d["exclusions"]
     assert D.exclusion_type(["blur"]) == "blur" and D.exclusion_type(["fold"]) == "fold"
     assert D.exclusion_type(["blur", "fold"]) == D.exclusion_type(["other"]) == "manual_annotation"
-    with pytest.raises(D.RegionsError):
-        D.add_exclusion(d, G.circle_polygon(100, 100, 10, SHAPE), [])
+    pending = D.add_exclusion(d, G.circle_polygon(100, 100, 10, SHAPE), [])
+    assert d["exclusions"][pending]["reasons"] == []
     with pytest.raises(D.RegionsError):
         D.update_exclusion(d, uid, channels=[])
     assert d["operations"][-1]["workspace_id"] == "ws_a"
+
+
+def test_unclassified_mask_is_saved_as_open_work_but_has_no_derived_exclusion(project):
+    from block01.core.regions import display
+    d = D.new_document(SID, SHAPE)
+    pending = D.add_exclusion(d, G.circle_polygon(400, 400, 50, SHAPE), [])
+    rec = K.save(project, d, None)
+    assert pending in rec["document"]["exclusions"] and not rec["exclusions"]
+    assert f"exclusion {pending}: no reason" in rec["open_issues"]
+    assert not K.exclusion_regions(d) and not display.saved_exclusion_items(d)
+    entry = [e for e in prov.load_entries(project) if e["kind"] == "regions_layout"][-1]
+    assert entry["parameters"]["exclusions"] == 0
 
 
 def test_exclusion_checks_and_the_link_to_the_overlapping_core():
@@ -468,3 +480,79 @@ def test_a_document_with_a_map_sheet_needs_its_study_to_save():
     other["map_sheet"] = dict(other["map_sheet"], sha256="cd" * 32)
     with pytest.raises(D.RegionsError):
         K.open_issues(d, other)
+
+
+def test_mask_boolean_operations_keep_metadata_and_reject_invalid_geometry():
+    from block01.ui.tma.draft import DraftHolder
+    import copy
+    d = D.new_document(SID, SHAPE)
+    a = D.add_exclusion(d, [[100, 100], [200, 100], [200, 200], [100, 200]], ['blur'], ['CD8'], 'first')
+    b = D.add_exclusion(d, [[150, 100], [250, 100], [250, 200], [150, 200]], ['fold'], ['CD8'], 'second')
+    before = copy.deepcopy(d)
+    h = DraftHolder(d)
+    result = h.do(D.merge_exclusions, [a, b])
+    e = h.d['exclusions'][result]
+    assert e['reasons'] == ['blur', 'fold'] and e['note'] == 'first\nsecond'
+    assert G.contains(e['polygon'], 150, 125) and G.contains(e['polygon'], 150, 225)
+    assert h.undo() and h.d == before
+    assert h.redo() and result in h.d['exclusions']
+    assert h.undo()
+    ids = h.do(D.subtract_exclusions, [a, b])
+    assert ids == [a, b]
+    assert G.contains(h.d['exclusions'][a]['polygon'], 150, 125)
+    assert G.contains(h.d['exclusions'][b]['polygon'], 150, 225)
+    assert not any(G.contains(h.d['exclusions'][u]['polygon'], 150, 175) for u in ids)
+    assert h.undo() and h.d == before
+    D.update_exclusion(h.d, b, channels='all')
+    before = copy.deepcopy(h.d)
+    with pytest.raises(D.RegionsError, match='different channel'):
+        h.do(D.merge_exclusions, [a, b])
+    assert h.d == before
+    D.update_exclusion(h.d, b, reasons=[])
+    with pytest.raises(D.RegionsError, match='unclassified'):
+        h.do(D.subtract_exclusions, [a, b])
+
+
+def test_unclassified_mask_does_not_enter_saved_table_or_core_links(project):
+    import pandas as pd
+    s, d = _finished()
+    before = K.save(project, d, s)
+    rows_before = pd.read_parquet(K.table_path(project)).drop(columns=['layout_version'])
+    cy, cx = _place(1, 1)
+    pending = D.add_exclusion(d, G.circle_polygon(cy, cx, 30, SHAPE), [])
+    classified = D.add_exclusion(d, G.circle_polygon(cy, cx + 20, 15, SHAPE), ['fold'])
+    saved = K.save(project, d, s)
+    rows_after = pd.read_parquet(K.table_path(project)).drop(columns=['layout_version'])
+    pd.testing.assert_frame_equal(rows_before, rows_after)
+    assert pending not in saved['exclusions'] and classified in saved['exclusions']
+    links = K.exclusion_cores(d, K.exclusion_regions(d), K.core_regions(d, include_excluded=True))
+    assert pending not in links and links[classified] is not None
+    assert before['document']['exclusions'] == {}
+
+
+def test_saved_legacy_document_restores_without_unsaved_changes(project):
+    d = D.new_document(SID, SHAPE)
+    D.add_exclusion(d, G.circle_polygon(200, 200, 40, SHAPE), ['blur'])
+    rec = K.save(project, d, None)
+    K.save_draft(project, d)
+    assert K.draft_from_saved(rec) == K.load_draft(project, SID)
+
+
+def test_subtract_splits_components_and_rejects_empty_or_holey_results():
+    d = D.new_document(SID, SHAPE)
+    a = D.add_exclusion(d, [[100, 100], [300, 100], [300, 200], [100, 200]], [])
+    b = D.add_exclusion(d, [[180, 50], [220, 50], [220, 250], [180, 250]], [])
+    result = D.subtract_exclusions(d, [a, b])
+    assert len(result) == 4 and a in result and b in result
+    assert all(not G.contains(d['exclusions'][u]['polygon'], 150, 200) for u in result)
+    assert all(not d['exclusions'][u]['reasons'] for u in result)
+    d = D.new_document(SID, SHAPE)
+    a = D.add_exclusion(d, [[100, 100], [300, 100], [300, 300], [100, 300]], [])
+    b = D.add_exclusion(d, [[150, 150], [250, 150], [250, 250], [150, 250]], [])
+    with pytest.raises(D.RegionsError, match='hole|entire'):
+        D.subtract_exclusions(d, [a, b])
+    D.translate_shape(d, b, 600, 0)
+    with pytest.raises(D.RegionsError, match='overlap'):
+        D.subtract_exclusions(d, [a, b])
+    with pytest.raises(D.RegionsError, match='touch'):
+        D.merge_exclusions(d, [a, b])

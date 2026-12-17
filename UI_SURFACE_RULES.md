@@ -545,7 +545,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   whatever tool is in use; ROIs and patches read-only there) and the slide /
   study, the saved line (`Saved hh:mm · n open · unsaved changes`; its
   tooltip lists what is still open), `Revert to saved` and `Save` (user
-  2026-10-18: Save at any time, never refused for unfinished work, one
+  2026-10-18: Save at any time, never refused for unfinished work, including unclassified masks listed as non-blocking open issues, one
   result per slide replaced by each Save; no versions, no lock); left tabs `Channels` (the one channel dock with
   display-only rows, as Step2's: Regions has its OWN ticks and current
   channel, seeded once per dataset from Step1's current ticks; a tick only
@@ -556,8 +556,8 @@ row, and the duplicate Tissue Preview button in the step bar.
   cores`, the numbering panel -- `Start` / `End` record boxes you can type
   into (any part of the position or donor matches) or pick from, no order to
   choose (records run start to end: along a column, a row, or by position),
-  the cores taken in the order they were clicked (`Select ▸ Click`, Ctrl for
-  more), clicked (`Annotate ▸ Clicks`) or lined up (`Annotate ▸ Line`);
+  the cores taken in the order selected (`Select ▸ Click`, Shift+click for
+  more) or lined up (`Select ▸ Line`, available only in Cores);
   `Reverse`, `Confirm`, `Cancel`; the preview lists the records in order,
   each with the number of the core that gets it, and the viewer labels each
   core `1 → X1-Y01`; Reverse turns only the numbers round (1 2 3 -> 3 2 1,
@@ -566,27 +566,32 @@ row, and the duplicate Tissue Preview button in the step bar.
   the single-core
   number box -- the core
   table) and `Exclusions` (R3: the
-  blur / fold exclusion list -- number, reasons, channels, area, core --,
+  mask and exclusion list -- number, reasons, channels, area, core --;
+  masks have no exclusion effect until Blur, Fold or Other is chosen;
   the reason boxes `Blur` / `Fold` / `Other`, `All channels` + `Channels…`
   (a channel checklist dialog) and `Note`); right tab `Viewer` whose tool
-  row is three drop-down buttons, a `Merge` button and two icon buttons
+  row is three drop-down buttons and two icon buttons
   (user 2026-10-18, docs/regions_tools_redesign.md §9): `Select ▾`
-  (`Click` -- Ctrl+click adds / removes --, `Rectangle`, `Ellipse`,
-  `Polygon`: the shapes whose centre is inside; with `Click` the one
+  (`Click` -- Shift+click adds / removes --, `Rectangle`, `Ellipse`,
+  `Polygon`: the shapes whose centre is inside; `Line` for ordered selection
+  in Cores; with `Click` the one
   selected shape has Photoshop's free-transform box -- drag inside to move,
   a handle to resize (Shift keeps the ratio, Alt about the centre), just
   outside a corner to rotate (Shift: 15°), Ctrl+corner to distort; a
-  dashed preview until Enter, Esc cancels it), `Mask ▾` (`Circle`: an
+  dashed preview until Enter, Esc cancels it; drag a selected outline edge to
+  insert and move a vertex, with handles taking priority; a pending transform
+  keeps control until Enter or Esc), `Mask ▾` (`Circle`: an
   ellipse through the press and the pointer, diagonally opposite (the press
   stays on the outline), Shift a circle on that diameter, Alt from the
   centre; `Polygon`: a vertex at each press; `Vertex`; a shape
   drawn in the Cores tab is at once its own unnumbered core, yellow),
-  `Annotate ▾` (`Line`, `Clicks`; Cores tab only);
   a click on the button opens its menu, the lit one reads e.g.
-  `Select: Rectangle ▾`, none is lit on opening and there is no "none"
-  item (Esc turns the tool off); `Merge ▾` (two or more selected pieces:
+  `Select: Rectangle ▾`, `Select: Click ▾` is lit on opening and there is no "none"
+  item (Esc turns the tool off); `Region ▾` (in Cores or Channels, two or more selected pieces:
   `Group (same core)` or `Union (fuse outlines)` -- they must touch; the
-  smallest number stays, a dialog names the numbers released); `↶` / `↷`
+  smallest number stays, a dialog names the numbers released; in Exclusions,
+  Merge joins same-class masks with matching channel scopes and Subtract
+  removes their intersection from both); `↶` / `↷`
   (undo / redo). No outline toggle, no Prev / Next. The shape tools work
   on the open tab's shapes (pieces, or exclusions drawn hatched); Line and
   Circle are drags, so while one is lit a left drag never pans; the wheel
@@ -601,9 +606,10 @@ row, and the duplicate Tissue Preview button in the step bar.
   piece: `Delete`, `Make exclusion ▸ Blur / Fold / Other`, no `Leave out…`;
   in the Exclusions tab `Select ▸ Click` picks core masks too, and masks
   selected in either tab stay selected across it: ticking a reason there
-  makes them exclusions, and unticking every reason of an exclusion makes it
-  a core mask again (back into its core when that is still there) -- user
-  2026-10-19; not in an ROI workspace) and on a table row as in F3. `Revert to saved` and
+  makes them exclusions; unticking every reason returns a native exclusion
+  to an unclassified mask, or restores a core-origin exclusion to a core mask
+  (back into its core when that is still there; in an ROI workspace restoration
+  is refused)) and on a table row as in F3. `Revert to saved` and
   Merge ask for confirmation; the channel checklist is the only other
   dialog. No other window.
 

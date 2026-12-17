@@ -213,7 +213,7 @@ def test_a_run_fills_the_list_and_nothing_is_chosen_until_use(app, tmp_path, mon
         rows = w._preseg_results.rows()
         assert len(rows) == 2
         for row in rows:
-            assert row.status.text().startswith("2/2 patches · ") and "cells" in row.status.text()
+            assert "patches" not in row.status.text() and "cells" in row.status.text()
             assert row.btn_use.isEnabled() and row.btn_use.text() == "Use"
         assert w._p2_params is None and not w.btn_save.isEnabled()            # nothing chosen
         assert w._on_preseg_use(rows[1].combo_id) is True
@@ -354,5 +354,85 @@ def test_save_fusion_settings_says_saving_before_it_starts(app, tmp_path, monkey
         assert seen and seen[0][0].startswith("Saving fusion settings") and seen[0][1]
         assert len(texts) == 1 and texts[0] == box.text()          # the SAME box
         assert texts[0].startswith("Fusion settings saved.")
+    finally:
+        w.close()
+
+
+def test_result_summary_keeps_only_requested_counts(app, tmp_path, monkeypatch):
+    w = _window(app, tmp_path, monkeypatch)
+    try:
+        combos = [{'combo_id': 'paired', 'method': ps.CELLPOSE_WHOLECELL_NUCLEI, 'params': {}},
+                  {'combo_id': 'cancelled', 'method': SD, 'params': {}},
+                  {'combo_id': 'failed', 'method': SD, 'params': {}},
+                  {'combo_id': 'cell', 'method': SD, 'params': {}}]
+        tasks = [{'task_id': f'{c["combo_id"]}{i}', 'combo_id': c['combo_id']}
+                 for c in combos for i in range(4)]
+        w._preseg_run = {'combos': combos, 'tasks': tasks}
+        result_file = tmp_path / 'result.npy'
+        result_file.write_bytes(b'synthetic')
+        w._preseg_records = {}
+        for task in tasks:
+            cid, tid = task['combo_id'], task['task_id']
+            i = int(tid[-1])
+            status = ('cancelled' if cid == 'cancelled' else 'failed' if cid == 'failed'
+                      else ('ok', 'failed', 'cancelled', 'cancelled')[i])
+            rec = {'combo_id': cid, 'status': status}
+            if status == 'ok':
+                rec['cell'] = {'status': 'ok', 'path': str(result_file), 'count': 12}
+                if cid == 'paired':
+                    rec['drops'] = {'cells_from_nucleus': 9, 'nuclei_shared': 3,
+                                    'nuclei_moved': 8, 'cells_split': 7,
+                                    'cells_without_nucleus': 6}
+            w._preseg_records[tid] = rec
+        w._preseg_results.set_combos(combos)
+        monkeypatch.setattr(w, '_preseg_regions_line', lambda run: '')
+        fits = []
+        original_fit = w._preseg_results._fit_scroll
+        def fit():
+            fits.append(1)
+            original_fit()
+        monkeypatch.setattr(w._preseg_results, '_fit_scroll', fit)
+        w._refresh_preseg_results(current=(None, None, None, None))
+        assert len(fits) == 1
+        assert w._preseg_results.row('paired').status.text() == (
+            '12 cells · 9 cells from a nucleus · 3 nuclei shared · 1 failed · 2 cancelled')
+        assert w._preseg_results.row('cell').status.text() == '12 cells · 1 failed · 2 cancelled'
+        assert w._preseg_results.row('cancelled').status.text() == '4 cancelled'
+        assert w._preseg_results.row('failed').status.text() == '4 failed'
+        for i in (2, 3):
+            w._preseg_records[f'cell{i}']['status'] = 'failed'
+        result_file.unlink()
+        w._refresh_preseg_results(current=(None, None, None, None))
+        assert 'a result file is missing' in w._preseg_results.row('cell').status.text()
+        w._preseg_run['source'] = {'pixel_key': 'old'}
+        w._refresh_preseg_results(current=(None, None, None, None))
+        assert 'out of date' in w._preseg_results.row('cell').status.text()
+    finally:
+        w._preseg_run = None
+        w.close()
+
+
+def test_result_wrapping_in_step1_layout(app, tmp_path, monkeypatch):
+    w = _window(app, tmp_path, monkeypatch)
+    try:
+        w.resize(1200, 900)
+        w._set_step_active(1)
+        w._stack.setCurrentWidget(w._step1_page_widget)
+        w._show_step1_method_params_tab('test')
+        panel = w._preseg_results
+        panel.set_combos([{'combo_id': 'x', 'method': ps.CELLPOSE_WHOLECELL_NUCLEI,
+                           'params': {}}])
+        panel.show_state('x', '4491 cells · 920 cells from a nucleus · 2480 nuclei shared')
+        panel._fit_scroll()
+        w.show()
+        for width in (300, 260, 200):
+            w._step1_main_split.setSizes([width, 1200 - width])
+            for _ in range(10):
+                app.processEvents()
+            row = panel.row('x')
+            assert row.isVisible()
+            for label in (row.title, row.params, row.status):
+                assert label.height() >= label.heightForWidth(label.width())
+            assert panel.scroll.height() <= row.height() + 8
     finally:
         w.close()

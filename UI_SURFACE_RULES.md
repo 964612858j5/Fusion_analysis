@@ -175,8 +175,9 @@ row, and the duplicate Tissue Preview button in the step bar.
   authorised 2026-09-24): Run is off while a run is going (said, not
   silent) and asks first above 10 tasks; Stop cancels what is left. Under
   them is the RESULTS part: a `Results` caption, what is in use, and one row
-  per combination of the current run (method, its parameters, `k/n patches`,
-  cells, failed / cancelled counts, `out of date`, and `Use`). A LIST ONLY --
+  per combination of the current run (method, its parameters excluding split cells by nuclei,
+  cells, cells from a nucleus and nuclei shared; methods without nuclei show only cells;
+  nonzero failed / cancelled counts, `out of date`, and `Use`; user ruling 2026-12-17). A LIST ONLY --
   no outlines until the montage view (block D, user ruling (a)). A result
   arriving is never a choice: Save stays disabled until the user presses
   `Use`, and a choice that goes out of date (other pixels or other saved

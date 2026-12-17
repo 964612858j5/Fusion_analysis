@@ -90,3 +90,41 @@ def test_the_holder_puts_both_parts_in_one_widget(strip):
     holder = strip.holder()
     assert strip.holder() is holder
     assert strip.menu_button.parent() is holder
+
+
+def test_holder_fits_buttons_on_resize(app, strip):
+    holder = strip.holder()
+    strip.rebuild(10, lambda i: f'P{i + 1}')
+    holder.show()
+    for count, extra in ((3, 20), (6, 15), (1, 9), (7, 20)):
+        width = strip.menu_button.sizeHint().width() + count * (ps.STEP1_PATCH_BTN_W + ps.STEP1_PATCH_BTN_SPACING) + extra
+        holder.resize(width, 22)
+        app.processEvents()
+        shown = [b for b in strip.buttons if b.isVisible()]
+        assert len(shown) == count
+        assert all(a.geometry().right() < b.geometry().left() for a, b in zip(shown, shown[1:]))
+        assert strip.menu_button.x() == 0
+        assert shown[0].x() - strip.menu_button.geometry().right() - 1 == ps.STEP1_PATCH_BTN_SPACING
+        assert all(b.x() - a.geometry().right() - 1 == ps.STEP1_PATCH_BTN_SPACING
+                   for a, b in zip(shown, shown[1:]))
+        assert len(strip.menu_actions) == 10
+    strip.set_selected(8)
+    app.processEvents()
+    assert strip.menu_actions[8].isChecked()
+    holder.close()
+
+
+def test_rebuild_uses_the_parent_layout_width_immediately(app, strip):
+    host = QtWidgets.QWidget()
+    layout = QtWidgets.QHBoxLayout(host)
+    holder = strip.holder()
+    layout.addWidget(holder)
+    layout.addStretch(1)
+    strip.rebuild(0, lambda i: '')
+    host.resize(600, 60)
+    host.show()
+    app.processEvents()
+    strip.rebuild(10, lambda i: f'P{i + 1}')
+    assert sum(not b.isHidden() for b in strip.buttons) == 7
+    assert holder.minimumSizeHint().width() >= strip.menu_button.sizeHint().width()
+    host.close()

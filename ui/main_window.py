@@ -1186,10 +1186,9 @@ class MainWindow(QMainWindow):
         #: One action per patch, in patch order. Derived from
         #: `_all_patches` on every rebuild -- never a second patch model.
         self._patch_menu_actions = self._patch_strip.menu_actions
-        sel_row.addWidget(self._patch_menu_btn)
+        sel_row.addWidget(self._patch_strip.holder())
         self._patch_sel_btns = self._patch_strip.buttons
         self._patch_sel_container = self._patch_strip.container
-        sel_row.addLayout(self._patch_sel_container)
         sel_row.addStretch()
         sel_row.addWidget(self._btn_mode_overlay)
         sel_row.addWidget(self._btn_mode_fusion)
@@ -7573,7 +7572,7 @@ class MainWindow(QMainWindow):
             st = preseg_run.combo_status(run, self._preseg_records, cid)
             can, why = preseg_run.selectable(run, self._preseg_records, cid, key, fhash,
                                              ident, comps)
-            bits = [f"{st['total'] - st['pending']}/{st['total']} patches"]
+            bits = []
             if st[preseg_run.OK]:
                 bits.append(f"{st['cells']} cells")
                 # Cellpose whole-cell + nuclei: what the pairing left out
@@ -7584,24 +7583,22 @@ class MainWindow(QMainWindow):
                     def total(key):
                         return sum(int(d.get(key, 0)) for d in drops)
                     bits.append(f"{total('cells_from_nucleus')} cells from a nucleus · "
-                                f"{total('nuclei_shared')} nuclei shared · "
-                                f"{total('nuclei_moved')} borders moved to a nucleus "
-                                f"({total('moves_refused')} refused) · "
-                                f"{total('cells_split')} cells split · "
-                                f"{total('cells_without_nucleus')} cells without a nucleus "
-                                f"dropped")
+                                f"{total('nuclei_shared')} nuclei shared")
             if st[preseg_run.FAILED]:
                 bits.append(f"{st[preseg_run.FAILED]} failed")
             if st[preseg_run.CANCELLED]:
                 bits.append(f"{st[preseg_run.CANCELLED]} cancelled")
             if stale:
                 bits.append("out of date")
-            elif not can and st["complete"]:
+            elif (not can and st["complete"] and
+                  why != f"{st[preseg_run.CANCELLED]} of {st['total']} patches were cancelled" and
+                  why != "no patch succeeded"):
                 bits.append(why)
             level = "bad" if (not can and st["complete"]) or stale else \
                 ("warn" if st[preseg_run.FAILED] else "")
             in_use = sel is not None and sel["run"] is run and sel["combo_id"] == cid
             panel.show_state(cid, " · ".join(bits), level, can, in_use)
+        panel._fit_scroll()
         chosen = ""
         if sel is not None:
             combo = next(c for c in sel["run"]["combos"] if c["combo_id"] == sel["combo_id"])

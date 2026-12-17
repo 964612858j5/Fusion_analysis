@@ -31,7 +31,7 @@ class ResultRow(QtWidgets.QFrame):
         self.setObjectName("resultBlock")
         self.setStyleSheet(block_frame_qss("resultBlock"))       # as a Methods block
         # never squeezed: many combinations scroll instead (the list below)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Preferred)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(4, 3, 4, 3)
         lay.setSpacing(1)
@@ -47,7 +47,11 @@ class ResultRow(QtWidgets.QFrame):
         top.addWidget(self.btn_use)
         lay.addLayout(top)
         values = {k: [v] for k, v in combo["params"].items()}
-        self.params = QtWidgets.QLabel(ps.summary(combo["method"], values), self)
+        parts = [spec.label + " " + ps.format_values(
+                    spec, [spec.default] if spec.fixed else (values.get(spec.key) or [spec.default]))
+                 for spec in ps.METHOD_PARAMS[combo["method"]]
+                 if spec.key != "split_cells_by_nuclei"]
+        self.params = QtWidgets.QLabel(" · ".join(parts), self)
         self.params.setWordWrap(True)
         self.params.setStyleSheet(_GREY)
         lay.addWidget(self.params)
@@ -228,9 +232,18 @@ class ResultsPanel(QtWidgets.QWidget):
 
     def _fit_scroll(self):
         """As tall as its boxes (none: nothing), scrolling beyond that."""
-        need = sum(r.sizeHint().height() + 3 for r in self._by_combo.values())
+        margins = self.layout().contentsMargins()
+        width = max(1, self.width() - margins.left() - margins.right())
+        if self.scroll.verticalScrollBar().isVisible():
+            width = max(1, width - self.scroll.verticalScrollBar().width())
+        need = sum(max(r.sizeHint().height(), r.heightForWidth(width)) + 3
+                   for r in self._by_combo.values())
         self.scroll.setMaximumHeight(max(0, need + 2))
         self.scroll.setVisible(bool(self._by_combo))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_scroll()
 
     def clear(self, text="No run yet."):
         self.set_combos([])

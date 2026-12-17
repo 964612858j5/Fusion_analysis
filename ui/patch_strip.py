@@ -47,6 +47,24 @@ def step1_patch_menu_width():
     return n * STEP1_PATCH_BTN_W + (n - 1) * STEP1_PATCH_BTN_SPACING
 
 
+class _StripHolder(QWidget):
+    def __init__(self, strip):
+        super().__init__()
+        self.strip = strip
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(self.strip.menu_button.sizeHint().width(), STEP1_PATCH_BTN_H)
+
+    def sizeHint(self):
+        count = len(self.strip.buttons)
+        return QtCore.QSize(self.strip.menu_button.sizeHint().width() + count *
+                            (STEP1_PATCH_BTN_W + STEP1_PATCH_BTN_SPACING), STEP1_PATCH_BTN_H)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.strip._fit_buttons(event.size().width())
+
+
 class PatchStrip(QtCore.QObject):
     """The `Patch` menu button, the inline buttons and the menu's actions.
 
@@ -78,15 +96,16 @@ class PatchStrip(QtCore.QObject):
         self._holder = None
 
     def holder(self):
-        """The menu button and the inline buttons in one widget, for a row
-        that takes widgets (Step3). Step1 lays the two parts out itself."""
+        """The shared menu and inline buttons in one width-aware widget."""
         if self._holder is None:
-            holder = QWidget()
+            holder = _StripHolder(self)
             lay = QHBoxLayout(holder)
+            lay.setSizeConstraint(QHBoxLayout.SetNoConstraint)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(STEP1_PATCH_BTN_SPACING)
             lay.addWidget(self.menu_button)
             lay.addLayout(self.container)
+            lay.addStretch(1)
             self._holder = holder
         return self._holder
 
@@ -104,6 +123,20 @@ class PatchStrip(QtCore.QObject):
             self.container.addWidget(btn)
             self.buttons.append(btn)
         self.rebuild_menu(count, label_of)
+        if self._holder is not None:
+            self._holder.updateGeometry()
+            # Activate the parent layout first: adding buttons can grow a holder
+            # that previously contained only the menu.
+            parent = self._holder.parentWidget()
+            if parent is not None and parent.layout() is not None:
+                parent.layout().activate()
+            self._fit_buttons(self._holder.width())
+
+    def _fit_buttons(self, width):
+        available = max(0, width - self.menu_button.sizeHint().width())
+        count = min(len(self.buttons), available // (STEP1_PATCH_BTN_W + STEP1_PATCH_BTN_SPACING))
+        for i, button in enumerate(self.buttons):
+            button.setVisible(i < count)
 
     def rebuild_menu(self, count, label_of):
         """One checkable menu action per patch, in patch order."""

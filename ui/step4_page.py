@@ -13,6 +13,7 @@ from ..qt.QtWidgets import (
 )
 
 from .theme import widgets as theme_widgets
+from .step1_presegmentation.results_panel import _AllCheck
 from ..config import OUTPUT_DIR
 from .step_frame import FRAME_TAB_QSS, StepFrame, StepFrameMetrics, free_tab_bar
 from ..core import quant_engine as qe
@@ -251,6 +252,14 @@ class Step4Page(QWidget):
         stats, regions, features, csv = self.scope()
         dist, markers = self.distribution_scope()
         self._marker_list.setVisible(bool(dist))
+        self._marker_all.setVisible(bool(dist))
+        count = self._marker_list.count()
+        checked = len(markers)
+        self._marker_all.blockSignals(True)
+        self._marker_all.setCheckState(Qt.Checked if count and checked == count else
+                                       Qt.Unchecked if not checked else Qt.PartiallyChecked)
+        self._marker_all.blockSignals(False)
+        self._marker_all.setEnabled(bool(count))
         self._scope_blocked = bool(dist and not markers)
         base = output_base(self._prefix_edit.text().strip())
         sd_on = self._output_checks['spatialdata'].isChecked()
@@ -275,6 +284,14 @@ class Step4Page(QWidget):
             'to remove it.' if risky else '')
         self._risk_lbl.setVisible(risky)
         self._update_run_button()
+
+    def _select_all_markers(self):
+        state = Qt.Checked if is_checked(self._marker_all.checkState()) else Qt.Unchecked
+        self._marker_list.blockSignals(True)
+        for i in range(self._marker_list.count()):
+            self._marker_list.item(i).setCheckState(state)
+        self._marker_list.blockSignals(False)
+        self._update_scope()
 
     # ── UI ────────────────────────────────────────────────────────────
 
@@ -404,6 +421,10 @@ class Step4Page(QWidget):
             ('median', 'Median', False), ('p90', 'P90', False), ('p95', 'P95', False),
             ('gini', 'Gini', False)])
         dl.addLayout(drow)
+        self._marker_all = _AllCheck("Select all")
+        self._marker_all.clicked.connect(self._select_all_markers)
+        self._marker_all.setVisible(False)
+        dl.addWidget(self._marker_all)
         self._marker_list = QtWidgets.QListWidget()
         self._marker_list.setMaximumHeight(110)
         self._marker_list.setStyleSheet('font-size:11px;')

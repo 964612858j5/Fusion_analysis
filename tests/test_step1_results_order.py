@@ -53,3 +53,31 @@ def test_the_boxes_still_scroll_when_there_is_no_room(app):
         assert panel.scroll.height() > 60
     finally:
         host.close()
+
+
+def test_result_text_wraps_and_omits_split_parameter(app):
+    from block01.ui.step1_presegmentation.results_panel import ResultsPanel
+    from block01.utils import segmentation_param_schema as ps
+    host = QtWidgets.QWidget()
+    layout = QtWidgets.QVBoxLayout(host)
+    panel = ResultsPanel()
+    layout.addWidget(panel)
+    panel.set_combos([{'combo_id': 'x', 'method': ps.CELLPOSE_WHOLECELL_NUCLEI,
+                       'params': {'split_cells_by_nuclei': True}}])
+    panel.show_state('x', '4491 cells · 920 cells from a nucleus · 2480 nuclei shared')
+    panel._fit_scroll()
+    host.resize(300, 600)
+    host.show()
+    for width in (300, 260, 200, 300):
+        host.resize(width, 600)
+        for _ in range(8):
+            app.processEvents()
+        row = panel.row('x')
+        assert all(label.wordWrap() for label in (row.title, row.params, row.status))
+        assert 'split cells by nuclei' not in row.params.text()
+        assert 'diameter' in row.params.text()
+        for label in (row.title, row.params, row.status):
+            assert label.height() >= label.heightForWidth(label.width())
+        assert row.height() >= row.heightForWidth(row.width())
+        assert panel.scroll.height() <= row.height() + 8
+    host.close()

@@ -413,3 +413,23 @@ def test_a_saved_spatialdata_tick_comes_back_without_a_chooser(tmp_path, monkeyp
     _settle(page)
     assert page._output_checks["spatialdata"].isChecked() and page._sd_python == good
     assert "cell_features.spatialdata.zarr" in page._prefix_info.text()
+
+
+def test_distribution_select_all_and_restore(tmp_path):
+    from block01.qt.QtCore import Qt
+    p = build_project(tmp_path)
+    page = _page()
+    page.set_run(p['run_dir'], open_slide=p['slide'])
+    page._dist_checks['median'].setChecked(True)
+    page._marker_all.click()
+    assert len(page.distribution_scope()[1]) == 4
+    draft = page.draft()
+    page._marker_all.click()
+    assert page.distribution_scope()[1] == []
+    _check_markers(page, ['CD8'])
+    assert page._marker_all.checkState() == Qt.PartiallyChecked
+    page.apply_draft(draft)
+    assert page.draft() == draft
+    assert page._marker_all.checkState() == Qt.Checked
+    page._marker_all.click()
+    assert page._marker_all.checkState() == Qt.Unchecked

@@ -165,7 +165,7 @@ def test_the_mapping_lives_in_the_workbench_params(app):
     # the one Step1/2/3 share (user ruling 2026-10-27).
     state = page.display.state
     assert state.mapping("CD3", table=STEP0_TABLE) == (3.0, 30.0, 1.1)
-    assert state.mapping("CD3") != (3.0, 30.0, 1.1)
+    assert state.mapping("CD3") == (3.0, 30.0, 1.1)
 
 
 def test_moving_the_inspector_reaches_the_full_image(app):

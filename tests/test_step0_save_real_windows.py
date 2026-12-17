@@ -58,6 +58,7 @@ def test_the_save_writes_a_real_window_for_every_channel(app, monkeypatch, dtype
     pixels = {ch: rng.uniform(1, hi, (64, 64)).astype(np.float32) for ch in ("DAPI", "CD3", "CD20")}
     page = _page(app, monkeypatch, pixels=pixels)
     records = page._records(STEP0_TABLE)
+    page.display.state.replace_mappings({})
     records["params"].clear()                                       # nothing seeded yet ...
     records["user_adjusted"].clear()
     records["params"]["CD20"] = dict(PLACEHOLDER)                   # ... and one stale placeholder
@@ -120,17 +121,14 @@ def test_a_float_slide_keeps_a_stored_0_1_window(app, monkeypatch):
     assert _win(page._records(STEP0_TABLE)["params"]["CD20"]) == (0.0, 1.0, 1.0)
 
 
-def test_the_handoff_copies_real_windows_only(app, monkeypatch):
+def test_restoring_windows_filters_placeholders_in_the_shared_state(app, monkeypatch):
     page = _page(app, monkeypatch)
-    src = page._records(STEP0_TABLE)
-    src["params"].clear()
-    src["params"]["CD3"] = dict(PLACEHOLDER)
-    src["params"]["DAPI"] = wt.window_params(20.0, 200.0)
-    page._handoff_windows_to_shared()
-    dst = page._records(SHARED_TABLE)
-    assert sorted(dst["params"]) == ["DAPI"]
-    assert page.display.state.mapping("CD3") in (None, page.display.state.mapping("CD3", table=SHARED_TABLE))
-    assert page.display.state.mapping("DAPI")[:2] == (20.0, 200.0)
+    page._install_windows(SHARED_TABLE, {"CD3": dict(PLACEHOLDER),
+                                        "DAPI": wt.window_params(20., 200.)},
+                          user=False, replace=True)
+    assert page.display.state.mapping("CD3") is None
+    assert page.display.state.mapping("DAPI")[:2] == (20., 200.)
+    assert page.display.state.mapping("DAPI", nucleus=True)[:2] == (20., 200.)
 
 
 def test_step1s_file_fallback_checks_the_hash_then_drops_placeholders(tmp_path):

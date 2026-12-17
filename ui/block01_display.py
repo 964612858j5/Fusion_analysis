@@ -121,7 +121,6 @@ class ChannelDisplayState(QObject):
 
     color_changed = Signal(str, str)        # channel, "#rrggbb"
     mapping_changed = Signal(str)           # channel (SHARED table)
-    step0_mapping_changed = Signal(str)     # channel (STEP0 table)
     dataset_changed = Signal(object)        # DatasetIdentity
     selection_changed = Signal(str)         # channel, "" = nothing
     visibility_changed = Signal(str, bool)  # channel, visible
@@ -465,9 +464,8 @@ class ChannelDisplayState(QObject):
                     store["visibility"] = new_vis
                 ns.bump("visibility")
                 changed = True
-        # `mappings` is the SHARED table's, `step0_mappings` STEP0's.
-        for field_name, table in (("mappings", _identity.SHARED_TABLE),
-                                  ("step0_mappings", _identity.STEP0_TABLE)):
+        # A restore installs the one shared mapping.
+        for field_name, table in (("mappings", _identity.SHARED_TABLE),):
             mappings = payload.get(field_name)
             if mappings is None:
                 continue
@@ -714,22 +712,14 @@ class ChannelDisplayState(QObject):
 
     # ── mappings ──────────────────────────────────────────────────────
     #
-    # TWO WINDOW TABLES (user ruling 2026-10-27): STEP0 keeps its own
-    # Min/Max/Gamma, SHARED is Step1/Step2/Step3/Regions'. Every reader and
-    # writer names its table and the default is SHARED, so a Step1 read made
-    # while Step0 is on screen still reads Step1's numbers: nothing here
-    # depends on the scope being drawn.
+    # One window table is shared by all scopes.
     @staticmethod
     def _mapping_key(table, key):
         """The revision key of one window in one table."""
-        return (("step0_mapping", key) if table == _identity.STEP0_TABLE
-                else ("mapping", key))
+        return ("mapping", key)
 
     def _emit_mapping(self, table, channel):
-        if table == _identity.STEP0_TABLE:
-            self.step0_mapping_changed.emit(channel)
-        else:
-            self.mapping_changed.emit(channel)
+        self.mapping_changed.emit(channel)
 
     def mapping(self, channel, nucleus=False, table=_identity.SHARED_TABLE):
         """`(min, max, gamma)` for `channel` ON THIS SLIDE, or None.
@@ -801,34 +791,28 @@ class ChannelDisplayState(QObject):
         ns = self._namespace_for(token)
         if ns is None or not channel:
             return ()
+        name = _identity.SHARED_TABLE
+        store = ns.table(name)
         key = (channel, bool(nucleus))
-        seed = (float(lo), float(hi), float(gamma))
-        written = {}
-        for name in _identity.WINDOW_TABLES:
-            store = ns.table(name)
-            if key in store:
-                continue
-            value = seed
-            records = ns.records(name)
-            if nucleus and channel in records["user_adjusted"]:
-                # A NUMBER THE USER TYPED WINS IN BOTH ROLES: the records are
-                # per channel, so a Max set on DAPI is DAPI's nucleus window
-                # in that table too. Only an unanswered role is seeded.
-                p = records["params"].get(channel)
-                if p is not None:
-                    value = (float(p["min"]), float(p["max"]),
-                             float(p.get("gamma", 1.0)))
-            store[key] = value
-            ns.bump(self._mapping_key(name, key))
-            written[name] = value
-        if not written or ns is not self._ns:
-            return tuple(written)
-        self._mapping_rev += 1
-        for name, value in written.items():
-            self._tell_persist(name, channel, value, nucleus, "seed")
-        for name in written:
+        if key in store:
+            return ()
+        p = ns.records(name)["params"].get(channel)
+        value = store.get((channel, False))
+        if value is None and p is not None:
+            value = (float(p["min"]), float(p["max"]),
+                     float(p.get("gamma", 1.0)))
+        if value is None:
+            value = (float(lo), float(hi), float(gamma))
+        keys = [(channel, False), key] if nucleus else [key]
+        for item in keys:
+            if item not in store:
+                store[item] = value
+                ns.bump(self._mapping_key(name, item))
+        if ns is self._ns:
+            self._mapping_rev += 1
+            self._tell_persist(name, channel, value, False, "seed")
             self._emit_mapping(name, channel)
-        return tuple(written)
+        return (name,)
 
     def _tell_persist(self, table, channel, value, nucleus, origin):
         """The persistence port follows a write of `table`."""
@@ -1293,8 +1277,7 @@ class TissuePreviewCoordinator(QObject):
         # next to its own redraw, and the step that forgets is the one whose
         # Tissue Preview stops following -- which is the reported bug.
         state.color_changed.connect(self._on_shared_color_changed)
-        state.mapping_changed.connect(self._on_shared_mapping_changed)
-        state.step0_mapping_changed.connect(self._on_step0_mapping_changed)
+        state.mapping_changed.connect(self._on_window_moved)
         # ...and ONE request for a whole-state install. Its fields are
         # announced too, but a transaction is one event: reacting to each of
         # its colours and windows asked for the same picture several times
@@ -1410,16 +1393,6 @@ class TissuePreviewCoordinator(QObject):
             return                      # counted once, by `_on_state_installed`
         if self._touches(channel):
             self.request_frame(kind="color", channel=channel)
-
-    def _on_step0_mapping_changed(self, channel):
-        """Step0's own window table moved: only Step0's picture uses it."""
-        if self._active == STEP0:
-            self._on_window_moved(channel)
-
-    def _on_shared_mapping_changed(self, channel):
-        """The SHARED table moved: every picture but Step0's uses it."""
-        if self._active != STEP0:
-            self._on_window_moved(channel)
 
     def _on_window_moved(self, channel):
         if self.state.install_fanout_active():

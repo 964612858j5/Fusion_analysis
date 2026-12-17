@@ -464,7 +464,11 @@ def test_site_shared_windows(app, tmp_path, monkeypatch, real):
     try:
         page = w._step0
         page._roi_context = {"roi_dir": ws}
-        page._shared_pending = None
+        page.display._ensure_binding()
+        page._restore_workspace_windows(ws)
+        page._windows_workspace = (ws, "rois/ws/runs/correct_a")
+        # This unit fixture represents an accepted workspace handoff.
+        page._remerge_draft_on_accept = None
         monkeypatch.setattr(page, "_records", _boom(KeyError("shared table")))
         failures = []
         assert page.rm_save_shared_windows(failures) is False
@@ -472,6 +476,43 @@ def test_site_shared_windows(app, tmp_path, monkeypatch, real):
         real("shared Intensity not saved", "KeyError: 'shared table'")
     finally:
         monkeypatch.undo()
+        w.close()
+
+
+def test_failed_migration_preserves_old_draft_on_switch_and_close(
+        app, tmp_path, monkeypatch, reports):
+    w, ws = _rm_window(app, tmp_path)
+    page = w._step0
+    page._roi_context = {"roi_dir": ws}
+    page.display._ensure_binding()
+    monkeypatch.setattr(page, "_conditioning_channels", lambda: ["CD3"])
+    session = rs.load_session(ws)
+    session["editing"] = {"correct_run": "rois/ws/runs/correct_a", "geometry_revision": 0}
+    draft = {"edited_against": session["editing"],
+             "intensity": {"CD3": {"min": 7., "max": 70.}}}
+    rs.save_session(ws, rs.put_draft(session, "step0", draft))
+    page._restore_workspace_windows(ws, draft)
+    page._windows_workspace = (ws, session["editing"]["correct_run"])
+    # This unit fixture represents an accepted workspace handoff.
+    page._remerge_draft_on_accept = None
+    real_save = rs.save_session
+
+    def fail_migration(path, value):
+        if value.get("drafts", {}).get("shared_windows", {}).get("unified"):
+            raise OSError("migration disk full")
+        return real_save(path, value)
+
+    monkeypatch.setattr(rs, "save_session", fail_migration)
+    try:
+        failures = []
+        assert not page.rm_save_shared_windows(failures, migration_only=True)
+        assert failures == ["the shared Intensity windows"]
+        assert any(where == "shared Intensity not saved" for where, _ in reports)
+        w._rm_save_view(1)
+        assert rs.load_session(ws)["drafts"]["step0"]["intensity"] == draft["intensity"]
+        w.close()
+        assert rs.load_session(ws)["drafts"]["step0"]["intensity"] == draft["intensity"]
+    finally:
         w.close()
 
 

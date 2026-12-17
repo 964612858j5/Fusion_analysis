@@ -48,10 +48,10 @@ def test_step0s_windows_and_picture_survive_a_step1_round_trip(app):
         assert state.mapping("CD3")[:2] == (lo, hi * 1.5)
 
         _goto(w, 0)
-        assert state.mapping("CD3", table=STEP0_TABLE) == mine
-        assert w._step0.display_window("CD3") == mine
-        assert np.array_equal(np.asarray(_thumb(w)), before), \
-            "Step0's Tissue Preview changed with Step1's windows"
+        assert state.mapping("CD3", table=STEP0_TABLE) == (lo, hi * 1.5, 1.3)
+        assert w._step0.display_window("CD3") == (lo, hi * 1.5, 1.3)
+        _pump(w)
+        assert not np.array_equal(np.asarray(_thumb(w)), before)
     finally:
         w.close()
 
@@ -72,8 +72,8 @@ def test_a_step0_window_moves_nothing_step1_fuses_with(app):
         w._step0.set_display_mapping("CD3", 50.0, 60.0, 2.0)
         _goto(w, 1)
 
-        assert w._display_mapping(channels=["CD3"]) == draft
-        assert w._display_mapping_identity(cfg) == identity
+        assert w._display_mapping(channels=["CD3"]) != draft
+        assert w._display_mapping_identity(cfg) != identity
         assert (draft["CD3"]["min"], draft["CD3"]["max"]) == (3.0, 300.0)
     finally:
         w.close()
@@ -88,7 +88,7 @@ def test_step1_step2_and_step3_share_one_set(app):
         for step in (2, 3, 1):
             _goto(w, step)
             assert state.mapping("CD3") == (4.0, 44.0, 1.1), step
-        assert state.mapping("CD3", table=STEP0_TABLE) != (4.0, 44.0, 1.1)
+        assert state.mapping("CD3", table=STEP0_TABLE) == (4.0, 44.0, 1.1)
     finally:
         w.close()
 
@@ -105,7 +105,8 @@ def test_only_step1s_own_windows_drop_its_remapped_pixels(app, monkeypatch):
         dropped.clear()
         w._step0.set_display_mapping("CD3", 1.0, 2.0, 1.0)
         _pump(w)
-        assert dropped == []
+        assert dropped == ["CD3"]
+        dropped.clear()
         w._display.state.set_mapping("CD3", 1.0, 3.0, 1.0, origin="step1")
         assert dropped == ["CD3"]
     finally:
@@ -125,6 +126,10 @@ def test_the_shared_record_is_written_while_step1s_restore_is_still_pending(app,
                            "geometry_revision": 0}
         rs.save_session(str(ws), sess)
         w._step0._roi_context = {"roi_dir": str(ws)}
+        w._step0._restore_workspace_windows(str(ws))
+        w._step0._windows_workspace = (str(ws), sess["editing"]["correct_run"])
+        # This fixture represents an accepted workspace handoff.
+        w._step0._remerge_draft_on_accept = None
         w._rm_auto_step1 = True
         w._display.state.set_mapping("CD3", 6.0, 66.0, 1.0, origin="regions")
 

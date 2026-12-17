@@ -893,10 +893,7 @@ class MainWindow(QMainWindow):
         # replacement could be published: fail closed rather than let Step1 keep
         # using results computed for geometry that is gone.
         self._step0.handoff_invalidated.connect(self._on_step0_handoff_invalidated)
-        # Step1's Min/Max/Gamma are the SHARED window table (user ruling
-        # 2026-10-27: Step0 keeps its own); when one moves, the overlay's
-        # remapped pixels for that ONE channel are stale. Step0's own windows
-        # moving says nothing about Step1's pixels.
+        # All steps share the window; invalidate the affected overlay pixels.
         self._display.state.mapping_changed.connect(
             self._on_display_mapping_changed)
         self._stack.addWidget(self._step0)
@@ -3384,6 +3381,10 @@ class MainWindow(QMainWindow):
 
         def run():
             self._fusion_state_queued = False
+            if self._current_step != 1:
+                self._fusion_state_owed = True
+                return
+            self._fusion_state_owed = False
             self._update_fusion_settings_state()
         QTimer.singleShot(0, run)
 
@@ -4102,10 +4103,11 @@ class MainWindow(QMainWindow):
         self._rm_auto_step1 = bool(accepted is True and (
             self.step0_output.get("opened_workspace")
             or self.__dict__.get("_rm_auto_step1")))
+        if accepted is not True and self.step0_output.get("opened_workspace"):
+            self._step0._windows_workspace = None
         if accepted is True and self.step0_output.get("opened_workspace"):
-            self._rm_step2_draft_pending = True        # §6: restored on first entry
+            self._rm_step2_draft_pending = True
             self._rm_step4_draft_pending = True
-            self._adopt_committed_windows_at_reopen()
         if accepted is True:
             self._a8_follow_workspace(bool(self.step0_output.get("opened_workspace")))
         # SAVE-ONLY: stay in Step0; the user enters Step1 explicitly.
@@ -4571,7 +4573,31 @@ class MainWindow(QMainWindow):
         if whole_slide_before and not self._step1_whole_slide_active():
             self._ensure_channels_cached(self._preview_patch_idx)
         self._arm_step1_ahead("handoff")
+        self._bind_accepted_windows_workspace()
         return True
+
+    def _bind_accepted_windows_workspace(self):
+        page = self.__dict__.get("_step0")
+        if page is None:
+            return
+        ws = self.step0_output.get("roi_dir")
+        corrected = self.step0_output.get("corrected_zarr_path")
+        project = run_store.project_dir_of(ws) if ws else None
+        run = run_store.rel(project, os.path.dirname(corrected)) if project and corrected else None
+        remerge_draft = page._remerge_draft_on_accept
+        if self.step0_output.get("opened_workspace") and remerge_draft is not None:
+            records = page._records()
+            typed = set(records["user_adjusted"])
+            edits = {ch: dict(records["params"][ch]) for ch in typed
+                     if ch in records["params"]}
+            page._restore_workspace_windows(ws, remerge_draft)
+            page._install_windows(display_identity.SHARED_TABLE, edits, user=typed)
+        page._remerge_draft_on_accept = None
+        page._windows_workspace = (ws, run) if ws and run else None
+        if self.step0_output.get("opened_workspace"):
+            page._apply_workspace_intensity()
+            self._adopt_committed_windows_at_reopen()
+            page.rm_save_shared_windows(migration_only=True)
 
     @staticmethod
     def _choose_step1_nucleus_channel(channels, manifest=None, correction_config=None):
@@ -6634,6 +6660,8 @@ class MainWindow(QMainWindow):
             # took 0.3-1 s on an HDD.
             self._queue_rm_save_view(active)
         self._current_step = active
+        if active == 1 and self.__dict__.get("_fusion_state_owed"):
+            self._queue_fusion_settings_state()
         if active == 1 and previous != 1 and self.__dict__.get("_preseg_run") is not None:
             # F4-2: back in Step1 (perhaps after a Regions Save): the
             # results summary says so
@@ -6682,7 +6710,11 @@ class MainWindow(QMainWindow):
             # Block A9-O3-6 (P2'): after the viewer followed the step. Open,
             # it is the picture and this composes nothing; refused, the old
             # patch view is back and is drawn exactly as before.
+            if active == 1 and not self._step1_whole_slide_active():
+                self._legacy_preview_owed = False
             self._resync_step1_pixels()
+        elif active == 1 and not self._step1_whole_slide_active():
+            self._repay_legacy_preview()
         if active == 1 and perf_trace.enabled():
             # A successful mount is not proof that a visible channel reached
             # the GPU. Sample after the event loop has had time to deliver
@@ -7469,6 +7501,9 @@ class MainWindow(QMainWindow):
 
     def _schedule_montage(self):
         """A tick, a colour, a window, the draft or the mode moved."""
+        view = self.__dict__.get("_preseg_montage")
+        if view is None or self._current_step != 1 or not view.isVisible():
+            return
         timer = self.__dict__.get("_montage_timer")
         if timer is None:
             return
@@ -9238,6 +9273,14 @@ class MainWindow(QMainWindow):
         # through the same numbers.
         self._overlay_display_cache.drop_channel(channel)
         self._signal_cache.drop_channel(channel)
+        if self._display.fusion.committed_hash():
+            if self._current_step == 1:
+                self._queue_fusion_settings_state()
+            else:
+                self._fusion_state_owed = True
+        if self._current_step != 1:
+            self._legacy_preview_owed = True
+            return
         if channel in self.config.visible_channels():
             self._schedule_preview_update()
         # The thumbnail maps through the same numbers and follows them
@@ -9723,7 +9766,7 @@ class MainWindow(QMainWindow):
         if rev is None:
             self._preview_update_pending = False
             return
-        if self._step1_whole_slide_active():
+        if self._current_step != 1 or self._step1_whole_slide_active():
             # Block A9-O1 (user ruling 2026-10-07: nothing hidden keeps
             # working): the old patch picture is behind the whole-slide
             # viewer, so no snapshot and no worker compose for it. The
@@ -10013,7 +10056,7 @@ class MainWindow(QMainWindow):
             "raw_ome_path": os.path.abspath(str(getattr(self.loader, "filepath", "") or "")),
         }
 
-    def _fusion_settings_draft(self, computed_only=False):
+    def _fusion_settings_draft(self, computed_only=False, committed=None):
         """What the panel and the Intensity window say RIGHT NOW.
 
         `computed_only` (block PA-5b) is the "is anything unsaved?" question:
@@ -10034,20 +10077,20 @@ class MainWindow(QMainWindow):
         # changing under the job that was given it, which is the whole thing a
         # snapshot exists to prevent.
         mapping = (self._with_committed_auto_windows(
-                       self._display_mapping(computed_only=True) or {})
+                       self._display_mapping(computed_only=True) or {}, committed)
                    if computed_only else self._display_mapping())
         return {
             "fusion_config": copy.deepcopy(self._effective_fusion_config()),
             "display_mapping": copy.deepcopy(mapping or {}),
         }
 
-    def _with_committed_auto_windows(self, mapping):
+    def _with_committed_auto_windows(self, mapping, committed=None):
         """`mapping` plus, for each channel it lacks, the AUTOMATIC window the
         committed snapshot froze -- only while the snapshot is bound to the
         pixels on screen (same correct run, source and slide): an automatic
         window is a function of those pixels, so it is the same number. A
         tuned window is never filled in: it is in the draft or it differs."""
-        snap = self._committed_fusion_settings() or {}
+        snap = committed if committed is not None else (self._committed_fusion_settings() or {})
         saved = snap.get("display_mapping") or {}
         missing = [ch for ch, p in saved.items()
                    if ch not in mapping and isinstance(p, dict) and p.get("auto")]
@@ -10066,7 +10109,16 @@ class MainWindow(QMainWindow):
     def _fusion_settings_hash(self, draft=None):
         # No draft: the model asking "is it dirty?" (its only such call) --
         # parameters only, never a pixel read (block PA-5b).
-        draft = self._fusion_settings_draft(computed_only=True) if draft is None else draft
+        if draft is None:
+            saved = self._committed_fusion_settings() or {}
+            draft = self._fusion_settings_draft(computed_only=True, committed=saved)
+            if saved:
+                components = self._fusion_components(draft["fusion_config"])
+                mapping = {ch: p for ch, p in (saved.get("display_mapping") or {}).items()
+                           if ch not in components}
+                mapping.update({ch: p for ch, p in draft["display_mapping"].items()
+                                if ch in components})
+                draft["display_mapping"] = mapping
         return self._step1_config_hash(draft)
 
     def _committed_fusion_settings(self):
@@ -10236,7 +10288,12 @@ class MainWindow(QMainWindow):
         if not snapshot or not snapshot.get("display_mapping"):
             return False
         try:
-            return bool(adopt(snapshot["display_mapping"],
+            candidates = adopt(snapshot["display_mapping"], candidates_only=True)
+            if not candidates:
+                return False
+            changed = set(self._changed_fusion_components(snapshot))
+            return bool(adopt({ch: p for ch, p in candidates.items()
+                               if ch not in changed},
                               origin="Step1's saved fusion settings"))
         except Exception as exc:                            # noqa: BLE001
             print(f"[Step1] saved windows not adopted: {exc}")
@@ -10270,7 +10327,12 @@ class MainWindow(QMainWindow):
         if adopt is not None and snapshot.get("display_mapping"):
             try:
                 with perf_trace.span("restore.fusion_settings.adopt_intensity"):
-                    adopt(snapshot["display_mapping"], origin="Step1's saved fusion settings")
+                    candidates = adopt(snapshot["display_mapping"], candidates_only=True)
+                    if candidates:
+                        changed = set(self._changed_fusion_components(snapshot))
+                        adopt({ch: p for ch, p in candidates.items()
+                               if ch not in changed},
+                              origin="Step1's saved fusion settings")
             except Exception as exc:                        # noqa: BLE001
                 print(f"[Step1] saved windows not adopted: {exc}")
         # a component channel whose correction changed since: kept, unsaved

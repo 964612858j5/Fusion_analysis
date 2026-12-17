@@ -35,52 +35,40 @@ def _state():
     state.bind(A)
     heard = {"shared": [], "step0": []}
     state.mapping_changed.connect(heard["shared"].append)
-    state.step0_mapping_changed.connect(heard["step0"].append)
     return state, heard
 
 
-def test_the_tables_are_apart_and_shared_is_the_default(app):
+def test_all_scopes_share_one_window_and_signal(app):
     state, heard = _state()
-    state.set_mapping("CD3", 1.0, 2.0, 1.0, origin="t")
-    state.set_mapping("CD3", 5.0, 6.0, 0.8, origin="t", table=STEP0_TABLE)
-
-    assert state.mapping("CD3") == (1.0, 2.0, 1.0)
-    assert state.mapping("CD3", table=SHARED_TABLE) == (1.0, 2.0, 1.0)
-    assert state.mapping("CD3", table=STEP0_TABLE) == (5.0, 6.0, 0.8)
-    assert heard == {"shared": ["CD3"], "step0": ["CD3"]}
-
-    # A write to one table is announced on that table's signal only.
-    state.set_mapping("CD3", 1.0, 3.0, 1.0, origin="t")
-    assert heard == {"shared": ["CD3", "CD3"], "step0": ["CD3"]}
-    assert state.mapping("CD3", table=STEP0_TABLE) == (5.0, 6.0, 0.8)
+    state.set_mapping("CD3", 1, 2, 1)
+    state.set_mapping("CD3", 5, 6, 0.8, table=STEP0_TABLE)
+    assert state.mapping("CD3") == state.mapping("CD3", table=STEP0_TABLE) == (5., 6., .8)
+    assert heard["shared"] == ["CD3", "CD3"]
 
 
-def test_a_seed_fills_every_empty_table_and_never_an_answer(app):
+def test_a_seed_fills_only_missing_windows(app):
     state, heard = _state()
-    state.set_mapping("CD3", 5.0, 6.0, 1.0, origin="t", table=STEP0_TABLE)
-
-    assert state.missing_tables("CD3") == (SHARED_TABLE,)
-    assert state.fill_seed("CD3", 1.0, 9.0) == (SHARED_TABLE,)
-    assert state.mapping("CD3") == (1.0, 9.0, 1.0)
-    assert state.mapping("CD3", table=STEP0_TABLE) == (5.0, 6.0, 1.0)
-    # once filled, a seed has nowhere left to go
+    state.set_mapping("CD3", 5, 6, 1, table=STEP0_TABLE)
     assert state.missing_tables("CD3") == ()
-    assert state.fill_seed("CD3", 0.0, 1.0) == ()
-    assert state.mapping("CD3") == (1.0, 9.0, 1.0)
+    assert state.fill_seed("CD3", 1, 9) == ()
+    assert state.mapping("CD3") == (5., 6., 1.)
+    assert state.fill_seed("CD8", 1, 9) == (SHARED_TABLE,)
+    assert state.mapping("CD8", table=STEP0_TABLE) == (1., 9., 1.)
 
 
-def test_the_nucleus_role_takes_the_typed_dapi_window_of_its_own_table(app):
-    """A number typed for DAPI is DAPI's nucleus window in THAT table; the
-    other table's untyped role is seeded."""
-    state, _heard = _state()
-    records = state.window_records(STEP0_TABLE)
-    records["params"]["DAPI"] = {"min": 3.0, "max": 30.0, "gamma": 0.9}
-    records["user_adjusted"].add("DAPI")
+@pytest.mark.parametrize("nucleus_first", [True, False])
+def test_dapi_seed_uses_same_window_for_both_roles(app, nucleus_first):
+    state, _ = _state()
+    state.fill_seed("DAPI", 3, 30, .9, nucleus=nucleus_first)
+    state.fill_seed("DAPI", 1, 100, 1, nucleus=not nucleus_first)
+    assert state.mapping("DAPI") == state.mapping("DAPI", nucleus=True) == (3., 30., .9)
 
-    state.fill_seed("DAPI", 1.0, 100.0, nucleus=True)
 
-    assert state.mapping("DAPI", nucleus=True, table=STEP0_TABLE) == (3.0, 30.0, 0.9)
-    assert state.mapping("DAPI", nucleus=True) == (1.0, 100.0, 1.0)
+def test_dapi_seed_reuses_existing_full_record(app):
+    state, _ = _state()
+    state.window_records()["params"]["DAPI"] = {"min": 3., "max": 30., "gamma": .9}
+    state.fill_seed("DAPI", 1, 100, nucleus=True)
+    assert state.mapping("DAPI") == state.mapping("DAPI", nucleus=True) == (3., 30., .9)
 
 
 def test_replace_mappings_installs_exactly_the_set_named(app):
@@ -98,24 +86,16 @@ def test_replace_mappings_installs_exactly_the_set_named(app):
     assert heard["step0"] == []
 
 
-def test_an_install_names_both_tables_and_a_cancelled_restore_takes_them_back(app):
+def test_an_install_and_cancelled_restore_keep_one_window(app):
     state, heard = _state()
-    state.set_mapping("CD3", 1.0, 2.0, origin="t")
-    state.set_mapping("CD3", 3.0, 4.0, origin="t", table=STEP0_TABLE)
-
-    state.prepare_restore(A, {"mappings": {("CD3", False): (9.0, 10.0, 1.0)},
-                              "step0_mappings": {("CD3", False): (11.0, 12.0, 1.0)}})
-    assert state.mapping("CD3") == (9.0, 10.0, 1.0)
-    assert state.mapping("CD3", table=STEP0_TABLE) == (11.0, 12.0, 1.0)
+    state.set_mapping("CD3", 3, 4)
+    state.prepare_restore(A, {"mappings": {("CD3", False): (9., 10., 1.)}})
+    assert state.mapping("CD3", table=STEP0_TABLE) == (9., 10., 1.)
     state.cancel_restore("test")
-
-    assert state.mapping("CD3") == (1.0, 2.0, 1.0)
-    assert state.mapping("CD3", table=STEP0_TABLE) == (3.0, 4.0, 1.0)
-
+    assert state.mapping("CD3") == (3., 4., 1.)
     heard["shared"].clear()
-    heard["step0"].clear()
-    assert state.install({"step0_mappings": {("CD3", False): (5.0, 6.0, 1.0)}})
-    assert heard == {"shared": [], "step0": ["CD3"]}
+    assert state.install({"mappings": {("CD3", False): (5., 6., 1.)}})
+    assert heard["shared"] == ["CD3"]
 
 
 def test_both_tables_and_their_records_follow_the_slide(app):
@@ -151,38 +131,20 @@ def _services(monkeypatch):
     return services, worker
 
 
-@pytest.mark.parametrize("held", [SHARED_TABLE, STEP0_TABLE])
-def test_a_seed_is_asked_for_while_any_table_lacks_it(app, monkeypatch, held):
-    """One table populated, the other empty -- in both directions. Asking
-    only SHARED let a populated Step1 window starve Step0's own table."""
+def test_seed_is_not_requested_for_an_existing_window(app, monkeypatch):
     services, worker = _services(monkeypatch)
     state = services.state
-    state.set_mapping("CD3", 2.0, 20.0, origin="t", table=held)
-
-    assert services.request_mapping_seed("CD3") is True
-    assert worker.submitted == [("CD3", False)]
-
-    services._on_mapping_seeded({"channel": "CD3", "binding": state.binding(),
-                                 "min": 1.0, "max": 50.0, "gamma": 1.0})
-
-    other = STEP0_TABLE if held == SHARED_TABLE else SHARED_TABLE
-    assert state.mapping("CD3", table=held) == (2.0, 20.0, 1.0)
-    assert state.mapping("CD3", table=other) == (1.0, 50.0, 1.0)
-    # ...and with both answered, nothing more is asked for.
-    worker.submitted.clear()
+    state.set_mapping("CD3", 2., 20., origin="t", table=STEP0_TABLE)
     assert services.request_mapping_seed("CD3") is False
     assert worker.submitted == []
 
 
-def test_a_seed_that_lands_after_both_tables_were_answered_is_refused(app, monkeypatch):
-    services, _worker = _services(monkeypatch)
+def test_a_late_seed_cannot_overwrite_a_user_window(app, monkeypatch):
+    services, worker = _services(monkeypatch)
     state = services.state
     binding = state.binding()
-    state.set_mapping("CD3", 2.0, 20.0, origin="t")
-    state.set_mapping("CD3", 3.0, 30.0, origin="t", table=STEP0_TABLE)
-
+    assert services.request_mapping_seed("CD3") is True
+    state.set_mapping("CD3", 3., 30., origin="t", table=STEP0_TABLE)
     services._on_mapping_seeded({"channel": "CD3", "binding": binding,
-                                 "min": 1.0, "max": 50.0, "gamma": 1.0})
-
-    assert state.mapping("CD3") == (2.0, 20.0, 1.0)
-    assert state.mapping("CD3", table=STEP0_TABLE) == (3.0, 30.0, 1.0)
+                                 "min": 1., "max": 50., "gamma": 1.})
+    assert state.mapping("CD3") == (3., 30., 1.)

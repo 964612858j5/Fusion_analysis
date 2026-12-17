@@ -65,7 +65,7 @@ from .step0_explore_tab import Step0ExploreTab
 from .compare_strip import COMPARE_SOURCES, CompareStrip
 from ...core.display_mapping import build_display_lut, seed_display_range
 from ...core import display_identity, tissue_compose
-from ...core.display_identity import SHARED_TABLE, STEP0_TABLE, table_for_scope
+from ...core.display_identity import SHARED_TABLE, STEP0_TABLE
 from .config_panel import ConfigPanel
 from .result_grid import ResultGridPanel
 from . import window_tables
@@ -411,21 +411,9 @@ class Step0Page(QWidget):
         # fields here: both belong to Block01's display services, and this
         # page reads them through the properties below. A page that could
         # assign them could also replace the one window every step shares.
-        # Which window table the ONE Intensity window edits: Step0's own while
-        # Step0 is on screen, the shared one otherwise (user ruling
-        # 2026-10-27). The windows and their full records live in Block01's
-        # display state, per dataset; see `_records`.
-        self._projected_table = STEP0_TABLE
-        # An opened workspace's saved windows, waiting for a bound slide:
-        # Step0's (`_workspace_intensity`) and the shared table's, with where
-        # the shared ones came from ("record": the session's own copy,
-        # "handoff": Step0's last Save) and the binding Step1's committed
-        # windows were last adopted for.
         self._shared_pending = None
-        self._shared_origin = ""
-        self._q2a_done_for = None
-        self._last_handoff_run = ""
-        self._workspace_replace = False      # the next restore replaces both tables
+        self._remerge_draft_on_accept = None
+        self._windows_workspace = None
         # ONE whole-slide low-resolution array per channel, shared by the
         # display seed and the Intensity histogram (`_slide_lowres_array`).
         self._slide_lowres = {}
@@ -450,7 +438,6 @@ class Step0Page(QWidget):
         # workspace already holds {channel: signature} (counted as computed).
         self._save_as_requested = False
         self._workspace_saved_sigs = {}
-        self._workspace_intensity = None     # saved Intensity awaiting the workbench
         self._workspace_handoff_pending = None   # opened workspace's handoff, to announce
         self._project_output_dir = OUTPUT_DIR
         self._analysis_region_mode = "roi"
@@ -4627,9 +4614,10 @@ class Step0Page(QWidget):
             # are missing or still provisional get seeded here. A dataset
             # switch is a different channel set (or a clear), which reseeds.
             preserve_params=True)
-        self._apply_workspace_intensity()
-        # A rebuild replaces the editor's stores: put it back on its table.
-        self._project_table(self._projected_table)
+        replaced = self._apply_workspace_intensity()
+        # A replacement already restored the editor during installation.
+        if not replaced:
+            self._restore_editor_windows()
         # No separate DAPI reference read: DAPI is a normal channel in `images`
         # above and is lazy-loaded on demand like any other (#2-new).
         print(f"[Step0] conditioning workbench synced: {len(images)} channels "
@@ -4817,13 +4805,15 @@ class Step0Page(QWidget):
         the downstream handoff instead of silently dropping the user's mapping.
         """
         wb = getattr(self, "_cond_workbench", None)
-        if wb is None or not wb.has_channel_data():
+        if (wb is None or not wb.has_channel_data()) and not self._records(STEP0_TABLE)["params"]:
             if notify:
                 QMessageBox.information(
                     self, "Nothing to save",
                     "Open Intensity and adjust a channel before saving a remap.")
             return True
         cfg = self._step0_save_config(wb)
+        if (wb is None or not wb.has_channel_data()) and not cfg.get("channels"):
+            return True
         # Stamp source-aware identity only after the corrected store has been
         # reconciled. This makes the saved provenance describe the pixels Step1
         # will actually receive, not the pre-Save raw preview.
@@ -4888,9 +4878,12 @@ class Step0Page(QWidget):
     def _intensity_settings_changed(self):
         """Whether the visible Intensity controls differ from the saved file."""
         wb = getattr(self, "_cond_workbench", None)
-        if wb is None or not wb.has_channel_data():
+        if (wb is None or not wb.has_channel_data()) and not self._records(STEP0_TABLE)["params"]:
             return False
-        current = self._intensity_state_from_config(self._step0_save_config(wb))
+        cfg = self._step0_save_config(wb)
+        if (wb is None or not wb.has_channel_data()) and not cfg.get("channels"):
+            return False
+        current = self._intensity_state_from_config(cfg)
         path = self._step0_conditioning_config_path()
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -4908,7 +4901,7 @@ class Step0Page(QWidget):
         (docs/v17_step0_placeholder_windows_plan.md §2.2). The left-out
         channels are in `_save_unwindowed`."""
         wb = getattr(self, "_cond_workbench", None)
-        names = list(getattr(wb, "_names", ()) or ())
+        names = list(getattr(wb, "_names", ()) or self._conditioning_channels())
         records = self._records(STEP0_TABLE)
         out, missing = {}, []
         for n in names:
@@ -4943,7 +4936,7 @@ class Step0Page(QWidget):
                     # the same placeholder in the state: replaced there too, as a
                     # seed (its persistence files the record and syncs the editor)
                     state.set_mapping(ch, lo, hi, 1.0, origin="seed", table=STEP0_TABLE)
-                state.fill_seed(ch, lo, hi, 1.0)
+                self._file_seed(ch, lo, hi)
             except Exception as exc:                        # noqa: BLE001
                 print(f"[Step0] could not file {ch}'s window: {exc}")
         p = window_tables.get(records, ch)
@@ -4957,7 +4950,16 @@ class Step0Page(QWidget):
         with the editor's own (0..1) params, so the built channels are
         limited to the exported ones."""
         params = self._step0_save_params()
-        cfg = wb.build_config(params=params)
+        if wb is not None and wb.has_channel_data():
+            cfg = wb.build_config(params=params)
+        else:
+            try:
+                cfg = load_channel_remap_config(self._step0_conditioning_config_path())
+            except (OSError, ValueError):
+                from ...utils.channel_remap_config import default_channel_remap_config
+                cfg = default_channel_remap_config()
+            cfg["channels"] = {n: dict((cfg.get("channels") or {}).get(n) or {}, **p)
+                               for n, p in params.items()}
         cfg["channels"] = {n: e for n, e in (cfg.get("channels") or {}).items() if n in params}
         return cfg
 
@@ -6600,14 +6602,17 @@ class Step0Page(QWidget):
         else:
             self._load_status.setText(self._project_status_text())
 
+        workspace_handoff = self._workspace_handoff_pending is not None
         # The workspace is full-image-first: a loaded slide LANDS on the whole
         # slide, not on three empty compare panels.
-        self._enter_full_image_landing()
+        if not workspace_handoff:
+            self._enter_full_image_landing()
 
         # Auto-open the Tissue Navigator once on a successful load (ROI/patch
         # drawing lives there since #10). Reuses the existing open path; guarded
         # to fire once per load.
-        self._auto_open_tissue_navigator()
+        if not workspace_handoff:
+            self._auto_open_tissue_navigator()
 
         # The switch is committed: announce it exactly once, from the end of the
         # commit block.  Every pre-commit failure above returned before the
@@ -6626,6 +6631,9 @@ class Step0Page(QWidget):
         # Block A6 W1: an opened workspace's committed handoff, after the
         # switch has been announced.
         self._announce_opened_workspace()
+        if workspace_handoff:
+            self._enter_full_image_landing()
+            self._auto_open_tissue_navigator()
         # every channel's overview, in the background, for the Save's windows
         # (docs/v17_step0_placeholder_windows_plan.md §2.1)
         self._request_all_overviews()
@@ -8672,10 +8680,8 @@ class Step0Page(QWidget):
         # ...and the same for the display windows: a Min/Max/Gamma settled
         # anywhere -- this page, the Intensity window, a step downstream --
         # redraws this page's compare panels and full image once.
-        display.state.step0_mapping_changed.connect(
+        display.state.mapping_changed.connect(
             self._on_display_mapping_changed)
-        # The ONE Intensity window edits the table of the step on screen.
-        display.state.scope_changed.connect(self._on_scope_for_intensity)
         if self._owns_display_services:
             # A page standing on its own IS its Block01: nothing else will
             # make it the active context, and a Tissue Preview that renders
@@ -8696,10 +8702,8 @@ class Step0Page(QWidget):
             return
         try:
             display.state.color_changed.disconnect(self._on_shared_color_changed)
-            display.state.step0_mapping_changed.disconnect(
+            display.state.mapping_changed.disconnect(
                 self._on_display_mapping_changed)
-            display.state.scope_changed.disconnect(
-                self._on_scope_for_intensity)
         except (TypeError, RuntimeError):
             pass
         display.coordinator.unregister_context(_CTX_STEP0)
@@ -8748,14 +8752,7 @@ class Step0Page(QWidget):
 
     # ── display mapping: one per channel, shared by every view ─────────
 
-    # ── the two window tables (user ruling 2026-10-27) ────────────────
-    #
-    # Step0 keeps its own Min/Max/Gamma (STEP0); Step1, Step2, Step3 and
-    # Regions share one set (SHARED). Block01's display state holds each
-    # table's windows and, in the dataset's namespace, the full remap records
-    # behind them (`window_tables`). The Intensity window is ONE editor: it
-    # shows the table of the step on screen (`_projected_table`) and writes
-    # back into that table only. docs/v17_step0_own_ranges_plan.md.
+    # The unified display windows and their full per-channel records.
 
     def _records(self, table=STEP0_TABLE):
         """The current slide's full remap records of `table` (live)."""
@@ -8772,19 +8769,19 @@ class Step0Page(QWidget):
         two halves of a table cannot disagree.
         """
         state = getattr(getattr(self, "display", None), "state", None)
-        for table in display_identity.WINDOW_TABLES:
-            held = (None if state is None
-                    else state.mapping(ch, table=table))
-            window = held or (lo, hi, 1.0)
-            if window_tables.put_seed(self._records(table), ch, *window):
-                self._sync_editor(table, ch)
+        if state is None:
+            return
+        held = state.mapping(ch)
+        if held is not None:
+            if window_tables.put_seed(self._records(), ch, *held):
+                self._sync_editor(SHARED_TABLE, ch)
+        else:
+            state.fill_seed(ch, lo, hi, 1.0)
 
     def _sync_editor(self, table, channel):
         """Show `table`'s record of `channel` in the Intensity window, when
         that is the table it edits. Silent: loading the controls emits no
         `params_changed`."""
-        if table != self._projected_table:
-            return
         wb = getattr(self, "_cond_workbench", None)
         params = getattr(wb, "_params", None) if wb is not None else None
         if params is None or channel not in params:
@@ -8800,7 +8797,7 @@ class Step0Page(QWidget):
             wb._load_params_into_controls(channel)
             wb._refresh_preview()
 
-    def _project_table(self, table):
+    def _restore_editor_windows(self, seed_missing=True):
         """Make the Intensity window edit `table`.
 
         Every channel the editor holds is loaded from the table's records. A
@@ -8811,39 +8808,46 @@ class Step0Page(QWidget):
         Nothing is read here: a step switch must not start whole-slide reads
         for every channel of the panel.
         """
-        self._projected_table = table
+        table = SHARED_TABLE
         wb = getattr(self, "_cond_workbench", None)
         if wb is None or not wb.has_channel_data():
             return
         records = self._records(table)
+        windows = {}
         for ch in list(wb._params):
             p = window_tables.get(records, ch)
-            if p is None and wb._raw.get(ch) is not None:
-                lo, hi, real = self._seed_display_mapping(ch, strict=True,
-                                                          fetch=False)
-                if real:
-                    self._file_seed(ch, lo, hi)
+            if seed_missing and p is None and wb._raw.get(ch) is not None:
+                held = self.display.state.mapping(ch)
+                if held is not None:
+                    window_tables.put_seed(records, ch, *held)
                     p = window_tables.get(records, ch)
+                else:
+                    lo, hi, real = self._seed_display_mapping(ch, strict=True,
+                                                              fetch=False)
+                    if real:
+                        window_tables.put_seed(records, ch, lo, hi, 1.0)
+                        p = window_tables.get(records, ch)
             if p is None:
                 if wb.channel_params_seeded(ch) or wb._user_adjusted.get(ch):
-                    # The OTHER table's numbers: not this table's answer.
+                    # An unrecorded workbench value is only provisional.
                     wb._params[ch] = window_tables.window_params(0.0, 1.0)
                     wb._seeded.discard(ch)
                     wb._user_adjusted[ch] = False
                 continue
             wb._params[ch] = dict(p)
+            window = window_tables.window_of(p)
+            if self.display.state.mapping(ch) is None:
+                windows[(ch, False)] = window
+            if ch == self.nucleus_channel and self.display.state.mapping(ch, nucleus=True) is None:
+                windows[(ch, True)] = window
             wb.note_params_seeded(ch)
             wb._user_adjusted[ch] = window_tables.is_user(records, ch)
+        if windows:
+            self.display.state.adopt_mappings(windows, origin="seed", persist=False)
         active = wb.active_channel()
         if active in wb._params:
             wb._load_params_into_controls(active)
             wb._refresh_preview()
-
-    def _on_scope_for_intensity(self, scope):
-        """The step on screen changed: the Intensity window edits its table."""
-        table = table_for_scope(scope)
-        if table != self._projected_table:
-            self._project_table(table)
 
     def _on_editor_pixels(self, name):
         """A channel's pixels reached the Intensity window.
@@ -8855,12 +8859,17 @@ class Step0Page(QWidget):
         """
         if not name:
             return
-        if window_tables.get(self._records(self._projected_table), name) is None:
+        if window_tables.get(self._records(SHARED_TABLE), name) is None:
+            held = self.display.state.mapping(name)
+            if held is not None:
+                self._file_seed(name, *held[:2])
+                return
             lo, hi, real = self._seed_display_mapping(name, strict=True)
             if not real:
                 return
             self._file_seed(name, lo, hi)
-        self._sync_editor(self._projected_table, name)
+            return
+        self._sync_editor(SHARED_TABLE, name)
 
     def _install_windows(self, table, params_by_channel, user, replace=False):
         """Put a set of saved remap dicts into `table`: its records (`user`
@@ -8888,16 +8897,22 @@ class Step0Page(QWidget):
             merged.update({k: entry[k] for k in self._INTENSITY_KEYS if k in entry})
             typed = (ch in user) if isinstance(user, (set, frozenset, list, tuple)) \
                 else bool(user)
+            try:
+                merged = normalize_channel_remap_params(merged)
+                window = window_tables.window_of(merged)
+                if not all(math.isfinite(x) for x in window) or window[1] <= window[0] or window[2] <= 0:
+                    continue
+            except (TypeError, ValueError, KeyError):
+                continue
             window_tables.put(records, ch, merged, user=typed)
-            window = window_tables.window_of(records["params"][ch])
             windows[(ch, False)] = window
             if ch == self.nucleus_channel:
                 windows[(ch, True)] = window
-            self._sync_editor(table, ch)
+            if not replace:
+                self._sync_editor(table, ch)
         if state is not None and replace:
             state.replace_mappings(windows, origin="restore", table=table)
-            if table == self._projected_table:
-                self._project_table(table)
+            self._restore_editor_windows(seed_missing=False)
         elif windows and state is not None:
             state.adopt_mappings(windows, origin="restore", persist=False,
                                  table=table)
@@ -9087,21 +9102,25 @@ class Step0Page(QWidget):
             return
         cur = self.display_window(ch)
         gamma = cur[2] if gamma is None else gamma
-        if not self.display.state.set_mapping(ch, lo, hi, gamma,
-                                              origin="step0",
-                                              table=STEP0_TABLE):
+        old = window_tables.get(self._records(SHARED_TABLE), ch)
+        self.write_display_window(ch, lo, hi, gamma, origin="step0")
+        windows = {(ch, False): (lo, hi, gamma)}
+        if ch == self.nucleus_channel:
+            windows[(ch, True)] = (lo, hi, gamma)
+        if not self.display.state.adopt_mappings(windows, origin="step0", persist=False):
             # The numbers did not move. A view rebuilt since the last write
             # still needs them, so the fan-out runs; the state stays quiet.
-            self._on_display_mapping_changed(ch)
+            if old != window_tables.get(self._records(SHARED_TABLE), ch):
+                self.display.state.note_mapping_changed(ch, table=SHARED_TABLE)
+            else:
+                self._on_display_mapping_changed(ch)
 
     def _adopt_workbench_window(self, cid):
         """The Intensity window's controls moved: the table it is editing
         takes them -- its records (the full remap dict, now typed) and its
         windows in the shared state.
 
-        `persist=False` because the records ARE the persistence and already
-        hold these numbers. Only the PROJECTED table is written: editing in
-        Step1 never reaches Step0's numbers, and the reverse.
+        `persist=False` because the shared records already hold these numbers.
         """
         if not cid:
             return
@@ -9109,22 +9128,21 @@ class Step0Page(QWidget):
         if params is None:
             self._on_display_mapping_changed(cid)
             return
-        table = self._projected_table
+        table = SHARED_TABLE
+        old = window_tables.get(self._records(table), cid)
         window_tables.put(self._records(table), cid, params, user=True)
         lo, hi, gamma = window_tables.window_of(params)
         state = self.display.state
-        changed = state.set_mapping(cid, lo, hi, gamma, origin="workbench",
-                                    persist=False, table=table)
+        windows = {(cid, False): (lo, hi, gamma)}
         if cid == self.nucleus_channel:
             # The params are per channel, not per role: a number typed for
             # DAPI is DAPI's window as the nucleus overlay too, and leaving
             # the nucleus role on its older automatic seed is how the
             # Intensity window and the overlay came to disagree.
-            changed = state.set_mapping(
-                cid, lo, hi, gamma, nucleus=True, origin="workbench",
-                persist=False, table=table) or changed
-        if not changed and table == STEP0_TABLE:
-            self._on_display_mapping_changed(cid)
+            windows[(cid, True)] = (lo, hi, gamma)
+        changed = state.adopt_mappings(windows, origin="workbench", persist=False)
+        if not changed and old != window_tables.get(self._records(table), cid):
+            state.note_mapping_changed(cid, table=table)
 
     def _on_display_mapping_changed(self, cid):
         """A channel's mapping changed: the compare panels redraw (a levels
@@ -11467,9 +11485,8 @@ class Step0Page(QWidget):
         # -- which it does, its windows and records being its own namespace's.
         self._slide_lowres = {}
         self._shared_pending = None
-        self._shared_origin = ""
-        self._q2a_done_for = None
-        self._last_handoff_run = ""
+        self._remerge_draft_on_accept = None
+        self._windows_workspace = None
         # The workbench's per-channel params ARE the display mapping and its
         # pixels are the OLD slide's. Two slides of the same panel share every
         # channel NAME, so the workbench cannot tell them apart on its own
@@ -11663,7 +11680,6 @@ class Step0Page(QWidget):
         """Find this slide's workspaces in the output directory's project
         and open one: its region, patches, channel decisions, parameters and
         Intensity come back, so an unchanged Save says "No changes"."""
-        self._workspace_intensity = None
         self._workspace_handoff_pending = None
         if self._rm_old_project_refused():
             return None
@@ -11693,7 +11709,6 @@ class Step0Page(QWidget):
             self._roi_context = None
             self._roi_context_sig = None
             self._workspace_saved_sigs = {}
-            self._workspace_intensity = None
             self._workspace_handoff_pending = None
             return None
         print(f"[Workspace] opened {ws.workspace_id} ({ws.display_name}); "
@@ -11841,207 +11856,173 @@ class Step0Page(QWidget):
     _INTENSITY_KEYS = ("enabled", "min", "max", "brightness", "contrast",
                        "gamma", "opacity", "weight", "auto")
 
-    def adopt_intensity(self, params_by_channel, origin=""):
-        """Step1's committed windows into the SHARED table (ruling Q2a,
-        2026-10-02, narrowed 2026-10-27): Step1 comes back with the windows
-        it was saved with, and Step0's own table is not touched.
-
-        FILL-ONLY AND ONCE PER BINDING. Nothing is adopted when the shared
-        table came back from the session's own record (that record is the
-        newer answer), nor over a channel somebody typed in this session,
-        nor a second time for the same slide and correct run -- so a delayed
-        adoption on entering Step1 cannot undo what the user did in Regions
-        or Step1 before it. Nothing is written to disk.
-        """
-        params = {str(ch): dict(p) for ch, p in (params_by_channel or {}).items()
-                  if isinstance(p, dict)}
-        if not params:
-            return False
+    def adopt_intensity(self, params_by_channel, origin="", candidates_only=False):
+        """Fill missing windows from validated committed settings."""
         self._apply_workspace_intensity()
-        key = self._q2a_binding_key()
-        if self._shared_origin == "record" or self._q2a_done_for == key:
-            return False
+        state = self.display.state
         records = self._records(SHARED_TABLE)
-        fill = {ch: p for ch, p in params.items()
-                if not window_tables.is_user(records, ch)}
-        self._q2a_done_for = key
-        self._install_windows(SHARED_TABLE, fill, user=False)
-        print(f"[Step0] Step1's saved Intensity adopted from {origin or 'a saved record'} "
-              f"({len(fill)} of {len(params)} channel(s))")
-        return True
-
-    def _q2a_binding_key(self):
-        state = getattr(getattr(self, "display", None), "state", None)
-        identity = None if state is None else state.identity()
-        return (str(identity), self._current_correct_run())
-
-    def _current_correct_run(self):
-        """The correct run the workspace is editing, as session.json names
-        it; the corrected store's path outside a workspace."""
-        ws = (getattr(self, "_roi_context", None) or {}).get("roi_dir")
-        if ws:
-            try:
-                run = (run_store.load_session(ws).get("editing") or {}).get(
-                    "correct_run")
-                if run:
-                    return str(run)
-            except (OSError, ValueError):
-                pass
-        try:
-            return str(self._corrected_zarr_path() or "")
-        except Exception:                                   # noqa: BLE001
-            return ""
+        names = set(self._conditioning_channels())
+        fill = {str(ch): p for ch, p in (params_by_channel or {}).items()
+                if ch in names and isinstance(p, dict)
+                and window_tables.get(records, ch) is None
+                and state.mapping(ch) is None
+                and (ch != self.nucleus_channel or state.mapping(ch, nucleus=True) is None)
+                and not self._is_stored_placeholder(p)}
+        if candidates_only:
+            return fill
+        if not fill:
+            return False
+        installed = self._install_windows(SHARED_TABLE, fill, user=False)
+        return bool(installed)
 
     def _apply_workspace_intensity(self):
-        """Put an opened workspace's saved windows into the two tables, once:
-        Step0's saved Intensity (and its draft) into STEP0, the shared
-        record -- or Step0's last Save, which is the handoff -- into SHARED.
-
-        Waits for the slide's display binding: the records live in its
-        namespace, and a write before it would land in no slide's.
-        """
-        step0 = getattr(self, "_workspace_intensity", None)
-        shared = getattr(self, "_shared_pending", None)
-        replace = bool(getattr(self, "_workspace_replace", False))
-        if not step0 and not shared and not replace:
-            return
+        """Install a pending complete workspace replacement once bound."""
+        pending = self._shared_pending
+        if pending is None:
+            return False
         state = getattr(getattr(self, "display", None), "state", None)
         if state is None:
-            return
+            return False
         if state.binding() is None:
             ensure = getattr(self.display, "_ensure_binding", None)
-            if ensure is not None:
+            if callable(ensure):
                 ensure()
             if state.binding() is None:
-                return
-        self._workspace_intensity = None
+                return False
+        params, typed = pending
+        self._install_windows(SHARED_TABLE, params, user=typed, replace=True)
         self._shared_pending = None
-        self._workspace_replace = False
-        if step0 or replace:
-            self._install_windows(STEP0_TABLE, step0 or {}, user=True,
-                                  replace=replace)
-        if shared or replace:
-            params, typed = shared or ({}, set())
-            self._install_windows(SHARED_TABLE, params, user=typed,
-                                  replace=replace)
+        return True
 
     def _restore_workspace_windows(self, ws, draft=None):
-        """An opened workspace's Intensity, two tables from two sources (user
-        ruling 2026-10-27): STEP0 <- Step0's saved Intensity, then its draft;
-        SHARED <- the session's own shared record when it was edited against
-        this correct run, else Step0's saved Intensity -- the handoff of this
-        run. Applied as soon as the slide is bound."""
+        """Merge the old workspace's windows, or restore its unified draft."""
+        self._windows_workspace = None
         try:
             from ...utils.channel_remap_config import load_channel_remap_config
-            remap = load_channel_remap_config(self._step0_conditioning_config_path())
-            saved = dict(remap.get("channels") or {})
-        except (FileNotFoundError, ValueError) as exc:
+            saved = dict(load_channel_remap_config(
+                self._step0_conditioning_config_path()).get("channels") or {})
+        except (ValueError, OSError) as exc:
             print(f"[Workspace] no saved Intensity restored ({exc})")
             saved = {}
-        step0_windows = dict(saved)
-        if (draft or {}).get("intensity"):
-            step0_windows.update(draft["intensity"])
-        self._workspace_intensity = step0_windows or None
-        record = self._rm_shared_windows(ws)
-        if record is not None:
-            self._shared_pending = record
-            self._shared_origin = "record"
-        else:
-            self._shared_pending = (dict(saved), set()) if saved else None
-            self._shared_origin = "handoff"
-        self._q2a_done_for = None
-        self._last_handoff_run = self._current_correct_run()
-        # A WORKSPACE IS A BOUNDARY: both tables become exactly this
-        # workspace's, even when the slide (and so its namespace) is the one
-        # another workspace was just showing.
-        self._workspace_replace = True
+        path = getattr(ws, "workspace_dir", ws)
+        try:
+            sess = run_store.load_session(path)
+        except (OSError, ValueError):
+            sess = {}
+        raw = (sess.get("drafts") or {}).get("shared_windows") or {}
+        run = (sess.get("editing") or {}).get("correct_run")
+        if not isinstance(raw, dict) or (raw.get("edited_against") or {}).get("correct_run") != run:
+            raw = {}
+        shared = raw.get("params") or {}
+        typed = set(raw.get("user_adjusted") or ())
+        unified = raw.get("unified") is True
+        old_draft = (draft or {}).get("intensity") or {}
+        names = self._conditioning_channels()
+        result, chosen_user = {}, set()
+        counts = {"step0_draft": 0, "step0_saved": 0, "shared_user": 0,
+                  "shared_fallback": 0}
+        skipped = conflicts = differences = 0
+        def normalized(value):
+            if not isinstance(value, dict):
+                return None
+            try:
+                clean = normalize_channel_remap_params(
+                    {k: value[k] for k in self._INTENSITY_KEYS if k in value})
+                lo, hi, gamma = window_tables.window_of(clean)
+                if not all(math.isfinite(x) for x in (lo, hi, gamma)) or hi <= lo or gamma <= 0:
+                    return None
+                return clean
+            except (TypeError, ValueError, KeyError):
+                return None
+
+        for ch in names:
+            if not unified:
+                shared_value, saved_value = normalized(shared.get(ch)), normalized(saved.get(ch))
+                if shared_value is not None and saved_value is not None and shared_value != saved_value:
+                    differences += 1
+            candidates = ([('shared_user', shared.get(ch), ch in typed),
+                           ('step0_saved', saved.get(ch), False)] if unified else
+                          [('shared_user', shared.get(ch), True) if ch in typed else ('shared_user', None, False),
+                           ('step0_draft', old_draft.get(ch), False),
+                           ('step0_saved', saved.get(ch), False),
+                           ('shared_fallback', shared.get(ch), False)])
+            for source, value, user in candidates:
+                if not isinstance(value, dict):
+                    continue
+                if not user and self._is_stored_placeholder(value):
+                    skipped += 1
+                    continue
+                clean = normalized(value)
+                if clean is None:
+                    continue
+                result[ch] = clean
+                if user:
+                    chosen_user.add(ch)
+                counts[source] += 1
+                other_values = [normalized(v) for v in (old_draft.get(ch), saved.get(ch))
+                                if not self._is_stored_placeholder(v)] if not unified else []
+                if not unified and source == 'shared_user' and any(
+                        other is not None and other != clean for other in other_values):
+                    conflicts += 1
+                    print(f"[Intensity] conflict {ch}: shared={value} draft={old_draft.get(ch)} saved={saved.get(ch)} chosen=shared_user")
+                break
+        # Retain the original draft until a successful handoff can repeat the
+        # merge with the published remap, even after installing this preview.
+        self._remerge_draft_on_accept = (draft if draft is not None else {}) if not unified else None
+        self._shared_pending = (result, chosen_user)
+        if not unified:
+            print(f"[Intensity] workspace={path}")
+            print(f"[Intensity] previous_differences={differences}")
+            print(f"[Intensity] step0_draft={counts['step0_draft']} step0_saved={counts['step0_saved']} shared_user={counts['shared_user']} shared_fallback={counts['shared_fallback']}")
+            print(f"[Intensity] conflicts={conflicts} placeholders_skipped={skipped}")
         self._apply_workspace_intensity()
 
-    def _rm_shared_windows(self, ws):
-        """`drafts.shared_windows`: the shared table as the session left it,
-        when it was edited against the correct run being edited now. `ws`
-        is the opened workspace (or its folder)."""
-        try:
-            sess = run_store.load_session(getattr(ws, "workspace_dir", ws))
-        except (OSError, ValueError):
-            return None
-        record = (sess.get("drafts") or {}).get("shared_windows")
-        if not isinstance(record, dict):
-            return None
-        run = (sess.get("editing") or {}).get("correct_run")
-        if (record.get("edited_against") or {}).get("correct_run") != run:
-            print("[Workspace] the shared Intensity record belongs to another "
-                  "Step0 result; Step1 starts from Step0's saved Intensity")
-            return None
-        params = {str(ch): dict(p) for ch, p in (record.get("params") or {}).items()
-                  if isinstance(p, dict)}
-        return params, set(str(c) for c in (record.get("user_adjusted") or ()))
+    def _put_shared_windows_draft(self, sess, records, run):
+        return run_store.put_draft(sess, "shared_windows", {
+            "edited_against": {"correct_run": run}, "unified": True,
+            "params": window_tables.export(records, keys=self._INTENSITY_KEYS),
+            "user_adjusted": sorted(records["user_adjusted"])})
 
-    def rm_save_shared_windows(self, failures=None):
-        """Write the SHARED table -- every window, automatic or typed -- as
-        the session's `drafts.shared_windows`, bound to the correct run.
-
-        Called on every step change and on close, whatever Step1's own draft
-        is doing: Step1/Regions windows nobody committed must survive a
-        restart (user ruling 2026-10-27). Not a commit; the committed fusion
-        settings file is never touched.
-        """
+    def rm_save_shared_windows(self, failures=None, migration_only=False):
+        """Persist the unified draft and remove the old active field atomically."""
         ws = (self._roi_context or {}).get("roi_dir")
         if not ws or not os.path.isfile(os.path.join(ws, "roi_manifest.json")):
             return False
-        if self._shared_pending is not None:
-            return False        # not applied yet: the session still holds it
+        if not self._windows_workspace or os.path.abspath(ws) != os.path.abspath(self._windows_workspace[0]):
+            return False
+        state = getattr(getattr(self, "display", None), "state", None)
+        if (self._shared_pending is not None or self._remerge_draft_on_accept is not None
+                or state is None or state.binding() is None):
+            return False
         try:
             records = self._records(SHARED_TABLE)
-        except Exception as exc:                            # noqa: BLE001 -- never raises
-            error_hook.report(exc, "shared Intensity not saved")
-            if failures is not None:
-                failures.append("the shared Intensity windows")
-            return False
-        if not records["params"]:
-            return False
-        try:
+            if not records["params"]:
+                return False
             sess = run_store.load_session(ws)
             run = (sess.get("editing") or {}).get("correct_run")
-            sess = run_store.put_draft(sess, "shared_windows", {
-                "edited_against": {"correct_run": run},
-                "params": window_tables.export(records),
-                "user_adjusted": sorted(records["user_adjusted"])})
+            if not run or run != self._windows_workspace[1]:
+                return False
+            previous = (sess.get("drafts") or {}).get("shared_windows") or {}
+            if migration_only and previous.get("unified") is not True:
+                names = set(self._conditioning_channels())
+                valid = len(names.intersection(records["params"]))
+                print(f"[Intensity] channels={len(names)} valid={valid} missing={len(names)-valid}")
+            if (migration_only and previous.get("unified") is True
+                    and (previous.get("edited_against") or {}).get("correct_run") == run):
+                return True
+            sess = self._put_shared_windows_draft(sess, records, run)
+            step0 = (sess.get("drafts") or {}).get("step0")
+            if isinstance(step0, dict) and step0.get("edited_against") == sess.get("editing"):
+                step0.pop("intensity", None)
             run_store.save_session(ws, sess)
-        except Exception as exc:                            # noqa: BLE001 -- never raises
+            if not previous.get("unified"):
+                print("[Intensity] unified draft saved")
+        except Exception as exc:
             error_hook.report(exc, "shared Intensity not saved")
             if failures is not None:
                 failures.append("the shared Intensity windows")
             return False
         return True
-
-    def _handoff_windows_to_shared(self):
-        """A Save that published a NEW correct run (or the first handoff)
-        starts Step1 from Step0's windows: the SHARED table becomes a copy
-        of STEP0's -- records and windows, nothing typed -- and any pending
-        or once-only adoption for the old run is retired so it cannot
-        overwrite the copy. An Intensity-only Save never comes here."""
-        state = getattr(getattr(self, "display", None), "state", None)
-        src = self._records(STEP0_TABLE)
-        dst = self._records(SHARED_TABLE)
-        dst["params"].clear()
-        dst["user_adjusted"].clear()
-        windows = {}
-        for ch, p in src["params"].items():
-            if not window_tables.is_user(src, ch) and self._is_stored_placeholder(p):
-                continue                      # never handed over as a window (plan §2.3)
-            window_tables.put(dst, ch, p, user=False)
-            windows[(ch, False)] = window_tables.window_of(p)
-        if state is not None:
-            for key, window in state.mappings(table=STEP0_TABLE).items():
-                if key[1]:
-                    windows[key] = window
-            state.replace_mappings(windows, origin="handoff", table=SHARED_TABLE)
-        self._shared_pending = None
-        self._shared_origin = "handoff"
-        self._q2a_done_for = self._q2a_binding_key()
-        if self._projected_table == SHARED_TABLE:
-            self._project_table(SHARED_TABLE)
 
     # ── workspaces: Save / Save as (block A6 W2, W3) ──────────────────
 
@@ -12492,13 +12473,13 @@ class Step0Page(QWidget):
             return False
         try:
             config = self._clean_correction_config(self._build_config())
-            # STEP0's own windows, whatever the Intensity window is showing.
-            intensity = window_tables.export(self._records(STEP0_TABLE),
-                                             keys=self._INTENSITY_KEYS) or None
             sess = run_store.load_session(ws)
-            sess = run_store.put_draft(sess, "step0", {
-                "correction_config": config, "intensity": intensity,
-                "edited_against": sess.get("editing")})
+            old = (sess.get("drafts") or {}).get("step0") or {}
+            draft = {"correction_config": config,
+                     "edited_against": sess.get("editing")}
+            if old.get("edited_against") == sess.get("editing") and "intensity" in old:
+                draft["intensity"] = old["intensity"]
+            sess = run_store.put_draft(sess, "step0", draft)
             run_store.save_session(ws, sess)
         except Exception as exc:                            # noqa: BLE001 -- never raises
             error_hook.report(exc, "Step0 draft not saved")
@@ -12521,7 +12502,14 @@ class Step0Page(QWidget):
         try:
             sess = run_store.load_session(ws)
             drafts = dict(sess.get("drafts") or {})
-            drafts.pop("step0", None)           # what Step0 shows is now saved
+            old_step0 = drafts.get("step0")
+            records = self._records(SHARED_TABLE)
+            current_step0 = isinstance(old_step0, dict) and old_step0.get("edited_against") == sess.get("editing")
+            if current_step0:
+                drafts.pop("step0", None)
+            if current_step0 and not records["params"] and "intensity" in old_step0:
+                drafts["step0"] = {"edited_against": old_step0.get("edited_against"),
+                                   "intensity": old_step0["intensity"]}
             sess["drafts"] = drafts
             new_run = run_store.rel(project, os.path.dirname(corrected))
             # Compared BEFORE the binding is replaced: a new correct run is
@@ -12532,7 +12520,10 @@ class Step0Page(QWidget):
             sess["editing"] = {
                 "correct_run": new_run,
                 "geometry_revision": int((manifest or {}).get("geometry_revision") or 0)}
+            if records["params"]:
+                sess = self._put_shared_windows_draft(sess, records, new_run)
             run_store.save_session(ws, sess)
+            self._remerge_draft_on_accept = None
         except (OSError, ValueError) as exc:
             print(f"[Step0] session.json not updated ({exc})")
             QtWidgets.QMessageBox.warning(
@@ -12540,7 +12531,6 @@ class Step0Page(QWidget):
                 f"The correction was saved, but the workspace's session.json "
                 f"could not be updated:\n\n{exc}\n\nThe next start may not "
                 "open this correction as the one being edited.")
-        self._last_handoff_run = self._current_correct_run()
         return changed
 
     def _confirm_raw_channels(self):
@@ -13303,15 +13293,7 @@ class Step0Page(QWidget):
                 "Step0 outputs could not be committed, so Step1 was not notified.\n\n"
                 f"Details: {e}")
             return False
-        new_run = self._rm_note_editing(manifest)
-        if new_run is None:
-            # Outside a workspace there is no session to compare against: the
-            # published corrected store says whether these are new pixels.
-            run = str(manifest.get("corrected_zarr_path", zarr_path) or "")
-            new_run = run != self._last_handoff_run
-            self._last_handoff_run = run
-        if new_run:
-            self._handoff_windows_to_shared()
+        self._rm_note_editing(manifest)
         self._rm_forget_settings()                 # this Save completed (plan §3.6)
         self._show_decision_status(self.current_channel)
         self.step0_complete.emit(

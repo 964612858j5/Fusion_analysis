@@ -297,6 +297,31 @@ def test_leaving_step1_and_closing_release_the_montage(app, tmp_path, monkeypatc
     assert not again.is_alive() and w._preseg_montage_supply is None
 
 
+@pytest.mark.parametrize("gpu", [False, True])
+def test_hidden_intensity_does_not_schedule_montage_and_return_refreshes(
+        app, tmp_path, monkeypatch, gpu):
+    w = _window(app, tmp_path, monkeypatch, _Provider(), gpu=gpu)
+    try:
+        if gpu:
+            _gpu_or_skip(w)
+        assert _pump(lambda: all(img.image is not None for img in w._preseg_montage._images)) if not gpu else True
+        supply = w._preseg_montage_supply
+        forgotten = []
+        if supply is not None:
+            monkeypatch.setattr(supply, "forget_composites", lambda: forgotten.append(True))
+        w._montage_timer.stop()
+        w._current_step = 0
+        w._display.state.mapping_changed.emit("CD3")
+        assert not w._montage_timer.isActive()
+        assert forgotten == []
+        w._step1_whole_slide_step_changed(0)
+        w._current_step = 1
+        w._step1_whole_slide_step_changed(1)
+        assert _pump(lambda: w._preseg_montage_supply is not None)
+    finally:
+        w.close()
+
+
 def test_a_run_shows_its_own_frozen_patches(app, tmp_path, monkeypatch):
     prov = _Provider()
     w = _window(app, tmp_path, monkeypatch, prov)

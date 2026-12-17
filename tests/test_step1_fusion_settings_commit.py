@@ -639,19 +639,53 @@ def test_restored_settings_bring_their_windows_back_as_the_current_intensity(
     saved with; they become the one current Intensity (through Step0's page,
     which writes nothing to disk)."""
     w = _window(app, tmp_path)
-    adopted = []
     try:
         mapping = {"CD3": {"min": 0.0, "max": 208.0, "gamma": 1.0}}
         monkeypatch.setattr(type(w), "_display_mapping", lambda self, *a, **k: mapping)
         _enable(w, "CD3", True)
         assert w._commit_fusion_settings() is True
         saved = w._committed_fusion_settings()
-        monkeypatch.setattr(w._step0, "adopt_intensity",
-                            lambda params, origin="": adopted.append(dict(params)) or True)
+        w._step0.set_display_mapping("CD3", 10.0, 100.0, 1.0)
         w._display.fusion.install_committed_snapshot(None)
         restored = w._restore_fusion_settings()
         assert restored is not None
-        assert adopted == [saved["display_mapping"]]
+        assert w._display.state.mapping("CD3") == (10.0, 100.0, 1.0)
+    finally:
+        w.close()
+
+
+def test_q2a_skips_component_lookup_when_no_windows_are_missing(app, tmp_path, monkeypatch):
+    w = _window(app, tmp_path)
+    try:
+        _enable(w, "CD3", True)
+        w._step0.set_display_mapping("CD3", 10., 100., 1.)
+        assert w._commit_fusion_settings()
+        monkeypatch.setattr(w._step0, "_conditioning_channels", lambda: ["CD3"])
+        monkeypatch.setattr(w, "_changed_fusion_components", lambda *_: pytest.fail("Q2a read components"))
+        monkeypatch.setattr(w, "_rm_check_settings_binding", lambda: None)
+        assert not w._adopt_committed_windows_at_reopen()
+        assert w._restore_fusion_settings() is not None
+    finally:
+        w.close()
+
+
+def test_historical_manual_windows_survive_step1_auto_restore(app, tmp_path, monkeypatch):
+    w = _window(app, tmp_path)
+    try:
+        manual = {"DAPI": (0., 40., .7), "CD45RO": (0., 20., .8), "HsBAg": (0., 30., 1.3)}
+        old = {"DAPI": (1., 105.2, 1.), "CD45RO": (1., 94.9, 1.), "HsBAg": (1., 255., 1.)}
+        mapping = {ch: {"min": v[0], "max": v[1], "gamma": v[2]} for ch, v in old.items()}
+        monkeypatch.setattr(w, "_display_mapping", lambda *a, **k: mapping)
+        monkeypatch.setattr(w._step0, "_conditioning_channels", lambda: list(manual))
+        w._step0.nucleus_channel = "DAPI"
+        assert w._commit_fusion_settings()
+        for ch, value in manual.items():
+            w._step0.set_display_mapping(ch, *value)
+        assert w._restore_fusion_settings() is not None
+        for ch, value in manual.items():
+            w._display.state.fill_seed(ch, 1., 255.)
+            assert w._display.state.mapping(ch) == value
+        assert w._display.state.mapping("DAPI", nucleus=True) == manual["DAPI"]
     finally:
         w.close()
 
@@ -703,5 +737,106 @@ def test_a_changed_correction_of_a_fusion_channel_unsaves_the_settings(
         # the same weights, a new identity: what a pre-segmentation compares
         assert w._committed_fusion_settings()["hash"] == before["hash"]
         assert w._preseg_current()[3] == {"CD3": ["tophat", "t2"], "DAPI": ["original", ""]}
+    finally:
+        w.close()
+
+
+def test_zero_weight_windows_do_not_dirty_the_committed_fusion(app, tmp_path, monkeypatch):
+    w = _window(app, tmp_path)
+    mapping = {ch: {"min": 1., "max": 100., "gamma": 1.}
+               for ch in ("DAPI", "CD3", "CD8")}
+    try:
+        monkeypatch.setattr(w, "_display_mapping", lambda *a, **k: mapping)
+        _enable(w, "CD3", True)
+        w.config._rows["CD3"].spin.setValue(0.5)
+        _enable(w, "CD8", True)
+        w.config._rows["CD8"].spin.setValue(0.0)
+        _tokens(w, monkeypatch, {"CD3": "t1", "CD8": "t1"})
+        assert w._commit_fusion_settings()
+        assert not w._fusion_settings_dirty()
+        mapping["CD8"]["max"] = 50.
+        assert not w._fusion_settings_dirty()
+        _tokens(w, monkeypatch, {"CD3": "t1", "CD8": "t2"})
+        assert not w._rm_check_settings_binding()
+        assert not w._fusion_settings_dirty()
+        mapping["CD3"]["max"] = 40.
+        assert w._fusion_settings_dirty()
+        mapping["CD3"]["max"] = 100.
+        assert not w._fusion_settings_dirty()
+        mapping["DAPI"]["gamma"] = .7
+        assert w._fusion_settings_dirty()
+        mapping["DAPI"]["gamma"] = 1.
+        assert not w._fusion_settings_dirty()
+        w.config._rows["CD8"].spin.setValue(0.4)
+        assert w._fusion_settings_dirty()
+        w.config._rows["CD8"].spin.setValue(0.0)
+        assert not w._fusion_settings_dirty()
+        # A positive committed weight becoming zero is a fusion change too.
+        w.config._rows["CD8"].spin.setValue(0.4)
+        assert w._commit_fusion_settings()
+        assert not w._fusion_settings_dirty()
+        w.config._rows["CD8"].spin.setValue(0.0)
+        assert w._fusion_settings_dirty()
+        w.config._rows["CD8"].spin.setValue(0.4)
+        assert not w._fusion_settings_dirty()
+    finally:
+        w.close()
+
+
+def test_zero_weight_first_automatic_window_keeps_settings_clean(app, tmp_path, monkeypatch):
+    w = _window(app, tmp_path)
+    mapping = {ch: {"min": 1., "max": 100., "gamma": 1.} for ch in ("DAPI", "CD3")}
+    try:
+        monkeypatch.setattr(w, "_display_mapping", lambda *a, **k: mapping)
+        _enable(w, "CD3")
+        _enable(w, "CD8")
+        w.config._rows["CD8"].spin.setValue(0.)
+        assert w._commit_fusion_settings()
+        assert not w._fusion_settings_dirty()
+        mapping["CD8"] = {"min": 3., "max": 80., "gamma": 1., "auto": True}
+        assert not w._fusion_settings_dirty()
+    finally:
+        w.close()
+
+
+def test_zero_group_weight_ignores_member_window(app, tmp_path, monkeypatch):
+    w = _window(app, tmp_path)
+    mapping = {ch: {"min": 1., "max": 100., "gamma": 1.} for ch in ("DAPI", "CD3", "CD8")}
+    try:
+        monkeypatch.setattr(w, "_display_mapping", lambda *a, **k: mapping)
+        _enable(w, "CD8")
+        w.config._rows["CD8"].spin.setValue(0.5)
+        fusion = w._display.fusion
+        affected = []
+        for group, members in fusion.groups().items():
+            if "CD8" in members:
+                affected.append(group)
+                fusion.set_group_weight(group, 0.)
+        assert affected
+        assert w._commit_fusion_settings()
+        assert not w._fusion_settings_dirty()
+        mapping["CD8"]["max"] = 50.
+        assert not w._fusion_settings_dirty()
+    finally:
+        w.close()
+
+
+def test_hidden_channel_window_change_refreshes_step1_buttons(app, tmp_path, monkeypatch):
+    w = _window(app, tmp_path)
+    try:
+        _enable(w, "CD3")
+        assert w._commit_fusion_settings()
+        QtWidgets.QApplication.processEvents()
+        calls = []
+        original = w._update_fusion_settings_state
+        def update():
+            calls.append(True)
+            return original()
+        monkeypatch.setattr(w, "_update_fusion_settings_state", update)
+        assert "CD8" not in w.config.visible_channels()
+        w._display.state.set_mapping("CD8", 3., 80., origin="step0")
+        QtWidgets.QApplication.processEvents()
+        assert calls
+        assert not w._btn_save_fusion_settings.isEnabled()
     finally:
         w.close()

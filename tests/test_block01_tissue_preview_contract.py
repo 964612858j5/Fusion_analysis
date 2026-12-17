@@ -793,7 +793,7 @@ def test_the_mapping_is_one_set_of_numbers_across_the_walk(app):
             _goto(w, step)
             answers.append(state.mapping("CD3", table=_shown_table(w)))
         assert answers[0] == answers[-1], answers
-        assert answers[0][1] == pytest.approx(hi / 2.0)
+        assert answers[0][1] == pytest.approx(hi / 4.0)
         assert len(set(answers[1:4])) == 1, answers
         assert answers[1][1] == pytest.approx(hi / 4.0)
     finally:
@@ -882,7 +882,7 @@ def test_the_intensity_window_is_editable_in_every_step(app):
             # The numbers are the same ones in Step1/2/3 -- one store, never
             # copied per step -- and Step0 keeps its own (ruling 2026-10-27).
             assert state.mapping("CD3", table=_shown_table(w))[1] == \
-                pytest.approx(hi / 5.0 if step == 0 else hi / 3.0), step
+                pytest.approx(hi / 5.0), step
 
         # ...and the one thing that DOES disable it is a running job.
         w._lock_ui()

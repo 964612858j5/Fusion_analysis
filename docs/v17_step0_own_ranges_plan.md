@@ -1,3 +1,7 @@
+# 2026-12-16 裁决覆盖
+
+R1、R2 的 Step0 独立窗口裁决取消，所有步骤使用一份窗口。R3 的跨重启恢复保留，改为统一工作区草稿。A4 同时适用于零权重通道的窗口和校正。旧工作区逐通道按共享表明确手调、Step0 草稿、已发布 remap、共享表其余记录、有效 committed 设置的顺序补齐。Step0 Save 和 Save Fusion Settings 继续作为两个独立的显式保存边界。
+
 # Step0 keeps its own Min/Max/Gamma — plan (v4, 2026-10-27)
 
 v1-v3 were REJECTED by review (codex_s0ranges_plan_1..3.out). v4 answers

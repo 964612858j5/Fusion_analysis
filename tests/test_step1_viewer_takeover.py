@@ -812,3 +812,49 @@ def test_a_burst_behind_the_slide_viewer_checks_the_settings_once(
         assert checks == [1]
     finally:
         _close(rig)
+
+
+def test_queued_legacy_preview_waits_outside_step1(app, monkeypatch, tmp_path):
+    rig = _window(app, monkeypatch, tmp_path)
+    try:
+        _in(rig, 1)
+        rig.w._step1_mount.restore_legacy()
+        snaps = []
+        monkeypatch.setattr(rig.w, "_frame_snapshot", lambda rev: snaps.append(rev) or None)
+        monkeypatch.setattr(rig.w, "_frame_now", lambda: 0.0)
+        monkeypatch.setattr(rig.w, "_arm_frame_timer", lambda ms: None)
+        rig.w._frame_last_publish = 0.0
+        rig.w._schedule_preview_update()
+        monkeypatch.setattr(rig.w, "_step3_refresh_masks", lambda: None)
+        _in(rig, 3)
+        rig.w._apply_pending_preview_update()
+        assert not snaps
+        assert rig.w.__dict__.get("_legacy_preview_owed") is True
+        rig.w._frame_last_publish = -10.0
+        _in(rig, 1)
+        if rig.w._step1_whole_slide_active():
+            rig.w._step1_mount.restore_legacy()
+            rig.w._repay_legacy_preview()
+        rig.w._apply_pending_preview_update()
+        assert snaps
+    finally:
+        _close(rig)
+
+
+def test_step0_window_before_first_entry_defers_one_legacy_redraw(app, monkeypatch, tmp_path):
+    rig = _window(app, monkeypatch, tmp_path)
+    try:
+        calls = []
+        monkeypatch.setattr(rig.w, "_schedule_preview_update", lambda: calls.append("draw"))
+        assert rig.w._current_step == 0
+        rig.w._display.state.set_mapping("CD3", 3., 40., origin="step0")
+        rig.w._display.state.set_mapping("CD3", 4., 50., origin="step0")
+        assert calls == []
+        assert rig.w._legacy_preview_owed
+        _in(rig, 1)
+        rig.w._step1_mount.restore_legacy()
+        rig.w._repay_legacy_preview()
+        rig.w._repay_legacy_preview()
+        assert calls == ["draw"]
+    finally:
+        _close(rig)

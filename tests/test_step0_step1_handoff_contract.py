@@ -333,21 +333,26 @@ def test_real_step0_writer_publishes_authoritative_manifest(app, tmp_path, monke
             "name": "R1", "bbox_fullres": [0, 5, 0, 5], "shape": [5, 5],
         }]
         page._standard_patches = lambda _rois: [{"coords": [0, 5, 0, 5]}]
+        page.display._ensure_binding()
+        page.set_display_mapping("CD68", 0., 40., 0.7)
         page._cond_workbench = SimpleNamespace(
+            _names=["CD68"],
             has_channel_data=lambda: True,
-            build_config=lambda: default_channel_remap_config(["CD68"]),
+            build_config=lambda params: dict(default_channel_remap_config(["CD68"]), channels=params),
         )
         # The test targets persistence + manifest publication. Source-aware
         # pixel calibration is covered by its dedicated suite.
         page._apply_source_aware_identity = lambda cfg: cfg
-        assert page._persist_step0_remap_config() is True
         monkeypatch.setattr(
             step0_module, "mark_roi_step",
             lambda *_a, **_k: (_ for _ in ()).throw(OSError("index unavailable")),
         )
 
-        _, _, _, written = page._write_step0_handoff(
-            {"method_params": {}, "channel_decisions": {}}, str(corrected))
+        published = []
+        page.step0_complete.connect(published.append)
+        assert page._emit_complete(
+            {"method_params": {}, "channel_decisions": {}}, str(corrected), {})
+        assert len(published) == 1
         manifest_path = step0 / "step0_roi_result.json"
         on_disk = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert on_disk["handoff_schema_version"] == 2
@@ -356,9 +361,10 @@ def test_real_step0_writer_publishes_authoritative_manifest(app, tmp_path, monke
         assert identity["dataset_fingerprint"] == fingerprint(raw)
         assert on_disk["channel_remap_config_path"] == str(
             (step0 / "step0_channel_remap.json").resolve())
-        assert on_disk["channel_remap_config_hash"] == channel_remap_config_hash(
-            load_channel_remap_config(on_disk["channel_remap_config_path"]))
-        assert written["step0_roi_result_path"] == str(manifest_path.resolve())
+        saved_remap = load_channel_remap_config(on_disk["channel_remap_config_path"])
+        assert saved_remap["channels"]["CD68"]["max"] == 40.
+        assert on_disk["channel_remap_config_hash"] == channel_remap_config_hash(saved_remap)
+        assert published[0]["step0_manifest_path"] == str(manifest_path.resolve())
 
         # Mutation sanity: each v2 authority field is required by the real
         # Step1 reader; deleting any one must reject the handoff.
@@ -394,6 +400,80 @@ def test_real_step0_writer_publishes_authoritative_manifest(app, tmp_path, monke
         assert manifest_path.read_bytes() == old_manifest_bytes
         assert not manifest_path.with_name(
             manifest_path.name + f".tmp.{os.getpid()}").exists()
+
+        # A downstream edit is a workspace draft; it must survive a real
+        # session reload without rewriting the published scientific files.
+        from block01.utils import run_store as rs
+        (base / "roi_manifest.json").write_text("{}")
+        (tmp_path / "project_manifest.json").write_text("{}")
+        session = rs.load_session(str(base))
+        session["editing"] = {"correct_run": "rois/ws/runs/correct_a", "geometry_revision": 0}
+        rs.save_session(str(base), session)
+        page._cond_workbench = None
+        page._channel_order = ["CD68"]
+        page._restore_workspace_windows(str(base))
+        page._windows_workspace = (str(base), "rois/ws/runs/correct_a")
+        # This unit fixture represents an accepted workspace handoff.
+        page._remerge_draft_on_accept = None
+        step1.mkdir(exist_ok=True)
+        from test_step1_fusion_settings_commit import _window as fusion_window, _enable
+        fusion_setup = tmp_path / "fusion-setup"
+        fusion_setup.mkdir()
+        fusion_owner = fusion_window(app, fusion_setup)
+        try:
+            fusion_owner.step0_output["step1_dir"] = str(step1)
+            _enable(fusion_owner, "CD3", True)
+            assert fusion_owner._commit_fusion_settings()
+        finally:
+            fusion_owner.close()
+        fusion_file = step1 / "step1_fusion_settings.json"
+        fusion_before = fusion_file.read_bytes()
+        page.set_display_mapping("CD68", 2., 35., .8)
+        assert page.rm_save_shared_windows()
+        assert fusion_file.read_bytes() == fusion_before
+        remap_before = (step0 / "step0_channel_remap.json").read_bytes()
+        manifest_before = manifest_path.read_bytes()
+        page.teardown()
+        page.deleteLater()
+        reopened = Step0Page()
+        try:
+            reopened.ome_path = str(raw)
+            reopened.output_dir = str(step0)
+            reopened.loader = Loader(raw)
+            reopened.nucleus_channel = "DAPI"
+            reopened._channel_order = ["CD68"]
+            reopened._roi_context = {"roi_dir": str(base), "project_dir": str(tmp_path),
+                                     "step_dirs": {"step0": str(step0), "step1": str(step1), "step2": str(step2)}}
+            reopened.display._ensure_binding()
+            reopened._restore_workspace_windows(str(base))
+            assert reopened.display.state.mapping("CD68") == (2., 35., .8)
+            # A cold reopen must detect the downstream edit before Intensity
+            # has loaded any channel pixels.
+            assert not reopened._cond_workbench.has_channel_data()
+            assert reopened._intensity_settings_changed()
+            assert (step0 / "step0_channel_remap.json").read_bytes() == remap_before
+            assert manifest_path.read_bytes() == manifest_before
+            assert fusion_file.read_bytes() == fusion_before
+            assert channel_remap_config_hash(load_channel_remap_config(str(step0 / "step0_channel_remap.json"))) == on_disk["channel_remap_config_hash"]
+            reopened._apply_source_aware_identity = lambda cfg: cfg
+            monkeypatch.setattr(step0_module.os, "replace", real_replace)
+            reopened.patches = [(0, 5, 0, 5)]
+            reopened.current_patch_idx = 0
+            reopened.panel_csv_path = ""
+            reopened.panel_groups = {"markers": {"CD68": 1.0}}
+            reopened._is_full_wsi_mode = lambda: False
+            reopened._clean_correction_config = lambda value: value
+            reopened._standard_rois = lambda: [{"name": "R1", "bbox_fullres": [0, 5, 0, 5], "shape": [5, 5]}]
+            reopened._standard_patches = lambda _rois: [{"coords": [0, 5, 0, 5]}]
+            assert reopened._emit_complete({"method_params": {}, "channel_decisions": {}}, str(corrected), {})
+            remap = load_channel_remap_config(str(step0 / "step0_channel_remap.json"))
+            assert remap["channels"]["CD68"]["max"] == 35.
+            republished = json.loads(manifest_path.read_text())
+            assert republished["channel_remap_config_hash"] == channel_remap_config_hash(remap)
+            assert republished["channel_remap_config_hash"] != on_disk["channel_remap_config_hash"]
+        finally:
+            reopened.teardown()
+            reopened.deleteLater()
     finally:
         page.teardown()
         page.deleteLater()
@@ -1353,6 +1433,22 @@ def _wire_window(w, watchers=None):
     return counts, shots
 
 
+def test_historical_manual_windows_survive_explicit_session_load(tmp_path, monkeypatch, app):
+    run = make_run(tmp_path, remap=True)
+    names = ["DAPI", "CD68", "CD45RO", "HsBAg"]
+    w = _restore_window(run, monkeypatch, loader_channels=names)
+    session_path = _atomic_session(run)
+    _wire_window(w)
+    _prebind(w, run.raw)
+    manual = {"DAPI": (0., 40., .7), "CD45RO": (0., 20., .8), "HsBAg": (0., 30., 1.3)}
+    for ch, value in manual.items():
+        w._display.state.set_mapping(ch, *value, origin="step1")
+    assert w._load_previous_step1_session(auto=False, path=str(session_path))
+    for ch, value in manual.items():
+        w._display.state.fill_seed(ch, 1., 255.)
+        assert w._display.state.mapping(ch) == value
+
+
 def test_a_restore_never_reaches_the_panel_signal_half_done(tmp_path,
                                                             monkeypatch, app):
     """A: the REAL `ConfigPanel`'s compatibility signal, during a restore.
@@ -1960,3 +2056,173 @@ def test_a_failed_channel_universe_puts_the_preview_mode_back(
         w._restore_step1_scientific_state(sess, source_path=str(run.raw))
 
     _assert_failed_restore_changed_nothing(w, counts, before, mode_before)
+
+
+@pytest.mark.parametrize("failure", ["invalid", "missing", "hash_mismatch", "save_after_rejection", "save_session_failure"])
+def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypatch, failure):
+    """The real writer, session, workspace restore and handoff reader share one draft."""
+    import zarr
+    from block01.ui.main_window import MainWindow
+    from block01.utils import roi_project, run_store as rs
+    from block01.utils.channel_remap_config import channel_remap_config_hash, load_channel_remap_config
+    from test_v16_project_identity import _write_slide
+    from test_step0_background_correction_tab import _GpuPathLoader
+
+    raw = _write_slide(tmp_path / "slide.ome.tif", shape=(128, 128), levels=1)
+    project = str(tmp_path / "project")
+    ctx = roi_project.create_full_wsi_context(project, (128, 128), raw)
+    run = rs.new_run(ctx["roi_dir"], "correct")
+    corrected = os.path.join(run, "corrected_channels.zarr")
+    zarr.open_group(corrected, mode="w")
+    rs.write_params(run, {"kind": "correct", "corrected": {}})
+    rs.write_inputs(run, None, slide_id="")
+    rs.publish(run)
+
+    def prepare(w):
+        page = w._step0
+        page.ome_path = raw
+        page.output_dir = project
+        page.loader = _GpuPathLoader()
+        page.loader.filepath = raw
+        page._channel_order = ["DAPI", "CD3", "CD8"]
+        page.nucleus_channel = "DAPI"
+        page.display._ensure_binding()
+        return page
+
+    w = MainWindow()
+    try:
+        page = prepare(w)
+        page._roi_context = ctx
+        page.patches = [(0, 5, 0, 5)]
+        page.current_patch_idx = 0
+        page.panel_csv_path = ""
+        page.panel_groups = {"markers": {"CD3": 1.0}}
+        page._is_full_wsi_mode = lambda: False
+        page._clean_correction_config = lambda value: value
+        page._standard_rois = lambda: [{"name": "R1", "bbox_fullres": [0, 5, 0, 5], "shape": [5, 5]}]
+        page._standard_patches = lambda _rois: [{"coords": [0, 5, 0, 5]}]
+        # Calibration reads real slide pixels; this test isolates that external
+        # calibration so it can focus on the persistence and handoff boundary.
+        page._apply_source_aware_identity = lambda cfg: cfg
+        page.set_display_mapping("CD3", 0., 40., .7)
+        assert page._emit_complete({"method_params": {}, "channel_decisions": {}}, corrected, {})
+        session = rs.load_session(ctx["roi_dir"])
+        assert session["editing"]["correct_run"] == rs.rel(project, run)
+        assert w._step1_context_ready
+        page.display.state.set_mapping("CD3", 2., 35., .8, origin="step1")
+        w.close()
+        assert rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]["params"]["CD3"]["max"] == 35.
+    finally:
+        w.close()
+
+    # Represent a pre-unification session, and a damaged committed snapshot.
+    legacy = rs.load_session(ctx["roi_dir"])
+    legacy["drafts"]["shared_windows"].pop("unified")
+    legacy["drafts"]["shared_windows"]["user_adjusted"] = []
+    rs.save_session(ctx["roi_dir"], legacy)
+    remap_path = os.path.join(ctx["step_dirs"]["step0"], "step0_channel_remap.json")
+    remap_bytes = open(remap_path, "rb").read()
+    fusion_file = os.path.join(ctx["step_dirs"]["step1"], "step1_fusion_settings.json")
+    with open(fusion_file, "w") as f:
+        f.write("invalid committed settings")
+
+    w2 = MainWindow()
+    try:
+        page = prepare(w2)
+        page._choose_workspace = lambda rows: rows[0]
+        if failure == "missing":
+            os.remove(remap_path)
+        elif failure == "hash_mismatch":
+            altered = json.loads(remap_bytes)
+            altered["channels"]["CD3"]["max"] = 80.
+            with open(remap_path, "w") as f:
+                json.dump(altered, f)
+        else:
+            with open(remap_path, "w") as f:
+                f.write("invalid")
+        assert page._open_existing_workspace() is not None
+        manifest_path = os.path.join(ctx["step_dirs"]["step0"], "step0_roi_result.json")
+        # A temporarily unreadable remap makes the authority read fail.
+        assert page._announce_opened_workspace()
+        assert not w2._step1_context_ready
+        assert page._windows_workspace is None
+        assert not rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"].get("unified")
+        assert not page.rm_save_shared_windows()
+        w2.close()
+        assert not rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"].get("unified")
+    finally:
+        w2.close()
+
+    w2 = MainWindow()
+    try:
+        page = prepare(w2)
+        page._choose_workspace = lambda rows: rows[0]
+        assert page._open_existing_workspace() is not None
+        assert page._announce_opened_workspace()
+        assert not w2._step1_context_ready
+        if failure in ("save_after_rejection", "save_session_failure"):
+            page._confirm_raw_channels = lambda: True
+            from block01.ui.step0 import step0_page as step0_module
+            monkeypatch.setattr(step0_module.QMessageBox, "information", lambda *_a, **_k: None)
+            failures = []
+            if failure == "save_session_failure":
+                save_session = rs.save_session
+
+                def fail_once(*args, **kwargs):
+                    if not failures:
+                        failures.append(True)
+                        raise OSError("temporary session write failure")
+                    return save_session(*args, **kwargs)
+
+                monkeypatch.setattr(rs, "save_session", fail_once)
+                monkeypatch.setattr(step0_module.QMessageBox, "warning", lambda *_a, **_k: None)
+            page._save_and_continue()
+            if failure == "save_session_failure":
+                assert failures == [True]
+            assert w2._step1_context_ready
+            assert page._remerge_draft_on_accept is None
+            page.set_display_mapping("CD3", 4., 30., .9)
+            w2.close()
+            draft = rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]
+            assert draft["unified"] is True
+            assert draft["params"]["CD3"]["max"] == 30.
+            return
+        page.set_display_mapping("CD8", 3., 25., .6)
+        with open(remap_path, "wb") as f:
+            f.write(remap_bytes)
+        assert w2._handoff_ready(lambda: None, lambda _: None) == "ready"
+        assert page._windows_workspace is not None
+        migrated = rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]
+        assert migrated["unified"] is True
+        assert migrated["params"]["CD3"]["max"] == 40.
+        assert migrated["params"]["CD8"]["max"] == 25.
+        assert "CD8" in migrated["user_adjusted"]
+        assert page.display.state.mapping("CD3") == (0., 40., .7)
+        page.display.state.set_mapping("CD3", 4., 30., .9, origin="step1")
+        w2.close()
+        draft = rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]
+        assert draft["unified"] is True
+        assert draft["params"]["CD3"]["max"] == 30.
+    finally:
+        w2.close()
+
+    w3 = MainWindow()
+    try:
+        page = prepare(w3)
+        page._choose_workspace = lambda rows: rows[0]
+        assert page._open_existing_workspace() is not None
+        assert page._remerge_draft_on_accept is None
+        assert page._announce_opened_workspace()
+        assert w3._step1_context_ready
+        assert page.display.state.mapping("CD3") == (4., 30., .9)
+        assert not page._cond_workbench.has_channel_data()
+        page._confirm_raw_channels = lambda: True
+        from block01.ui.step0 import step0_page as step0_module
+        monkeypatch.setattr(step0_module.QMessageBox, "information", lambda *_a, **_k: None)
+        page._save_and_continue()
+        remap = load_channel_remap_config(os.path.join(ctx["step_dirs"]["step0"], "step0_channel_remap.json"))
+        manifest = json.loads(open(manifest_path).read())
+        assert remap["channels"]["CD3"]["max"] == 30.
+        assert manifest["channel_remap_config_hash"] == channel_remap_config_hash(remap)
+    finally:
+        w3.close()

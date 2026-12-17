@@ -66,6 +66,61 @@ def attach_candidates(d: Dict, candidates: Dict) -> None:
     log(d, {"kind": "attach_candidates", "candidates_version": d["candidates_version"]})
 
 
+def append_candidates(d: Dict, candidates: Dict, parent: Dict, study: Optional[Dict] = None):
+    """Append intersecting candidates without replacing the shared draft."""
+    from .raster import AnalysisRaster, ShapeRaster
+    shape = shape_of(d)
+    version = int(candidates["version"])
+    if candidates.get("slide_id") != d["slide_id"]:
+        raise RegionsError("the candidates are for another slide")
+    if d.get("candidates_version") not in (None, version):
+        raise RegionsError("the candidate version does not match the document")
+    if d.get("map_sha256") and (study is None or study["map_sheet"]["sha256"] != d["map_sha256"]):
+        raise RegionsError("the attached map sheet cannot be verified")
+    probe = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": parent,
+                            "cores": [], "exclusions": []})
+    seen = {p.get("candidate_id") for p in d["pieces"].values() if p.get("candidate_id") is not None}
+    existing = [G.region_outline([d["pieces"][p]["polygon"] for p in core["pieces"]], shape)["polygon_fullres"]
+                for core in d["cores"].values() if core["pieces"]]
+    existing += [p["polygon"] for p in d["pieces"].values() if p["owner"] is None]
+    selected, duplicates, conflicts = [], 0, 0
+    for c in candidates["candidates"]:
+        poly = [list(q) for q in c.get("outline") or []]
+        if len(poly) < 3:
+            poly = G.circle_polygon(c["cy"], c["cx"], c["radius"], shape)
+        if not probe.parent.overlaps(tuple(G.bbox_of(poly, shape))):
+            continue
+        probe.cores = [ShapeRaster(poly, shape)]
+        if not probe.core_meets_parent(0):
+            continue
+        if int(c["candidate_id"]) in seen:
+            duplicates += 1
+            continue
+        region = {"polygon_fullres": poly, "bbox_fullres": G.bbox_of(poly, shape)}
+        if any(G.overlap(region, {"polygon_fullres": p, "bbox_fullres": G.bbox_of(p, shape)}) for p in existing):
+            conflicts += 1
+            continue
+        selected.append((c, poly))
+        existing.append(poly)
+        seen.add(int(c["candidate_id"]))
+    if not selected:
+        return {"cores": 0, "pieces": 0, "duplicates": duplicates, "conflicts": conflicts}
+    if study is not None and not d.get("map_sha256"):
+        attach_map(d, study)
+    dia = float(candidates["core_diameter_px"])
+    d["candidates_version"], d["core_diameter_px"] = version, dia
+    count = 0
+    for c, poly in selected:
+        pid = _next_piece_id(d)
+        d["pieces"][pid] = {"polygon": poly, "source": "detected", "candidate_id": int(c["candidate_id"]),
+                            "tissue": c.get("tissue_fraction"), "owner": None, "dropped": None}
+        if c["area"] >= CORE_PIECE_FRAC * math.pi * (dia / 2) ** 2:
+            new_core(d, [pid])
+            count += 1
+    log(d, {"kind": "append_candidates", "candidates_version": version})
+    return {"cores": count, "pieces": len(selected) - count, "duplicates": duplicates, "conflicts": conflicts}
+
+
 def attach_tma(d: Dict, study: Dict, candidates: Dict) -> None:
     """(Re)build the TMA part from the study (F1) and a candidate list (F2):
     the pieces and cores as `attach_candidates`, and one position per map

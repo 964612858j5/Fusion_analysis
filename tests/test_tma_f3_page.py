@@ -319,18 +319,39 @@ def test_single_number_conflict_and_draft_restored_on_reopen(app, env, monkeypat
     page.shutdown()
 
 
-def test_an_roi_workspace_shows_the_cores_read_only(app, env, monkeypatch):
+def test_an_roi_workspace_allows_numbering_but_not_geometry(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     page.flush_draft()
-    ctx = dict(page.ctx, full_wsi=False, workspace_id="roi_a")
+    ctx = dict(page.ctx, full_wsi=False, workspace_id="roi_a",
+               parent={"bbox_fullres": [0, 350, 0, 350], "polygon_fullres": None})
     from block01.ui.regions.page import RegionsPage
     roi = RegionsPage()
     roi.set_context(ctx)
     assert roi.holder is not None and not roi.cores_editable()
-    assert not roi.cores.btn_find.isEnabled() and not roi.cores.numbering.isEnabled()
+    roi.frame.left_tabs.setCurrentWidget(roi.cores)
+    assert roi.cores.btn_find.isEnabled() and roi.cores.numbering.isEnabled()
     assert roi.cores.lbl_roi.isVisibleTo(roi.cores)
     roi._set_tool("line")
     assert roi.ctl.tool == "line" and roi.ctl._drag is None      # Line selects in an ROI too
+    page.shutdown()
+
+
+def test_roi_numbering_and_run_reject_objects_outside_parent(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a",
+                          parent={"bbox_fullres": [0, 350, 0, 350], "polygon_fullres": None}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    d = page.holder.d
+    inside = next(u for u in d["cores"] if page.cores.in_scope(u))
+    outside = next(u for u in d["cores"] if not page.cores.in_scope(u))
+    inside_piece, outside_piece = (d["cores"][u]["pieces"][0] for u in (inside, outside))
+    page.selection = [inside_piece, outside_piece]
+    assert page.cores.base_sequence() == [inside]
+    page.selected = outside_piece
+    assert page.cores._selected_object() is None
+    before = dict(d["cores"][outside])
+    page.cores.custom_single("outside")
+    assert d["cores"][outside] == before
     page.shutdown()
 
 
@@ -666,3 +687,187 @@ def test_esc_cancels_a_line_and_its_preview_and_ctrl_z_steps_back_one_level(app,
     page.shutdown()
 
 
+
+
+def test_roi_cannot_take_number_held_by_another_roi(app, env, monkeypatch):
+    import copy
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    page.ctl.click(*_centre(2, 1))
+    page.cores.numbering.number.setText('X1-Y01')
+    page.cores.numbering.btn_bind.click()
+    outside = page.selected_core()
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 350, 0, 350], 'polygon_fullres': None}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    page.ctl.click(*_centre(1, 1))
+    before = copy.deepcopy(page.holder.d)
+    page.cores.numbering.number.setText('X1-Y01')
+    page.cores.numbering.btn_bind.click()
+    assert page.holder.d == before and _label_of(page, outside) == 'X1-Y01'
+    assert 'outside this ROI' in page.cores.lbl_info.text()
+    _set_target(page, 'X1-Y01', 'X1-Y01')
+    page.cores.confirm_numbering()
+    assert page.holder.d == before and _label_of(page, outside) == 'X1-Y01'
+    page.shutdown()
+
+
+def test_roi_numbering_preserves_confirmed_missing(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    key = page.cores.records()[0]['position_key']
+    page.edit(D.set_missing, key, True, 'manual confirmation')
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 350, 0, 350], 'polygon_fullres': None}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    page.ctl.click(*_centre(1, 1))
+    page.cores.bind_single('X1-Y01')
+    assert page.holder.d['positions'][key]['observed'] == 'missing'
+    assert page.holder.d['positions'][key]['missing_reason'] == 'manual confirmation'
+    _set_target(page, 'X1-Y01', 'X1-Y01')
+    page.cores.confirm_numbering()
+    assert page.holder.d['positions'][key]['observed'] == 'missing'
+    assert 'whole-slide' in page.cores.lbl_info.text()
+    page.shutdown()
+
+
+def test_roi_refresh_constructs_one_parent_raster(app, env, monkeypatch):
+    from block01.core.regions import raster
+    page = _page(app, env, monkeypatch)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 600, 0, 600],
+                                  'polygon_fullres': [[0, 0], [599, 0], [0, 599]]}))
+    original = raster.AnalysisRaster
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(raster, 'AnalysisRaster', counted)
+    page.cores.refresh()
+    assert len(calls) == 1
+    page.shutdown()
+
+
+def test_roi_batch_run_changes_only_intersecting_cores(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    page.ctl.click(*_centre(1, 1))
+    page.cores.bind_single('X1-Y01')
+    page.ctl.click(*_centre(2, 1))
+    page.cores.bind_single('X2-Y01')
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 350, 0, 350], 'polygon_fullres': None}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    inside, outside = (next(r['position_key'] for r in page.cores.records() if r['label'] == label)
+                       for label in ('X1-Y01', 'X2-Y01'))
+    page.edit(D.set_run, inside, False)
+    page.edit(D.set_run, outside, True)
+    page.cores.table.btn_run_all.click()
+    assert page.holder.d['positions'][inside]['run']
+    assert page.holder.d['positions'][outside]['run']
+    page.cores.table.btn_run_none.click()
+    assert not page.holder.d['positions'][inside]['run']
+    assert page.holder.d['positions'][outside]['run']
+    page.shutdown()
+
+
+@pytest.mark.parametrize('reasons', [[], ['fold']])
+def test_roi_diagonal_excludes_mask_from_numbering(app, env, monkeypatch, reasons):
+    page = _page(app, env, monkeypatch, find=False)
+    page.cores.btn_map.click()
+    sid = page.edit(D.add_exclusion, [[48, 173], [62, 173], [62, 187], [48, 187]], reasons)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 201, 0, 350],
+                                  'polygon_fullres': [[0, 0], [349, 0], [0, 200]]}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page.selection = [sid]
+    _set_target(page, 'X1-Y01', 'X1-Y01')
+    assert not page.cores.in_scope(sid)
+    assert page.cores.base_sequence() == []
+    before = __import__('copy').deepcopy(page.holder.d)
+    page.cores.confirm_numbering()
+    assert page.holder.d == before
+    page.shutdown()
+
+
+def test_roi_batch_run_reuses_probe(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 600, 0, 600],
+                                  'polygon_fullres': [[0, 0], [599, 0], [0, 599]]}))
+    calls = []
+    original = page.cores._scope_probe
+    def counted():
+        calls.append(1)
+        return original()
+    monkeypatch.setattr(page.cores, '_scope_probe', counted)
+    monkeypatch.setattr(page, 'edit', lambda *args, **kwargs: None)
+    keys = list(page.holder.d['cores'])
+    page.cores.runs_set(keys, True)
+    assert len(calls) == 1
+    calls.clear()
+    page.cores.runs_set(keys, False)
+    assert len(calls) == 1
+    page.shutdown()
+
+
+def test_roi_context_menu_only_number_actions(app, env, monkeypatch):
+    from block01.ui.regions import cores_actions
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('select')
+    page.ctl.click(*_centre(1, 1))
+    page.cores.bind_single('X1-Y01')
+    pid = page.selected
+    uid = page.holder.d['pieces'][pid]['owner']
+    page.holder.d['cores'][uid]['mapping'] = 'review'
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 350, 0, 350], 'polygon_fullres': None}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    labels = []
+    class Menu:
+        def __init__(self, _parent):
+            pass
+        def addAction(self, text, callback):
+            labels.append(text)
+        def actions(self):
+            return labels
+        def exec(self, *_args):
+            pass
+    monkeypatch.setattr(cores_actions, 'QMenu', Menu)
+    page.cores.piece_menu(pid)
+    assert labels == ['Confirm number', 'Remove number']
+    page.shutdown()
+
+
+@pytest.mark.parametrize('fold', [False, True])
+def test_roi_line_drag_does_not_rasterize_parent_repeatedly(app, env, monkeypatch, fold):
+    from block01.core.regions import raster
+    page = _page(app, env, monkeypatch)
+    if fold:                                   # (Astra, ROI-TMA r3) a Fold on the line's way
+        sid = page.edit(D.add_exclusion, [[190, 190], [210, 190], [210, 210], [190, 210]], ['fold'])
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 600, 0, 600],
+                                  'polygon_fullres': [[0, 0], [599, 0], [0, 599]]}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page._set_tool('line')
+    original = raster.AnalysisRaster
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(raster, 'AnalysisRaster', counted)
+    page.ctl.press(100, 100)
+    calls.clear()
+    page.ctl.drag(300, 300, finish=False)
+    assert len(calls) <= 1
+    if fold:
+        assert sid in page.selection and sid in page.cores.base_sequence()
+        calls.clear()
+        page.ctl.drag(310, 310, finish=False)
+        assert len(calls) == 0
+    page.shutdown()

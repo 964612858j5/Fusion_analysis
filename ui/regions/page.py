@@ -260,8 +260,8 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self._show_tool()
         key = (ctx.get("project_dir"), ctx.get("slide_id"))
         if key == (self.ctx.get("project_dir"), self.ctx.get("slide_id")) and self.holder is not None:
-            moved = (ctx.get("workspace_id"), ctx.get("full_wsi")) != (self.ctx.get("workspace_id"),
-                                                                     self.ctx.get("full_wsi"))
+            moved = (ctx.get("workspace_id"), ctx.get("full_wsi"), ctx.get("parent")) != (
+                self.ctx.get("workspace_id"), self.ctx.get("full_wsi"), self.ctx.get("parent"))
             self.ctx = dict(ctx)
             if moved:
                 self.cores.reset_jobs()               # a late Find cores result of the old workspace is dropped

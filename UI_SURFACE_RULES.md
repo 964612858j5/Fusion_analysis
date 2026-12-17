@@ -611,6 +611,23 @@ row, and the duplicate Tissue Preview button in the step bar.
   Merge ask for confirmation. Reasons classify selected unclassified masks and eligible core pieces in one undoable edit; a numbered core conversion warns about released positions or review. Numbering an exclusion creates an independent core. Pure hand drawing can be attached to a map and numbered from the table, Click or Line.
   Only Regions → Step1 / Step2 checks unclassified masks from the current workspace: after confirmation they become unnumbered cores on a full slide, or Other exclusions in an ROI, and are formally saved. A study without an attached map asks for Attach and stays in Regions. Other unsaved changes are listed separately for explicit save-together confirmation; the object list uses canvas labels in the details. Wait for Find cores to finish; if the draft changes during confirmation, stay and confirm again. Cancel stays on the page. Unclassified masks have no downstream effect until classified. No new permanent controls or windows.
 
+  **ROI-TMA ruling (2026-12-17):** The same slide shares one Regions document,
+  map, numbering and Run settings across workspaces. In an ROI, Choose / Attach
+  map, Find, numbering and Run are available for intersecting objects; the
+  piece menu permits Remove number and Confirm number. Geometry, QC and
+  missing remain restricted, and a number held outside the ROI cannot be
+  taken there. Find appends candidates without replacing existing annotations.
+  An ROI's analysis mode follows cores intersecting its actual pixels in the
+  latest Save: with a map it is TMA, without one it is cores; without an
+  intersecting core it is the ordinary ROI domain, including its formal
+  exclusions. A core mode with no eligible cores never silently expands to
+  the ROI. Full-slide rules remain unchanged. Thus a TMA and a tonsil on the
+  same slide can be analysed separately; an old ROI previously blocked by
+  another area's cores may now run as an ordinary ROI. Step1 sampling and
+  Step2's core or grid layout follow that same parent. The earlier wording
+  above about ROI pieces being read-only refers to their geometry, not these
+  explicitly permitted numbering and Run operations.
+
 ## 5. How this rule is enforced
 
 `tests/test_ui_surface_contract.py` fails if any of the removed controls comes

@@ -59,7 +59,7 @@ def test_random_patches_stay_in_the_ticked_cores_or_are_refused(project, monkeyp
     D.set_core_runs(d, list(d["cores"]), True)
     K.save(project, d, None)
     cores, _e, why = rnd({"bbox_fullres": [1300, 1400, 1000, 1100]})        # no core in this ROI
-    assert cores is None and "inside the selected cores" in why
+    assert cores is None and why == ""
     near = lambda cy, cx: min(d["cores"], key=lambda u: sum(  # noqa: E731
         (p - q) ** 2 for p, q in zip(D.core_centre(d, u), (cy, cx))))
     D.translate_shape(d, d["cores"][near(200, 700)]["pieces"][0], 0, -450)   # onto the (200, 200) core

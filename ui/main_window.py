@@ -2331,37 +2331,38 @@ class MainWindow(QMainWindow):
             saved = RK.load_saved(pd, sid)
         except (RegionsError, ValueError, OSError) as exc:
             return None, f"the Regions result cannot be read ({exc}): Save again in Regions"
-        cored = False
-        if not tma:
-            # docs/v17_step2_exclusions_plan.md: a slide without TMA cores
-            # still follows the exclusions of its Save; no Save, a map sheet
-            # without this slide's study, or no exclusion -> the old run.
-            # Found cores without a map sheet: only they run
-            # (docs/v17_cores_without_map_downstream_plan.md §3.5).
-            doc = (saved or {}).get("document") or {}
-            cored = saved is not None and not doc.get("map_sha256") and bool(doc.get("cores"))
-            from ..core.regions.document import classified_exclusions
-            if saved is None or doc.get("map_sha256") or not (any(classified_exclusions(doc)) or cored):
-                return None, ""
-        elif saved is None:
-            return None, "this TMA project has no saved Regions result: Save in Regions first"
+        if saved is None:
+            if tma:
+                return None, "this TMA project has no saved Regions result: Save in Regions first"
+            return None, ""
+        doc = saved["document"]
+        if not tma and doc.get("map_sha256"):
+            return None, ""                       # existing missing-study compatibility
+        try:
+            bbox = fused_region(fused_path)[0]
+        except (TissueUnavailable, OSError, ValueError) as exc:
+            return None, f"the fused input cannot say where it lies or how it was made ({exc})"
+        poly = (rois[0].get("polygon_fullres") if rois else None) or None
+        parent = {"region_id": None, "bbox_fullres": [int(v) for v in bbox], "polygon_fullres": poly}
+        mode = RA.analysis_mode(doc, study, parent)
+        tma, cored = mode == "tma", mode == "cores"
+        from ..core.regions.document import classified_exclusions
+        if mode == "roi" and not any(classified_exclusions(doc)):
+            return None, ""
         kind = preseg_input.INPUT_KIND.get(method)
         if kind is None:
             what = "the TMA cores" if tma else ("the Regions cores" if cored else "the Regions exclusions")
             return None, (f"{method} cannot follow {what} (it has no per-cell rules): "
                           "choose another method")
         try:
-            bbox = fused_region(fused_path)[0]
             with open(os.path.join(os.path.dirname(os.path.abspath(fused_path)), "params.json"),
                       encoding="utf-8") as f:
                 fusion = (json.load(f) or {}).get("fusion_settings") or {}
-        except (TissueUnavailable, OSError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             return None, f"the fused input cannot say where it lies or how it was made ({exc})"
         fcfg = fusion.get("fusion_config")
         if not fcfg:
             return None, "the fused input records no fusion settings: generate fused.zarr again in Step1"
-        poly = (rois[0].get("polygon_fullres") if rois else None) or None
-        parent = {"region_id": None, "bbox_fullres": [int(v) for v in bbox], "polygon_fullres": poly}
         seg = preseg_input.seg_channels(method, fcfg)
         if not tma and not cored:
             try:
@@ -3982,6 +3983,9 @@ class MainWindow(QMainWindow):
         or patch indices.  Step-navigation state, layout and Step0's own state
         are not ours to clear.
         """
+        regions_page = self.__dict__.get("_regions")
+        if regions_page is not None:
+            regions_page.cores.reset_jobs()
         # a patch chosen in Regions for the OLD workspace's first Step1 entry
         # (§13.10) is that workspace's, not the next one's
         self.__dict__.pop("_rm_patch_after_restore", None)
@@ -4074,7 +4078,14 @@ class MainWindow(QMainWindow):
         global OME_TIFF_FILE, OUTPUT_DIR
         # The payload carries only a loader hint and the path to the committed
         # manifest.  _load_step0_roi_result is the single authoritative reader.
-        self.step0_output = dict(payload or {})
+        incoming = dict(payload or {})
+        previous_roi = str((self.step0_output or {}).get("roi_dir") or "")
+        incoming_roi = str(incoming.get("roi_dir") or "")
+        if (previous_roi and incoming_roi and
+                os.path.realpath(previous_roi) != os.path.realpath(incoming_roi) and
+                self.__dict__.get("_regions") is not None):
+            self._regions.cores.reset_jobs()
+        self.step0_output = incoming
         self.loader = self.step0_output.get("loader")
         OME_TIFF_FILE = self.step0_output.get("ome_tiff_path", OME_TIFF_FILE)
         OUTPUT_DIR = self.step0_output.get("step1_dir") or self.step0_output.get("output_dir", OUTPUT_DIR)
@@ -6070,8 +6081,8 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
         roi = self.__dict__.get("_active_roi") or {}
-        out["full_wsi"] = not roi or str(roi.get("type") or roi.get("analysis_region_type") or "") == "full_wsi" \
-            or not roi.get("polygon_fullres")
+        out["full_wsi"] = not roi or str(roi.get("analysis_region_type") or roi.get("type") or "") == "full_wsi"
+        out["parent"] = self._step1_core_parent()
         if project and slide:
             from ..core import provenance as prov
             from ..core.project_identity import describe_slide
@@ -7132,18 +7143,12 @@ class MainWindow(QMainWindow):
             from ..core.regions import lock as RK
             from ..core.tma.study import StudyError, load_study
             try:
-                tma = load_study(pd) is not None
-            except StudyError:
-                tma = False
-            if not tma:
-                # cores found without a map sheet bind the patches to them too:
-                # a failure is said, never sent back to the whole tissue
-                # (docs/v17_cores_without_map_downstream_plan.md §3.4)
-                try:
-                    saved = RK.load_saved(pd, sid)
-                except (RegionsError, ValueError, OSError):
-                    saved = None
-                tma = bool(((saved or {}).get("document") or {}).get("cores"))
+                study = load_study(pd)
+                saved = RK.load_saved(pd, sid)
+                tma = (RA.analysis_mode(saved["document"], study, parent) != "roi" if saved else
+                       study is not None and study.get("slide_id") in (None, sid))
+            except (StudyError, RegionsError, ValueError, OSError):
+                tma = True
             return (None, None, f"Random patches go inside the selected cores, but {exc}." if tma else "")
         if not RA.has_cores(snap):
             return None, None, ""

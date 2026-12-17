@@ -79,15 +79,36 @@ def test_find_cores_runs_without_a_map_sheet_and_asks_no_size(app, env, monkeypa
     page.shutdown()
 
 
-def test_find_cores_needs_dapi_and_the_whole_slide(app, env, monkeypatch):
+def test_find_cores_needs_dapi_in_both_workspaces(app, env, monkeypatch):
     ctx, xlsx = env
     page = f3._page(app, (dict(ctx, channel_names=["Hoechst", "CD8"]), xlsx), monkeypatch, find=False)
     assert not page.cores.btn_find.isEnabled()
     page.cores.find_cores()                                                 # the action says why
     assert "needs a channel named DAPI" in page.cores.lbl_info.text()
     page.shutdown()
-    page = f3._page(app, (dict(ctx, full_wsi=False, workspace_id="roi_1"), xlsx), monkeypatch, find=False)
-    assert not page.cores.btn_find.isEnabled()
+    page = f3._page(app, (dict(ctx, full_wsi=False, workspace_id="roi_1",
+                                parent={"bbox_fullres": [0, 400, 0, 350], "polygon_fullres": None}), xlsx), monkeypatch, find=False)
+    assert page.cores.btn_find.isEnabled()
+    page.shutdown()
+
+
+def test_roi_find_appends_without_replacing_other_cores_and_undoes(app, env, monkeypatch):
+    page = f3._page(app, env, monkeypatch, find=False)
+    from block01.core.regions import geometry as G
+    old = page.edit(D.add_drawn_core, G.circle_polygon(200, 200, 40, page.shape()))
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_1",
+                          parent={"bbox_fullres": [0, 400, 350, 700], "polygon_fullres": None}))
+    before = copy.deepcopy(page.holder.d)
+    rec = {"slide_id": page.ctx["slide_id"], "version": 1, "core_diameter_px": 80,
+           "candidates": [{"candidate_id": 1, "cy": 200, "cx": 500, "radius": 40, "area": 5000}]}
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    page.cores._detect_done(page.cores._gen, rec)
+    assert page.holder.d == before
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    page.cores._detect_done(page.cores._gen, rec)
+    assert len(page.holder.d["cores"]) == 2 and page.holder.d["pieces"][old] == before["pieces"][old]
+    page.undo()
+    assert page.holder.d == before
     page.shutdown()
 
 
@@ -337,4 +358,97 @@ def test_a_position_with_no_core_is_listed_when_it_can_be_marked_missing(app, en
     rows = _rows(page)
     assert all(k == "position" for k, _ in rows) and len(rows) == f1_positions()
     assert ("position", unfound) in rows and ("position", missing) in rows
+    page.shutdown()
+
+
+def test_roi_find_first_attach_cancel_and_one_undo(app, env, monkeypatch):
+    page = f3._page(app, env, monkeypatch, find=False)
+    from block01.core.regions import geometry as G
+    page.edit(D.add_drawn_core, G.circle_polygon(200, 200, 40, page.shape()))
+    page.cores.btn_map.click()
+    # Undo the attachment while retaining the chosen study.
+    page.undo()
+    assert page.cores.study is not None and not page.holder.d['map_sha256']
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_b',
+                          parent={'bbox_fullres': [0, 400, 350, 700], 'polygon_fullres': None}))
+    before = copy.deepcopy(page.holder.d)
+    rec = {'slide_id': page.ctx['slide_id'], 'version': 1, 'core_diameter_px': 80,
+           'candidates': [{'candidate_id': 1, 'cy': 200, 'cx': 500, 'radius': 40, 'area': 5000}]}
+    monkeypatch.setattr(QMessageBox, 'question', staticmethod(lambda *a, **k: QMessageBox.No))
+    page.cores._detect_done(page.cores._gen, rec)
+    assert page.holder.d == before
+    monkeypatch.setattr(QMessageBox, 'question', staticmethod(lambda *a, **k: QMessageBox.Yes))
+    page.cores._detect_done(page.cores._gen, rec)
+    assert page.holder.d['map_sha256'] and len(page.holder.d['cores']) == 2
+    assert page.holder.d['positions'] and not any(p['run'] for p in page.holder.d['positions'].values())
+    page.undo()
+    assert page.holder.d == before
+    page.shutdown()
+
+
+def test_late_roi_find_is_discarded_after_workspace_change(app, env, monkeypatch):
+    page = f3._page(app, env, monkeypatch, find=False)
+    a = dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+             parent={'bbox_fullres': [0, 400, 0, 350], 'polygon_fullres': None})
+    page.set_context(a)
+    gen = page.cores._gen
+    rec = {'slide_id': page.ctx['slide_id'], 'version': 1, 'core_diameter_px': 80,
+           'candidates': [{'candidate_id': 1, 'cy': 200, 'cx': 200, 'radius': 40, 'area': 5000}]}
+    page.set_context(dict(a, workspace_id='roi_b',
+                          parent={'bbox_fullres': [0, 400, 350, 700], 'polygon_fullres': None}))
+    before = copy.deepcopy(page.holder.d)
+    page.cores._detect_done(gen, rec)
+    assert page.holder.d == before
+    page.shutdown()
+
+
+def test_hidden_regions_discards_find_when_step0_opens_another_workspace(app, env, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from block01.ui.main_window import MainWindow
+    page = f3._page(app, env, monkeypatch, find=False)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 400, 0, 350], 'polygon_fullres': None}))
+    gen = page.cores._gen
+    rec = {'slide_id': page.ctx['slide_id'], 'version': 1, 'core_diameter_px': 80,
+           'candidates': [{'candidate_id': 1, 'cy': 200, 'cx': 200, 'radius': 40, 'area': 5000}]}
+    page.hide()
+    window = SimpleNamespace(step0_output={'roi_dir': str(tmp_path / 'a')}, _regions=page,
+                             _step2=SimpleNamespace(_out_edit=Mock()), _step0=SimpleNamespace(),
+                             _load_step0_roi_result=Mock(return_value=True), _a8_follow_workspace=Mock(),
+                             _update_next_button=Mock(), _log_step1_layout=Mock())
+    MainWindow._on_step0_complete(window, {'roi_dir': str(tmp_path / 'b'), 'opened_workspace': True})
+    before = copy.deepcopy(page.holder.d)
+    page.cores._detect_done(gen, rec)
+    assert page.holder.d == before and page.cores._gen != gen
+    page.shutdown()
+
+
+def test_new_roi_document_does_not_import_existing_candidates(app, env, monkeypatch):
+    page = f3._page(app, env, monkeypatch, find=False)
+    page.cores.btn_map.click()
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 400, 0, 350], 'polygon_fullres': None}))
+    assert page.cores.study is not None
+    page.cores.candidates = {'slide_id': page.ctx['slide_id'], 'version': 1, 'core_diameter_px': 80,
+                             'candidates': [{'candidate_id': 1, 'cy': 200, 'cx': 200, 'radius': 40, 'area': 5000}]}
+    page._start_document()
+    assert not page.holder.d['pieces'] and page.holder.d['candidates_version'] is None
+    page.shutdown()
+
+
+def test_roi_independent_attach_explains_whole_slide_run_change(app, env, monkeypatch):
+    from block01.core.regions import geometry as G
+    page = f3._page(app, env, monkeypatch, find=False)
+    page.edit(D.add_drawn_core, G.circle_polygon(200, 200, 40, page.shape()))
+    page.cores.btn_map.click()
+    page.undo()
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_b',
+                          parent={'bbox_fullres': [0, 400, 350, 700], 'polygon_fullres': None}))
+    before = copy.deepcopy(page.holder.d)
+    page.cores.choose_map()
+    assert 'whole slide' in page.cores.lbl_info.text() and 'Run' in page.cores.lbl_info.text()
+    assert not any(state['run'] for state in page.holder.d['positions'].values())
+    page.undo()
+    assert page.holder.d == before
     page.shutdown()

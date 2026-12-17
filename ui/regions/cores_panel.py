@@ -47,7 +47,7 @@ class CoresPanel(QWidget, CoresActions):
         self.lbl_info = QLabel("")
         self.lbl_info.setWordWrap(True)
         lay.addWidget(self.lbl_info)
-        self.lbl_roi = QLabel("TMA numbering is done in a whole-slide workspace; this ROI workspace shows it read-only.")
+        self.lbl_roi = QLabel("Cores, numbering and Run are shared across this slide. Only intersecting cores are analysed. With no cores in this ROI, the entire ROI is analysed.")
         self.lbl_roi.setWordWrap(True)
         self.lbl_roi.setVisible(False)
         lay.addWidget(self.lbl_roi)
@@ -128,7 +128,11 @@ class CoresPanel(QWidget, CoresActions):
     def can_attach_map(self) -> bool:
         """... and it can be attached here: an editable whole-slide draft."""
         h = self.page.holder
-        return self.map_unattached() and not h.read_only and self.page.cores_editable()
+        return self.map_unattached() and not h.read_only and self.valid_parent()
+
+    def valid_parent(self):
+        parent = self.page.ctx.get("parent")
+        return self.page.cores_editable() or bool(parent and len(parent.get("bbox_fullres") or []) == 4)
 
     def map_blocker(self):
         """Why numbering cannot run because of the map sheet, or ""."""
@@ -141,11 +145,11 @@ class CoresPanel(QWidget, CoresActions):
 
     def sync_enabled(self, editable):
         pd = self.page.ctx.get("project_dir")
-        cores_ok = editable and self.page.cores_editable()
+        cores_ok = editable and self.valid_parent()
         self.lbl_roi.setVisible(bool(pd) and not self.page.cores_editable())
         # the words follow the state, the enabled state where it can be done
         self.btn_map.setText("Attach map sheet" if self.map_unattached() else "Choose map sheet…")
-        self.btn_map.setEnabled(bool(pd) and self.page.cores_editable()
+        self.btn_map.setEnabled(bool(pd) and self.valid_parent()
                                 and (self.can_attach_map()
                                      or (self.study is None and (self.page.holder is None or editable))))
         self.btn_find.setEnabled(bool(pd) and self.nucleus_channel() is not None and not self._detecting
@@ -161,6 +165,10 @@ class CoresPanel(QWidget, CoresActions):
         d = h.d
         labels = self.labels_by_key()
         analysed = DISPLAY.analysed_uids(d, self.study)
+        scoped = set(d["cores"])
+        if not self.page.cores_editable():
+            shown = {r["id"] for r in self.table._rows if r["kind"] in ("core", "position")}
+            scoped = {u for u, c in d["cores"].items() if u in shown or c["position_key"] in shown}
         items = []
         for pid, p in d["pieces"].items():
             it = {"id": pid, "polygon": p["polygon"]}
@@ -171,7 +179,8 @@ class CoresPanel(QWidget, CoresActions):
             else:
                 c = d["cores"][p["owner"]]
                 key = c["position_key"]
-                it["color"] = (COLOR["review"] if c["mapping"] == "review" else
+                it["color"] = (COLOR["not_analysed"] if p["owner"] not in scoped else
+                               COLOR["review"] if c["mapping"] == "review" else
                                COLOR["analysed"] if p["owner"] in analysed else COLOR["not_analysed"])
                 it["width"] = BOUND_WIDTH         # every core as thick (backlog 26, 28)
                 if c["pieces"][0] == pid:
@@ -197,42 +206,63 @@ class CoresPanel(QWidget, CoresActions):
         for obj in seq:
             k = self.shown_number(obj, seq)
             text = f"{k} → {target[obj]}" if obj in target else str(k)
-            order[d["cores"][obj]["pieces"][0] if obj in d["cores"] else obj] = text
+            pieces = d["cores"][obj]["pieces"] if obj in d["cores"] else [obj]
+            target_piece = next((p for p in pieces if p in sel), None)
+            if target_piece is not None:
+                order[target_piece] = text
         return items, sel, handles, order
 
     # ── the table ──
-    def _mask_rows(self):
+    def _mask_rows(self, probe=None):
         h = self.page.holder
         if h is None:
             return []
         return [{"kind": "mask", "id": uid, "run": None, "position": f"Mask E{n}",
                  "donor": "", "sample": "", "status": "Unclassified", "pieces": "", "tissue": ""}
-                for n, (uid, e) in enumerate(h.d["exclusions"].items(), 1) if not e["reasons"]]
+                for n, (uid, e) in enumerate(h.d["exclusions"].items(), 1) if not e["reasons"] and self.in_scope(uid, probe)]
 
     def refresh(self):
         h = self.page.holder
         recs = self.records()
+        probe = self._scope_probe()
+        # classified masks get no row; their scope is found here, once, with the
+        # same probe, so a Line gesture over a Fold need not rasterise the ROI again
+        self._excl_scope = ({uid: self.in_scope(uid, probe) for uid, e in h.d["exclusions"].items()
+                             if e["reasons"]} if h is not None and probe is not None else {})
         if h is None or not h.d.get("map_sha256"):
             rows = [{"kind": "position", "id": r["position_key"], "run": None, "position": r["label"],
                      "donor": r["donor"], "sample": r["sample"], "status": "未对应" if r["donor"] else "空位",
-                     "pieces": "", "tissue": ""} for r in recs]
-            rows.extend(self._mask_rows())
+                     "pieces": "", "tissue": ""} for r in recs if self.page.cores_editable()]
+            rows.extend(self._mask_rows(probe))
             if h is not None and h.d["pieces"]:
                 # cores found without the map sheet: listed, not numbered (plan §3.2.6)
                 d = h.d
                 own_run = self.study is None      # no map sheet at all: each core has its own Run tick
+                scoped = []
                 for uid, c in d["cores"].items():
+                    if not self.in_scope(uid, probe):
+                        continue
+                    scoped.append(uid)
                     cy, cx = D.core_centre(d, uid)
                     rows.append({"kind": "core", "id": uid, "run": D.core_runs(d, uid) if own_run else None,
                                  "position": c["custom_label"] or f"core at ({cy:.0f}, {cx:.0f})", "donor": "",
                                  "sample": "", "status": "未对应", "pieces": len(c["pieces"]),
                                  "tissue": self._tissue(uid)})
-                free = sum(1 for p in d["pieces"].values() if p["owner"] is None and not p["dropped"])
+                free = 0
+                for pid, p in d["pieces"].items():
+                    if p["owner"] is not None or not self.in_scope(pid, probe):
+                        continue
+                    cy, cx = G.centroid(p["polygon"])
+                    free += not p["dropped"]
+                    rows.append({"kind": "piece", "id": pid, "run": None,
+                                 "position": f"piece {pid} ({cy:.0f}, {cx:.0f})", "donor": "", "sample": "",
+                                 "status": f"Left out: {p['dropped']}" if p["dropped"] else "Unassigned piece",
+                                 "pieces": 1, "tissue": ""})
                 what = "Attach the map sheet" if self.study is not None else "Choose the map sheet"
-                ticked = (f" ({sum(1 for u in d['cores'] if D.core_runs(d, u))} ticked to run; only they are "
+                ticked = (f" ({sum(1 for u in scoped if D.core_runs(d, u))} ticked to run; only they are "
                           "analysed)" if own_run else "")
-                self.table.set_rows(rows, f"{len(d['cores'])} cores found{ticked}, {free} unassigned pieces. "
-                                    f"{what} to number them.", h.read_only or not self.page.cores_editable())
+                self.table.set_rows(rows, f"{len(scoped)} cores found{ticked}, {free} unassigned pieces. "
+                                    f"{what} to number them.", h.read_only)
                 return
             n = sum(1 for r in recs if r["donor"])
             self.table.set_rows(rows, f"With samples {n}." if rows else "", True)
@@ -253,6 +283,8 @@ class CoresPanel(QWidget, CoresActions):
             key, occ = r["position_key"], bool(r["donor"])
             st = D.status_text(d, key, occ) if key in d["positions"] else ("未对应" if occ else "空位")
             uid = held.get(key)
+            if not self.page.cores_editable() and (uid is None or not self.in_scope(uid, probe)):
+                continue
             if (numbering_open and uid is None
                     and (d["positions"].get(key) or {}).get("observed") != "missing"):
                 waiting += occ
@@ -269,7 +301,7 @@ class CoresPanel(QWidget, CoresActions):
                 n["missing"] += head == "缺失"
                 n["excluded"] += "排除" in st
         for uid, c in d["cores"].items():
-            if not c["position_key"]:
+            if not c["position_key"] and self.in_scope(uid, probe):
                 cy, cx = D.core_centre(d, uid)
                 rows.append({"kind": "core", "id": uid, "run": None,
                              "position": c["custom_label"] or f"core at ({cy:.0f}, {cx:.0f})", "donor": "",
@@ -277,7 +309,7 @@ class CoresPanel(QWidget, CoresActions):
                              "pieces": len(c["pieces"]), "tissue": self._tissue(uid)})
         free = dropped = 0
         for pid, p in d["pieces"].items():
-            if p["owner"] is not None:
+            if p["owner"] is not None or not self.in_scope(pid, probe):
                 continue
             dropped += bool(p["dropped"])
             free += not p["dropped"]
@@ -286,14 +318,15 @@ class CoresPanel(QWidget, CoresActions):
                          "donor": "", "sample": "",
                          "status": f"Left out: {p['dropped']}" if p["dropped"] else "Unassigned piece",
                          "pieces": 1, "tissue": "" if p.get("tissue") is None else f"{p['tissue']:.2f}"})
-        total = sum(1 for r in recs if r["donor"])
+        total = (sum(1 for r in recs if r["donor"]) if self.page.cores_editable() else
+                 sum(1 for row in rows if row["kind"] == "position" and row["donor"]))
         counts = (f"With samples {total}: numbered {n['numbered']}, to confirm {n['review']}, not numbered "
                   f"{n['open']}, missing {n['missing']}, excluded {n['excluded']}. "
                   f"Pieces: unassigned {free}, left out {dropped}.")
         if waiting:
             counts = (f"{waiting} map position(s) waiting for a core: number the cores found. " + counts)
-        rows.extend(self._mask_rows())
-        self.table.set_rows(rows, counts, h.read_only or not self.page.cores_editable())
+        rows.extend(self._mask_rows(probe))
+        self.table.set_rows(rows, counts, h.read_only)
 
     def _tissue(self, uid):
         if uid is None:
@@ -306,11 +339,11 @@ class CoresPanel(QWidget, CoresActions):
         return f"{sum(w * t for w, t in vals) / sum(w for w, _ in vals):.2f}"
 
     # ── the numbering preview ──
-    def numbering_sequence(self):
+    def numbering_sequence(self, probe=None):
         """The cores to number, in the order they get the records: the
         user's own order (`base_sequence`). Reverse only turns the shown
         numbers round (user 2026-10-19), never which core gets which record."""
-        base = self.base_sequence()
+        base = self.base_sequence(probe)
         if not base:
             self.reversed = False                     # nothing chosen: Reverse starts afresh
         return base
@@ -321,7 +354,7 @@ class CoresPanel(QWidget, CoresActions):
         k = seq.index(obj) + 1
         return len(seq) + 1 - k if self.__dict__.get("reversed") else k
 
-    def base_sequence(self):
+    def base_sequence(self, probe=None):
         """The cores in the user's own order: the line's / clicks' sequence,
         or with Select ▸ Click the selected cores in the order they were
         clicked (user 2026-10-18)."""
@@ -329,6 +362,21 @@ class CoresPanel(QWidget, CoresActions):
         if page.holder is None or page.frame.left_tabs.currentWidget() is not self:
             return []
         d, out = page.holder.d, []
+        # Rows were scoped with the same probe during refresh. Reuse those
+        # results during a line gesture; classified masks need a fresh probe.
+        visible = None
+        if not page.cores_editable() and probe is None:
+            rows = self.table._rows
+            ids = {r["id"] for r in rows}
+            visible = {u for u, c in d["cores"].items() if u in ids or c["position_key"] in ids}
+            visible.update(r["id"] for r in rows if r["kind"] in ("piece", "mask"))
+            known = self.__dict__.get("_excl_scope", {})
+            visible.update(sid for sid in page.selection if known.get(sid))
+            masks = [sid for sid in page.selection if sid in d["exclusions"] and sid not in visible
+                     and sid not in known]
+            if masks:
+                probe = self._scope_probe()
+                visible.update(sid for sid in masks if self.in_scope(sid, probe))
         for sid in page.selection:
             p = d["pieces"].get(sid)
             if sid in d["exclusions"]:
@@ -337,7 +385,7 @@ class CoresPanel(QWidget, CoresActions):
                 continue
             else:
                 obj = p["owner"] or sid
-            if obj not in out:
+            if obj not in out and (obj in visible if visible is not None else self.in_scope(obj, probe)):
                 out.append(obj)
         return out
 
@@ -346,17 +394,50 @@ class CoresPanel(QWidget, CoresActions):
         (plan §3.2.4): after an Undo of the attach the study is still there,
         the positions are not."""
         h = self.page.holder
-        return (self.page.frame.left_tabs.currentWidget() is self and h is not None and not h.read_only and self.study is not None and self.page.cores_editable()
+        return (self.page.frame.left_tabs.currentWidget() is self and h is not None and not h.read_only and self.study is not None and self.valid_parent()
                 and h.d.get("map_sha256") == self.study["map_sheet"]["sha256"])
 
+    def _scope_probe(self):
+        if self.page.cores_editable() or self.page.holder is None or not self.page.ctx.get("parent"):
+            return None
+        from ...core.regions.raster import AnalysisRaster
+        return AnalysisRaster({"mode": "cores", "slide_shape": self.page.holder.d["slide_shape"],
+                               "parent": self.page.ctx["parent"], "cores": [], "exclusions": []})
+
+    def in_scope(self, obj, probe=None):
+        if self.page.cores_editable():
+            return True
+        from ...core.regions.raster import ShapeRaster
+        d = self.page.holder.d
+        if not self.page.ctx.get("parent"):
+            return False
+        if obj in d["cores"]:
+            polys = [d["pieces"][p]["polygon"] for p in d["cores"][obj]["pieces"] if p in d["pieces"]]
+            polys = [G.region_outline(polys, tuple(d["slide_shape"]))["polygon_fullres"]] if polys else []
+        elif obj in d["pieces"]:
+            polys = [d["pieces"][obj]["polygon"]]
+        elif obj in d["exclusions"]:
+            polys = [d["exclusions"][obj]["polygon"]]
+        else:
+            return False
+        probe = probe or self._scope_probe()
+        return any(probe.parent.overlaps(tuple(G.bbox_of(poly, tuple(d["slide_shape"])))) and
+                   self._polygon_meets(probe, ShapeRaster(poly, tuple(d["slide_shape"]))) for poly in polys)
+
+    @staticmethod
+    def _polygon_meets(probe, raster):
+        probe.cores = [raster]
+        return probe.core_meets_parent(0)
+
     def numbering_changed(self):
-        seq = self.numbering_sequence()
+        probe = None
+        seq = self.numbering_sequence(probe)
         line = self.page.ctl.tool == "line" and self.page.ctl.line is not None   # even one through no core
         active = self.numbering_allowed() and (bool(seq) or line)
-        self.numbering.show_plan(self.current_plan() if active else None, active=active)
+        self.numbering.show_plan(self.current_plan(probe) if active else None, active=active)
 
-    def current_plan(self):
-        seq = self.numbering_sequence()
+    def current_plan(self, probe=None):
+        seq = self.numbering_sequence(probe)
         try:
             records = self.target_records()
         except D.RegionsError as exc:

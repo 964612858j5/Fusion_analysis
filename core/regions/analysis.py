@@ -151,10 +151,12 @@ def select_cores_without_map(doc: Dict, parent: Dict,
     an area and it meets the workspace's parent region. `inventory`: every
     core of the Save -- uid, centre, area, run, reason ("" = selected)."""
     from ..project_identity import region_id
-    from .raster import AnalysisRaster
+    from .raster import AnalysisRaster, ShapeRaster
     from .document import core_centre
     shape = tuple(doc["slide_shape"])
     selected, omitted, inventory = [], [], []
+    probe = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": parent,
+                            "cores": [], "exclusions": []})
     for uid, c in sorted(doc["cores"].items()):
         polys = [doc["pieces"][q]["polygon"] for q in c["pieces"] if q in doc["pieces"]]
         g = G.region_outline(polys, shape) if polys else None
@@ -169,10 +171,12 @@ def select_cores_without_map(doc: Dict, parent: Dict,
         elif not ok:
             reason = "degenerate"
         else:
-            probe = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": parent,
-                                    "cores": [{"polygon": g["polygon_fullres"]}], "exclusions": []})
-            if not probe.core_meets_parent(0):                 # real pixels, not just the boxes
+            if not probe.parent.overlaps(tuple(g["bbox_fullres"])):
                 reason = "outside_region"
+            else:
+                probe.cores = [ShapeRaster(g["polygon_fullres"], shape)]
+                if not probe.core_meets_parent(0):             # real pixels, not just the boxes
+                    reason = "outside_region"
         if reason is not None:
             rec["reason"] = reason
             omitted.append({"uid": uid, "centre_yx": rec["centre_yx"], "label": core_where(cy, cx),
@@ -233,6 +237,35 @@ def seg_invalid(channels, seg_channels: Sequence[str]) -> bool:
     return channels == "all" or bool(set(channels) & set(seg_channels))
 
 
+def analysis_mode(doc: Dict, study: Optional[Dict], parent: Optional[Dict] = None) -> str:
+    """Choose the domain from the saved document and the parent's pixels."""
+    from .raster import AnalysisRaster
+    shape = tuple(doc["slide_shape"])
+    par = _parent(parent, shape)
+    if study is not None and study.get("slide_id") not in (None, doc["slide_id"]):
+        study = None
+    whole = par["polygon_fullres"] is None and par["bbox_fullres"] == [0, shape[0], 0, shape[1]]
+    if not whole:
+        probe = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": par,
+                                "cores": [], "exclusions": []})
+        for core in doc.get("cores", {}).values():
+            polys = [doc["pieces"][p]["polygon"] for p in core["pieces"] if p in doc["pieces"]]
+            if not polys:
+                continue
+            outline = G.region_outline(polys, shape)
+            if not probe.parent.overlaps(tuple(outline["bbox_fullres"])):
+                continue
+            from .raster import ShapeRaster
+            probe.cores = [ShapeRaster(outline["polygon_fullres"], shape)]
+            if probe.core_meets_parent(0):
+                break
+        else:
+            return "roi"
+    if doc.get("map_sha256") or study is not None:
+        return "tma"
+    return "cores" if doc.get("cores") else "roi"
+
+
 def build_snapshot(project_dir, slide_id: str, seg_channels: Sequence[str],
                    study: Optional[Dict] = None, parent: Optional[Dict] = None,
                    select: str = SELECT_TICKED, saved: Optional[Dict] = None) -> Dict:
@@ -258,9 +291,7 @@ def build_snapshot(project_dir, slide_id: str, seg_channels: Sequence[str],
     par = _parent(parent, shape)
     if study is not None and study.get("slide_id") not in (None, slide_id):
         study = None                                       # another slide's study is not this one's
-    mode = "tma" if doc.get("map_sha256") or study is not None else "roi"
-    if mode == "roi" and doc.get("cores"):
-        mode = "cores"                                     # found cores, no map sheet: only they are analysed
+    mode = analysis_mode(doc, study, par)
     cores, omitted, meta, positions, inventory = [], [], None, [], None
     if mode == "tma":
         if not doc.get("map_sha256"):
@@ -269,12 +300,16 @@ def build_snapshot(project_dir, slide_id: str, seg_channels: Sequence[str],
         if study is None or study["map_sheet"]["sha256"] != doc["map_sha256"]:
             raise AnalysisError("the TMA map sheet is not the one the Regions Save was made with")
         selected, omitted = select_cores(doc, study, select)
-        from .raster import AnalysisRaster
+        from .raster import AnalysisRaster, ShapeRaster
         probe = AnalysisRaster({"mode": "tma", "slide_shape": list(shape), "parent": par,
-                                "cores": selected, "exclusions": []})
+                                "cores": [], "exclusions": []})
         inside = []
-        for i, c in enumerate(selected):
-            if probe.core_meets_parent(i):                 # real pixels, not just the boxes
+        for c in selected:
+            meets = False
+            if probe.parent.overlaps(tuple(c["bbox"])):
+                probe.cores = [ShapeRaster(c["polygon"], shape)]
+                meets = probe.core_meets_parent(0)         # real pixels, not just the boxes
+            if meets:
                 inside.append(c)
             else:
                 q = next(p for p in study["map_sheet"]["positions"] if p["position_id"] == c["position_id"])
@@ -340,7 +375,9 @@ def build_snapshot(project_dir, slide_id: str, seg_channels: Sequence[str],
                            "bbox": g["bbox_fullres"], "seg_invalid": seg_invalid(chans, seg_channels)})
     from .display import display_cores
     # what the cores looked like at this freeze, for drawing only (never in `identity`)
-    if mode == "cores":
+    if mode == "roi":
+        shown = []
+    elif mode == "cores":
         shown = display_cores(doc, None, {c["uid"] for c in cores},
                               why_uid={r["uid"]: r["reason"] for r in inventory})
     else:

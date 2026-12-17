@@ -48,7 +48,7 @@ class ShapesMixin:
     def shape_menu(self, sid):
         if self.holder is not None and sid in self.holder.d["exclusions"]:
             self.exclusions.menu(sid)
-        elif self.cores_editable():
+        elif self.holder is not None and sid in self.holder.d["pieces"]:
             self.cores.piece_menu(sid)
 
     def jump_to_shapes(self, polys):

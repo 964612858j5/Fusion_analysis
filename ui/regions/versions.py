@@ -233,6 +233,6 @@ class VersionsMixin:
             self._open_draft(d)
             return
         d = D.new_document(sid, self.shape())
-        if self.cores.study is not None and self.cores.candidates is not None:
+        if self.cores_editable() and self.cores.study is not None and self.cores.candidates is not None:
             D.attach_tma(d, self.cores.study, self.cores.candidates)
         self._open_draft(d)

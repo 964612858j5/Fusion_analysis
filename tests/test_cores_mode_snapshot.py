@@ -86,9 +86,9 @@ def test_no_tick_overlap_outside_and_no_cores(project):
                                      "polygon_fullres": None})
     assert len(snap["cores"]) == 1
     assert sorted(o["reason"] for o in snap["omitted"]) == ["outside_region"] * 3
-    with pytest.raises(A.AnalysisError, match="core at"):                   # named by centre, not a label
-        _snap(project, d, parent={"region_id": None, "bbox_fullres": [1300, 1400, 1000, 1100],
-                                  "polygon_fullres": None})
+    outside = _snap(project, d, parent={"region_id": None, "bbox_fullres": [1300, 1400, 1000, 1100],
+                                       "polygon_fullres": None})
+    assert outside["mode"] == "roi" and outside["display_cores"] == []
     pid = d["cores"][_uid_at(d, 200, 700)]["pieces"][0]
     D.translate_shape(d, pid, 0, -450)                                       # onto the first core
     with pytest.raises(A.AnalysisError, match="overlap: core at"):

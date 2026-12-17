@@ -25,9 +25,16 @@ class CoresActions:
         if not self.numbering_allowed():
             self.say(self.map_blocker() or "Numbering is not possible here.")
             return
-        plan = self.current_plan()
+        page.commit_transform()
+        probe = self._scope_probe()
+        plan = self.current_plan(probe)
         if not plan["ok"]:
             self.say("; ".join(plan["problems"]))
+            return
+        if any(c["kind"] == "record_held" and not self.in_scope(c["core"], probe) for c in plan["conflicts"]):
+            self.say("A number is held outside this ROI; use the whole-slide workspace.")
+            return
+        if self._missing_targets(plan):
             return
         if plan["conflicts"]:
             if QMessageBox.question(page, "Rebind", f"{len(plan['conflicts'])} conflicting number(s) will be rebound; "
@@ -42,6 +49,14 @@ class CoresActions:
             page.select(None)                     # the confirmed selection is no longer a preview
             page.ctl.cancel()
             self.say(f"Numbered {len(plan['pairs'])} core(s).")
+
+    def _missing_targets(self, plan):
+        if not self.page.cores_editable() and any(
+                self.page.holder.d["positions"].get(p["record"]["position_key"], {}).get("observed") == "missing"
+                for p in plan["pairs"]):
+            self.say("This position is confirmed missing; use the whole-slide workspace.")
+            return True
+        return False
 
     def _record_from_text(self, text):
         t = (text or "").strip().lower()
@@ -58,17 +73,19 @@ class CoresActions:
         if h is None or pid is None:
             return None
         if pid in h.d["exclusions"]:
-            return pid
+            return pid if self.in_scope(pid) else None
         p = h.d["pieces"].get(pid)
         if p is None or p["dropped"]:
             return None
-        return p["owner"] or pid
+        obj = p["owner"] or pid
+        return obj if self.in_scope(obj) else None
 
     def bind_single(self, text):
         page = self.page
         if not self.numbering_allowed():
             self.say(self.map_blocker() or "Numbering is not possible here.")
             return
+        page.commit_transform()
         obj = self._selected_object()
         if obj is None:
             self.say("Select a core on the viewer first.")
@@ -82,7 +99,12 @@ class CoresActions:
         if not plan["ok"]:
             self.say("; ".join(plan["problems"]))
             return
+        if self._missing_targets(plan):
+            return
         held = [c for c in plan["conflicts"] if c["kind"] == "record_held"]
+        if any(not self.in_scope(c["core"]) for c in held):
+            self.say("This number is held outside this ROI; use the whole-slide workspace.")
+            return
         own = page.holder.d["cores"].get(plan["pairs"][0]["core"] or "", {}).get("position_key")
         exclusion = page.holder.d["exclusions"].get(obj)
         conversion = ("\nThis mask will become an independent core" +
@@ -110,6 +132,9 @@ class CoresActions:
         page.edit(N.apply_binding, plan, "single", rebind=bool(plan["conflicts"]))
 
     def custom_single(self, text):
+        if not self.numbering_allowed():
+            return
+        self.page.commit_transform()
         obj = self._selected_object()
         if obj is None:
             self.say("Select a core on the viewer first.")
@@ -130,8 +155,11 @@ class CoresActions:
         elif kind == "core":
             uid = ident
         if uid is not None:
-            sid = d["cores"][uid]["pieces"][0]
-            polys = [d["pieces"][p]["polygon"] for p in d["cores"][uid]["pieces"]]
+            if not self.in_scope(uid):
+                return
+            pieces = d["cores"][uid]["pieces"]
+            sid = next((p for p in pieces if self.in_scope(p)), pieces[0])
+            polys = [d["pieces"][p]["polygon"] for p in pieces]
         elif kind == "piece":
             sid = ident
             polys = [d["pieces"][ident]["polygon"]]
@@ -148,6 +176,11 @@ class CoresActions:
 
     def run_toggled(self, key, on):
         h = self.page.holder
+        if h is None or h.read_only:
+            return
+        uid = key if key in h.d["cores"] else D.holder_of(h.d, key)
+        if not self.page.cores_editable() and (uid is None or not self.in_scope(uid)):
+            return
         if h is not None and key in h.d["cores"] and not h.d.get("map_sha256"):
             self.page.edit(D.set_core_run, key, on)        # a map-less core's own tick (backlog 11 §3.2)
         else:
@@ -156,6 +189,14 @@ class CoresActions:
     def runs_set(self, keys, on):
         h = self.page.holder
         keys = list(keys)
+        if h is None or h.read_only:
+            return
+        if not self.page.cores_editable():
+            probe = self._scope_probe()
+            keys = [k for k in keys if (k if k in h.d["cores"] else D.holder_of(h.d, k)) is not None
+                    and self.in_scope(k if k in h.d["cores"] else D.holder_of(h.d, k), probe)]
+        if not keys:
+            return
         if h is not None and not h.d.get("map_sha256") and keys and all(k in h.d["cores"] for k in keys):
             self.page.edit(D.set_core_runs, keys, on)
         else:
@@ -203,6 +244,16 @@ class CoresActions:
         d = h.d
         p = d["pieces"][pid]
         m = QMenu(page)
+        if not page.cores_editable():
+            if not p["dropped"] and p["owner"] and self.in_scope(p["owner"]) and self.numbering_allowed():
+                c = d["cores"][p["owner"]]
+                if c["mapping"] == "review":
+                    m.addAction("Confirm number", lambda: page.edit(N.confirm_number, p["owner"]))
+                if c["position_key"]:
+                    m.addAction("Remove number", lambda: page.edit(D.unbind, p["owner"]))
+                if m.actions():
+                    m.exec(QCursor.pos())
+            return
         ids = page.selected_pieces() if pid in page.selection else [pid]
         if p["dropped"]:
             m.addAction("Restore", lambda: page.edit(D.restore_piece, pid))   # an old "left out" piece
@@ -244,16 +295,36 @@ class CoresActions:
                 return
             self.load_study()
         if self.study is not None and self.can_attach_map():
-            if page.edit(D.attach_map, self.study) is not None:
-                self.say(f"Map sheet attached to the {len(page.holder.d['cores'])} core(s) found: number them.")
+            revision = page.holder.revision
+            page.edit(D.attach_map, self.study)
+            if page.holder.revision != revision:
+                message = f"Map sheet attached to the {len(page.holder.d['cores'])} core(s) found: number them."
+                if not page.cores_editable():
+                    message += " Existing cores across the whole slide now use position Run settings, initially off."
+                self.say(message)
         page.refresh()
 
     def find_cores(self):
         from ..tma import workers
         page = self.page
+        h = page.holder
+        if h is None or h.read_only or not self.valid_parent():
+            return
         nuc = self.nucleus_channel()
         if nuc is None:
             self.say("Finding cores needs a channel named DAPI.")
+            return
+        if not page.cores_editable() and h.d.get("candidates_version") is not None:
+            from ...core.tma import dearray
+            try:
+                version = int(h.d["candidates_version"])
+                rec = dearray.load_candidates(page.ctx["project_dir"], version)
+                if int(rec["version"]) != version or rec.get("slide_id") != page.ctx["slide_id"]:
+                    raise ValueError("candidate version or slide does not match")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.say(f"Cannot load the document's candidates: {exc}")
+                return
+            self._detect_done(self._gen, rec)
             return
         # no diameter: the core size is estimated from the slide (plan §3.1),
         # with or without a map sheet
@@ -273,7 +344,43 @@ class CoresActions:
         page = self.page
         self._detecting = False
         self.candidates = rec
-        if not page.cores_editable():                 # an ROI workspace never changes the cores
+        if not page.cores_editable():
+            import copy
+            import os
+            from ...core.tma.study import study_path
+            h = page.holder
+            if h is None or h.read_only or not page.ctx.get("parent"):
+                page.refresh()
+                return
+            if self.study is None and os.path.isfile(study_path(page.ctx["project_dir"])):
+                self.say("The TMA study could not be loaded for this slide.")
+                page.refresh()
+                return
+            try:
+                result = D.append_candidates(copy.deepcopy(h.d), rec, page.ctx["parent"], self.study)
+            except (D.RegionsError, ValueError, KeyError, TypeError) as exc:
+                self.say(f"Cannot append candidates: {exc}")
+                page.refresh()
+                return
+            summary = (f"Add {result['cores']} core(s) and {result['pieces']} unassigned piece(s); "
+                       f"skip {result['duplicates']} duplicate(s) and {result['conflicts']} conflict(s).")
+            if not result["cores"] and not result["pieces"]:
+                self.say(summary)
+                page.refresh()
+                return
+            if self.study is not None and not h.d.get("map_sha256"):
+                summary += "\nAttach the map to the entire slide: existing cores in all ROIs will use position Run settings."
+            revision = h.revision
+            if QMessageBox.question(page, "Append candidates", summary + "\n\nContinue?") != QMessageBox.Yes:
+                page.refresh()
+                return
+            if gen != self._gen or page.holder is not h or h.read_only or h.revision != revision:
+                self.say("The workspace or draft changed; find cores again.")
+                page.refresh()
+                return
+            result = page.edit(D.append_candidates, rec, page.ctx["parent"], self.study)
+            if result is not None:
+                self.say(summary)
             page.refresh()
             return
         n = len(rec["candidates"])

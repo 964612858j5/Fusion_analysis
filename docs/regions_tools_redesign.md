@@ -383,3 +383,31 @@
 
 ### 11.6 下游与验收
 - 未分类 mask 保持既有下游过滤，确认分类后才生效；不改变旧文档、schema 或冻结快照。Windows 真机须核对三种工作区绘制、跨页 Line 和只读 core、批量分类与撤销、Attach 和编号、工作区隔离、保存确认、实际下游叠图与交互流畅度；自动测试不能代替实际像素验收。
+
+## 12. ROI-TMA ruling (2026-12-17)
+
+This section supersedes conflicting ROI read-only and numbering restrictions in §11.1–11.3 and §11.6, and conflicting earlier F4, map-less cores, colours and Step2 exclusions descriptions. Other scientific and display rules remain in force.
+
+### 12.1 Shared annotations and independent domains
+
+All workspaces of a slide share its Regions document, cores, map, numbering, Run, QC and exclusions. Each workspace decides its own analysis domain from the latest formal Save. The full-slide decision remains as before.
+
+### 12.2 ROI operations
+
+ROI workspaces permit Choose / Attach map, Find, numbering and Run for intersecting objects. Remove number and Confirm number are available on an eligible core's context menu. A position held by a core outside the ROI cannot be rebound or exchanged there. Core geometry, merging, deletion, QC, missing and restricted conversions remain protected; read-only documents remain read-only.
+
+### 12.3 Find and Attach
+
+ROI Find uses the document's exact candidate version when present, filters by actual intersection and appends complete outlines without replacing shared annotations. Duplicate candidates and conflicting outlines are skipped. A first Attach to an existing study is confirmed as a slide-wide change and performed together with the append as one undoable edit; cancellation or no additions leaves the draft unchanged.
+
+### 12.4 Analysis and identity
+
+An ROI with a saved intersecting core uses `tma` with a map or `cores` without one; without an intersecting core it uses the ordinary `roi` domain. Intersection uses filled pixels, independent of numbering and Run. An ROI with cores but no eligible or selected core does not fall back to the whole ROI. A full slide is the normalized parent with no polygon and the full slide bounding box. Existing identity rules include the parent and selected scientific inputs; frozen snapshots are not recomputed.
+
+### 12.5 Saving and historical runs
+
+A2's unclassified-mask and forward confirmation boundaries are unchanged. Unsaved Find, numbering and Run edits do not enter downstream analysis until Save. Existing frozen runs and exports remain unchanged.
+
+### 12.6 Compatibility and acceptance
+
+A previously blocked old ROI with no intersecting core can now run as an ordinary ROI, even when another region has cores. A partially intersecting core retains the existing complete core area meaning. On Windows, validate a synthetic TMA/tonsil slide, old projects, inherited numbering and Run, Find and first Attach including undo, restrictions, A2, Step1–Step4 outputs and actual displayed pixels and responsiveness.

@@ -1931,3 +1931,45 @@ def test_a2_piece_menu_delete_and_mask_table_label(app, env, monkeypatch):
     assert next(row for row in page.cores._mask_rows() if row["id"] == uid)["position"] == "Mask E2"
     assert next(item for item in page.exclusions.draw_items() if item["id"] == uid)["label"] == "E2"
     page.shutdown()
+
+
+@pytest.mark.parametrize('action', ['confirm', 'single', 'custom'])
+def test_roi_numbering_commits_transform_before_scope_check(app, env, monkeypatch, action):
+    page = _page(app, env, monkeypatch)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 350, 0, 350], 'polygon_fullres': None}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    _square(page, 40, 40, 120)
+    page._key('enter')
+    sid = page.selected
+    page._set_tool('select')
+    _drag(page, (100, 100), (500, 500))
+    assert page.ctl.transform is not None
+    _set_target(page, 'X1-Y01', 'X1-Y01')
+    if action == 'confirm':
+        page.cores.confirm_numbering()
+    elif action == 'single':
+        page.cores.bind_single('X1-Y01')
+    else:
+        page.cores.custom_single('custom')
+    assert page.ctl.transform is None
+    assert sid in page.holder.d['exclusions']
+    assert not page.cores.in_scope(sid)
+    page.shutdown()
+
+
+def test_roi_classified_exclusion_can_be_numbered_in_line_preview(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id='roi_a',
+                          parent={'bbox_fullres': [0, 350, 0, 350],
+                                  'polygon_fullres': [[0, 0], [349, 0], [0, 349]]}))
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    _square(page, 40, 40, 60)
+    page._key('enter')
+    sid = page.selected
+    page.frame.left_tabs.setCurrentWidget(page.exclusions)
+    page.exclusions.cb['fold'].setChecked(True)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    page.select(sid)
+    assert sid in page.cores.base_sequence()
+    page.shutdown()

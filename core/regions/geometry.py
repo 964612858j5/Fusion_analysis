@@ -139,6 +139,25 @@ def centroid(poly: Sequence[Sequence[float]]) -> Tuple[float, float]:
     return float(cy), float(cx)
 
 
+def segment_intersects_polygon(a, b, poly):
+    """Test a (y, x) segment against an (x, y) polygon."""
+    ayx, byx = a, b
+    a, b = (a[1], a[0]), (b[1], b[0])
+    if max(a[0], b[0]) < min(p[0] for p in poly) or min(a[0], b[0]) > max(p[0] for p in poly) or \
+       max(a[1], b[1]) < min(p[1] for p in poly) or min(a[1], b[1]) > max(p[1] for p in poly):
+        return False
+    if contains(poly, *ayx) or contains(poly, *byx):
+        return True
+    def cross(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    for c, d in zip(poly, poly[1:] + poly[:1]):
+        if (max(min(a[0], b[0]), min(c[0], d[0])) <= min(max(a[0], b[0]), max(c[0], d[0])) and
+            max(min(a[1], b[1]), min(c[1], d[1])) <= min(max(a[1], b[1]), max(c[1], d[1])) and
+            cross(a, b, c) * cross(a, b, d) <= 0 and cross(c, d, a) * cross(c, d, b) <= 0):
+            return True
+    return False
+
+
 def contains(poly: Sequence[Sequence[float]], y: float, x: float) -> bool:
     import cv2
     if len(poly) < 3:

@@ -19,18 +19,18 @@ def app():
 
 
 def _page(study, objects):
-    return SimpleNamespace(cores=SimpleNamespace(study=study), numbering_objects=lambda: objects,
-                           annotate_blocker=lambda: RegionsPage.annotate_blocker(p))
+    return SimpleNamespace(cores=SimpleNamespace(study=study), numbering_objects=lambda: objects)
 
 
 def test_the_blocker_names_the_missing_step(app):
-    global p
-    p = _page(None, [])
-    assert "map sheet" in RegionsPage.annotate_blocker(p)
-    p = _page({"map_sheet": {}}, [])
-    assert "Find cores" in RegionsPage.annotate_blocker(p)
-    p = _page({"map_sheet": {}}, [("u1", 10.0, 20.0)])
-    assert RegionsPage.annotate_blocker(p) == ""
+    from block01.ui.regions.cores_panel import CoresPanel
+    panel = SimpleNamespace(study=None, page=SimpleNamespace(holder=None))
+    assert "map sheet" in CoresPanel.map_blocker(panel)
+    panel.study = {"map_sheet": {}}
+    panel.page.holder = SimpleNamespace(d={"map_sha256": None})
+    assert "not attached" in CoresPanel.map_blocker(panel)
+    panel.page.holder.d["map_sha256"] = "hash"
+    assert CoresPanel.map_blocker(panel) == ""
 
 
 def test_choosing_line_without_cores_shows_the_message_and_sets_no_tool(app, monkeypatch):
@@ -41,8 +41,9 @@ def test_choosing_line_without_cores_shows_the_message_and_sets_no_tool(app, mon
     p.commit_transform = lambda: None
     p.ctl = SimpleNamespace(set_tool=tools.append)
     p._show_tool = lambda: None
+    p.view = None
     RegionsPage._set_tool(p, "line")
-    assert shown and "Find cores" in shown[0] and tools == []
+    assert not shown and tools == ["line"]
 
 
 def test_select_menu_is_available_without_numbering(app):
@@ -65,7 +66,7 @@ def test_line_menu_explains_missing_map_on_cores_tab(app):
     page.refresh()
     menu = page.family_buttons["Select"].menu()
     line = next(a for a in menu.actions() if a.data() == "line")
-    assert menu.toolTipsVisible() and not line.isEnabled()
-    assert "map sheet" in line.toolTip()
+    assert menu.toolTipsVisible() and line.isEnabled()
+    assert "select" in line.toolTip()
     page.shutdown()
     page.close()

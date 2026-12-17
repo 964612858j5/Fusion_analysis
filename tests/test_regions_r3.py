@@ -29,6 +29,150 @@ def _square(page, y0, x0, s):
         page.ctl.click(y, x)
 
 
+def _drawn_mask_as_piece(page):
+    """Set up an independent core for tests of existing piece operations."""
+    from block01.core.regions import document as D
+    [pid] = page.edit(D.exclusions_to_cores, [page.selected], restore_source=False)
+    page.select(pid)
+    return pid
+
+
+@pytest.mark.parametrize("workspace", ["no_map", "map", "roi"])
+@pytest.mark.parametrize("tab", ["cores", "exclusions"])
+def test_a2_draw_default_by_workspace_and_tab(app, env, monkeypatch, workspace, tab):
+    page = _page(app, env, monkeypatch, find=workspace == "map")
+    if workspace == "roi":
+        page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
+    page.frame.left_tabs.setCurrentWidget(getattr(page, tab))
+    _square(page, 40, 40, 30)
+    page._key("enter")
+    d = page.holder.d
+    if workspace == "no_map":
+        assert page.selected in d["pieces"] and d["pieces"][page.selected]["owner"]
+    else:
+        assert d["exclusions"][page.selected]["reasons"] == []
+    page.shutdown()
+
+
+def test_a2_unclassified_selection_survives_tabs_and_roi_core_is_read_only(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    uid = page.selected
+    page.frame.left_tabs.setCurrentWidget(page.exclusions)
+    assert page.selected == uid and page.ctl.editable_shape(uid)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    assert page.selected == uid and page.ctl.editable_shape(uid)
+    pid = next(iter(page.holder.d["pieces"]))
+    page.select(pid)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
+    page.frame.left_tabs.setCurrentWidget(page.exclusions)
+    page.select(pid)
+    page.refresh()
+    assert page.selected == pid and not page.ctl.editable_shape(pid)
+    page.shutdown()
+
+
+def test_a2_mixed_classification_is_one_undo(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    uid = page.selected
+    pid = next(iter(page.holder.d["pieces"]))
+    page.frame.left_tabs.setCurrentWidget(page.exclusions)
+    page.select_many([uid, pid])
+    page.exclusions.cb["fold"].setChecked(True)
+    assert page.holder.d["exclusions"][uid]["reasons"] == ["fold"]
+    assert pid not in page.holder.d["pieces"]
+    page.undo()
+    assert page.holder.d["exclusions"][uid]["reasons"] == []
+    assert pid in page.holder.d["pieces"]
+    page.shutdown()
+
+
+def test_a2_line_selects_crossed_outline_without_map(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch, find=False)
+    page.finish_shape([[100, 100], [100, 300], [300, 300], [300, 100]])
+    sid = page.selected
+    page.frame.left_tabs.setCurrentWidget(page.exclusions)
+    page._set_tool("line")
+    page.ctl.band = 2
+    page.ctl.press(110, 50)
+    page.ctl.drag(110, 350, finish=True)
+    assert page.selection == [sid] and page.ctl.sequence == [sid]
+    page.shutdown()
+
+
+def test_a2_line_numbering_existing_cores(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    _set_target(page, "X1-Y01", "X1-Y03")
+    _line(page, (1, 1), (1, 3))
+    assert page.cores.numbering.btn_confirm.isEnabled(), (page.selection, page.ctl.sequence, page.cores.current_plan())
+    page.shutdown()
+
+
+@pytest.mark.parametrize("workspace", ["map", "roi"])
+def test_a2_forward_classifies_and_saves_current_workspace(app, env, monkeypatch, workspace):
+    page = _page(app, env, monkeypatch, find=workspace == "map")
+    if workspace == "roi":
+        page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    uid = page.selected
+    monkeypatch.setattr(page, "_confirm_forward", lambda *_: True)
+    assert page.prepare_for_next_step()
+    saved = K.load_saved(page.ctx["project_dir"])["document"]
+    if workspace == "roi":
+        assert saved["exclusions"][uid]["reasons"] == ["other"]
+    else:
+        assert uid not in saved["exclusions"] and len(saved["cores"]) == 6
+    page.shutdown()
+
+
+def test_a2_forward_save_failure_restores_pending_mask(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    uid = page.selected
+    monkeypatch.setattr(page, "_confirm_forward", lambda *_: True)
+    monkeypatch.setattr(page, "_save", lambda: False)
+    assert not page.prepare_for_next_step()
+    assert page.holder.d["exclusions"][uid]["reasons"] == []
+    page.shutdown()
+
+
+
+def test_a2_forward_cancel_and_workspace_isolation(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    full = page.selected
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
+    page.finish_shape([[100, 100], [100, 130], [130, 130], [130, 100]])
+    roi = page.selected
+    messages = []
+    monkeypatch.setattr(page, "_confirm_forward", lambda msg, changed, details: messages.append((msg, changed)) or False)
+    before = json.dumps(page.holder.d, sort_keys=True)
+    assert not page.prepare_for_next_step()
+    assert json.dumps(page.holder.d, sort_keys=True) == before
+    assert "1 unclassified mask(s) from other" in messages[0][0]
+    assert messages[0][1] and "Other unsaved changes" in messages[0][0]
+    monkeypatch.setattr(page, "_confirm_forward", lambda *_: True)
+    assert page.prepare_for_next_step()
+    assert page.holder.d["exclusions"][roi]["reasons"] == ["other"]
+    assert page.holder.d["exclusions"][full]["reasons"] == []
+    page.shutdown()
+
+
+def test_a2_forward_study_without_attach_stays(app, env, monkeypatch):
+    from test_regions_find_cores_without_map import _without_map
+    page = _without_map(app, env, monkeypatch)
+    page.cores.btn_map.click()
+    page.undo()
+    assert page.cores.study is not None and not page.holder.d["map_sha256"]
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    from block01.qt.QtWidgets import QMessageBox
+    messages = []
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a: messages.append(a[2])))
+    assert not page.prepare_for_next_step()
+    assert messages and "Attach" in messages[0]
+    page.shutdown()
+
 def test_a_polygon_drawn_in_the_exclusions_tab_is_an_exclusion_with_the_defaults(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
@@ -44,10 +188,10 @@ def test_a_polygon_drawn_in_the_exclusions_tab_is_an_exclusion_with_the_defaults
     ex = page.holder.d["exclusions"]
     assert len(ex) == 1 and len(page.holder.d["pieces"]) == n_pieces
     e = next(iter(ex.values()))
-    assert e["reasons"] == ["fold"] and e["channels"] == "all" and len(e["polygon"]) == 4
+    assert e["reasons"] == [] and e["channels"] == "all" and len(e["polygon"]) == 4
     assert page.selected in ex and page.exclusions.table.rowCount() == 1
     items = {it["id"]: it for it in page.viewer.overlay.items}
-    assert items[page.selected]["hatch"]
+    assert not items[page.selected]["hatch"]
     page._set_tool("polygon")
     page.ctl.click(10, 10)
     page.ctl.click(10, 40)
@@ -77,9 +221,9 @@ def test_clicking_the_first_vertex_closes_and_a_circle_works_too(app, env, monke
 def test_select_vertex_reasons_channels_and_delete_each_one_undo_step(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
-    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 100, 100, 80)
     page._key("enter")
+    page.exclusions.cb["blur"].setChecked(True)
     uid = page.selected
     poly0 = [list(q) for q in page.holder.d["exclusions"][uid]["polygon"]]
     page._set_tool("select")
@@ -139,12 +283,13 @@ def test_an_roi_workspace_draws_exclusions_but_not_cores(app, env, monkeypatch):
 def test_exclusions_stay_when_the_cores_are_replaced_and_save_with_their_core(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
-    page.exclusions.cb["blur"].setChecked(True)
     cy, cx = _centre(1, 1)
     _square(page, cy - 20, cx - 20, 40)                               # inside core X1-Y01
     page._key("enter")
+    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 850, 650, 30)                                       # on glass
     page._key("enter")
+    page.exclusions.cb["blur"].setChecked(True)
     page.frame.left_tabs.setCurrentWidget(page.cores)
     page.cores.btn_find.click()                                       # new candidates replace the cores
     from test_tma_f3_page import _wait
@@ -153,6 +298,7 @@ def test_exclusions_stay_when_the_cores_are_replaced_and_save_with_their_core(ap
     # number everything, save
     _set_target(page, "X1-Y01", "X1-Y03", "Along column")
     _line(page, (1, 1), (1, 3))
+    page.select_many([sid for sid in page.selection if sid in page.holder.d["pieces"]])
     page.cores.numbering.btn_confirm.click()
     _set_target(page, "X2-Y01", "X2-Y02", "Along column")
     _line(page, (2, 1), (2, 2))
@@ -221,8 +367,8 @@ def test_deselecting_shows_the_defaults_again_and_drags_are_logged(app, env, mon
     page._set_tool("select")
     page.ctl.click(5, 5)                                              # blank: nothing selected
     assert page.selected is None
-    assert page.exclusions.lbl_target.text() == "For the next exclusion:"
-    assert page.exclusions.reasons() == ["blur", "fold"]
+    assert page.exclusions.lbl_target.text() == "Select a mask to classify."
+    assert page.exclusions.reasons() == []
     assert page.exclusions.table.selectedItems() == []
     page.select(uid)
     n = len(page.holder.d["operations"])
@@ -261,9 +407,9 @@ def test_an_old_locked_version_is_the_starting_point_when_nothing_was_saved(app,
     page = _page(app, env, monkeypatch)
     pd = page.ctx["project_dir"]
     _open_exclusions(page)
-    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 700, 500, 60)
     page._key("enter")
+    page.exclusions.cb["blur"].setChecked(True)
     rec = K.save(pd, page.holder.d, page.cores.study)
     old = dict(rec, version=3, based_on=None)                         # as an earlier build's lock
     old.pop("document")
@@ -345,6 +491,7 @@ def test_merge_keeps_the_smallest_number_after_asking_and_ids_are_never_reused(a
     page._delete_selected()
     page._set_tool("circle")
     _drag(page, (800, 600), (830, 630))
+    _drawn_mask_as_piece(page)
     assert page.selected != p3 and int(page.selected[1:]) > top                # a fresh number
     page.shutdown()
 
@@ -374,8 +521,8 @@ def test_several_selected_exclusions_have_no_shared_fields(app, env, monkeypatch
     _square(page, 300, 300, 50)
     page._key("enter")
     page.select_many(list(page.holder.d["exclusions"]))
-    assert page.exclusions.lbl_target.text() == "Several exclusions selected."
-    assert not page.exclusions.cb["blur"].isEnabled() and page.btn_merge.isEnabled()
+    assert "2 classifiable" in page.exclusions.lbl_target.text()
+    assert page.exclusions.cb["blur"].isEnabled() and page.btn_merge.isEnabled()
     page._delete_selected()
     assert page.holder.d["exclusions"] == {}
     page.shutdown()
@@ -394,6 +541,7 @@ def test_an_old_document_without_a_counter_never_reuses_a_deleted_id(app, env, m
     assert D.piece_counter(page.holder.d) == top
     page._set_tool("circle")
     _drag(page, (800, 600), (830, 630))
+    _drawn_mask_as_piece(page)
     assert int(page.selected[1:]) == top + 1
     page.shutdown()
 
@@ -418,6 +566,7 @@ def test_last_piece_deletion_keeps_qc_clears_run_and_the_counter_survives_lock(a
     counter = D.piece_counter(page.holder.d)
     page._set_tool("circle")
     _drag(page, (800, 600), (830, 630))
+    _drawn_mask_as_piece(page)
     page.select(page.selected)
     page._delete_selected()                                           # the counter now runs past the pieces
     assert D.piece_counter(page.holder.d) == counter + 1
@@ -444,6 +593,7 @@ def test_a_numbered_merge_leaves_unselected_pieces_and_undoes_in_one_step(app, e
     page._set_tool("circle")
     cy, cx = _centre(1, 2)
     _drag(page, (cy - 5, cx + 90), (cy + 5, cx + 100))                       # an extra piece, merged into X1-Y02
+    _drawn_mask_as_piece(page)
     extra = page.selected
     page.select_many([d["cores"][b]["pieces"][0], extra])
     _merge(page)
@@ -648,9 +798,9 @@ def test_esc_drops_a_transform_and_a_reopen_never_brings_it_back(app, env, monke
 def test_save_applies_a_pending_transform_first(app, env, monkeypatch):
     page = _page(app, env, monkeypatch)
     _open_exclusions(page)
-    page.exclusions.cb["blur"].setChecked(True)
     _square(page, 700, 500, 120)                                      # big enough on screen: the centre moves
     page._key("enter")
+    page.exclusions.cb["blur"].setChecked(True)
     uid = page.selected
     page._set_tool("select")
     _drag(page, (760, 560), (750, 550))
@@ -670,7 +820,7 @@ def _two_pieces_touching(page):
     base = next(p for p, v in d["pieces"].items() if G.contains(v["polygon"], cy, cx))
     page._set_tool("circle")
     _drag(page, (cy - 30, cx + 40), (cy + 30, cx + 100))             # sticks out of the core's right side
-    return base, page.selected
+    return base, _drawn_mask_as_piece(page)
 
 
 def test_union_fuses_a_patch_into_the_numbered_core_and_undoes_in_one_step(app, env, monkeypatch):
@@ -1051,6 +1201,7 @@ def test_reverse_goes_by_core_undo_drops_a_ready_selection_first_and_an_empty_li
     page._set_tool("circle")
     cy, cx = _centre(1, 1)
     _drag(page, (cy - 5, cx + 70), (cy + 5, cx + 80))                # a second piece, grouped into core a
+    _drawn_mask_as_piece(page)
     extra = page.selected
     page.select_many([d["cores"][a]["pieces"][0], extra])
     _merge(page, "Group")
@@ -1179,8 +1330,8 @@ def test_an_roi_workspace_never_turns_core_masks_into_exclusions(app, env, monke
     page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
     _open_exclusions(page)
     page._set_tool("select")
-    page.ctl.click(*_centre(1, 1))                                   # not selectable here
-    assert page.selected is None
+    page.ctl.click(*_centre(1, 1))                                   # selectable, but read-only
+    assert page.selected in page.holder.d["pieces"]
     pid = page.ctl.piece_at(*_centre(1, 1))
     page.masks_to_exclusions([pid], ["blur"], "all", "")
     page.pieces_to_exclusions([pid], "blur")
@@ -1258,7 +1409,7 @@ def test_a_mask_selected_in_exclusions_is_dropped_when_the_workspace_becomes_an_
     _open_exclusions(page)
     assert page.selected in page.holder.d["pieces"]
     page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
-    assert page.selection == [] and "tick a reason" not in page.exclusions.lbl_target.text()
+    assert page.selected in page.holder.d["pieces"] and "tick a reason" not in page.exclusions.lbl_target.text()
     page.shutdown()
 
 
@@ -1489,4 +1640,294 @@ def test_mask_menu_tooltips_and_merge_preflight(app, env, monkeypatch):
     page.select_many([a, c])
     page.mask_operation()
     assert len(prompts) == 1 and "sources" not in prompts[0]
+    page.shutdown()
+
+
+def test_a2_reasons_respect_read_only_and_clicked_reason(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    pid = next(iter(page.holder.d["pieces"]))
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
+    _open_exclusions(page)
+    page.select(pid)
+    assert not page.exclusions.cb["other"].isEnabled()
+    assert "read-only" in page.exclusions.lbl_target.text()
+    ids = []
+    for x in (100, 200):
+        page.finish_shape([[x, 40], [x, 70], [x + 30, 70], [x + 30, 40]])
+        ids.append(page.selected)
+    page.select_many(ids + [pid])
+    assert "2 classifiable" in page.exclusions.lbl_target.text()
+    page.exclusions.cb["blur"].click()
+    assert all(page.holder.d["exclusions"][uid]["reasons"] == ["blur"] for uid in ids)
+    page.select_many(ids)
+    assert not page.exclusions.cb["other"].isEnabled()
+    page.shutdown()
+
+
+def test_a2_line_classification_undo_and_shift_base(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    ids = []
+    for x in (100, 300, 400):
+        page.finish_shape([[x, 40], [x, 70], [x + 30, 70], [x + 30, 40]])
+        ids.append(page.selected)
+    page.select(ids[0])
+    page._set_tool("line")
+    with monkeypatch.context() as m:
+        m.setattr(type(page), "shift_held", staticmethod(lambda: True))
+        page.ctl.press(55, 280)
+        page.ctl.drag(55, 450, finish=True)
+        page.ctl.released()
+    assert set(page.selection) == set(ids)
+    page.ctl.press(55, 115)
+    page.ctl.drag(55, 115, finish=True, screen_moved=False)
+    page.ctl.click(55, 115)
+    page.ctl.released()
+    assert set(page.selection) == set(ids[1:])
+    page.ctl.press(55, 115)
+    page.ctl.drag(55, 115, finish=True, screen_moved=False)
+    page.ctl.click(55, 115)
+    page.ctl.released()
+    assert set(page.selection) == set(ids)
+    page.ctl.press(55, 415)
+    page.ctl.drag(55, 415, finish=True, screen_moved=False)
+    page.ctl.click(55, 415)
+    page.ctl.released()
+    assert set(page.selection) == set(ids[:2])
+    page.exclusions.cb["fold"].click()
+    assert all(page.holder.d["exclusions"][uid]["reasons"] == ["fold"] for uid in ids[:2])
+    page.undo()
+    assert all(not page.holder.d["exclusions"][uid]["reasons"] for uid in ids)
+    page.shutdown()
+
+
+def test_a2_a_click_that_moves_four_screen_pixels_keeps_the_shift_line_selection(app, env, monkeypatch):
+    """(Astra, A2 r3) the overlay's click/drag test decides: a press that
+    moves exactly CLICK_SLOP_PX screen pixels is a click, not a new line."""
+    from block01.ui.regions.overlay import CLICK_SLOP_PX
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    ids = []
+    for x in (100, 300, 400):
+        page.finish_shape([[x, 40], [x, 70], [x + 30, 70], [x + 30, 40]])
+        ids.append(page.selected)
+    page.select(ids[0])
+    page._set_tool("line")
+    with monkeypatch.context() as m:
+        m.setattr(type(page), "shift_held", staticmethod(lambda: True))
+        page.ctl.press(55, 280)
+        page.ctl.drag(55, 450, finish=True)
+        page.ctl.released()
+    assert set(page.selection) == set(ids)
+    step = CLICK_SLOP_PX * page.view.screen_px() * 1.000001   # the slop (the overlay rounds to whole pixels): still a click
+    page.ctl.press(55, 415)
+    page.ctl.drag(55, 415 + step, screen_moved=False)
+    page.ctl.drag(55, 415 + step, finish=True, screen_moved=False)
+    page.ctl.click(55, 415 + step)
+    page.ctl.released()
+    assert set(page.selection) == set(ids[:2])
+    # a press that draws out past the slop and comes back is a click (as the
+    # overlay says): the line it drew is taken back and the click acts once
+    page.ctl.press(55, 315)                                   # on B
+    page.ctl.drag(58, 317, screen_moved=True)
+    page.ctl.drag(55, 315, finish=True, screen_moved=False)
+    page.ctl.click(55, 315)                                   # the overlay's call: the release was "not moved"
+    page.ctl.released()
+    assert set(page.selection) == {ids[0]}                   # B removed, A kept
+    page.ctl.press(55, 415)                                   # on C
+    page.ctl.drag(58, 417, screen_moved=True)
+    page.ctl.drag(55, 415, finish=True, screen_moved=False)
+    page.ctl.click(55, 415)
+    page.ctl.released()
+    assert set(page.selection) == {ids[0], ids[2]}           # C added, A kept
+    page.shutdown()
+
+
+def test_a2_a_line_press_brought_back_keeps_reverse(app, env, monkeypatch):
+    """(Astra, A2 r5) a Line press that draws out and comes back is a click:
+    it leaves Reverse and the shown numbers as they were."""
+    page = _page(app, env, monkeypatch)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    nb = page.cores.numbering
+    a = page.ctl.object_at(*_centre(1, 1))
+    b = page.ctl.object_at(*_centre(1, 2))
+    d = page.holder.d
+    page.selection = [d["cores"][a]["pieces"][0], d["cores"][b]["pieces"][0]]
+    page._selection_changed()
+    nb.btn_reverse.click()
+    assert [page.cores.shown_number(o, [a, b]) for o in (a, b)] == [2, 1]
+    page._set_tool("line")
+    page.ctl.press(850, 50)                                   # blank ground
+    page.ctl.drag(853, 52, screen_moved=True)
+    page.ctl.drag(850, 50, finish=True, screen_moved=False)
+    page.ctl.click(850, 50)
+    page.ctl.released()
+    assert page.cores.numbering_sequence() == [a, b]
+    assert [page.cores.shown_number(o, [a, b]) for o in (a, b)] == [2, 1]
+    page.shutdown()
+
+
+@pytest.mark.parametrize("cancel", ["escape", "undo"])
+def test_a2_cancel_line_during_drag_clears_numbering(app, env, monkeypatch, cancel):
+    page = _page(app, env, monkeypatch)
+    _set_target(page, "X1-Y01", "X1-Y03")
+    page._set_tool("line")
+    page.ctl.press(*_centre(1, 1))
+    page.ctl.drag(*_centre(1, 3))
+    assert page.selection
+    getattr(page, "_escape" if cancel == "escape" else "undo")()
+    assert not page.selection and not page.ctl.sequence
+    assert not page.cores.numbering.btn_confirm.isEnabled()
+    page.shutdown()
+
+
+def test_a2_forward_waits_and_rejects_changed_draft(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    uid = page.selected
+    page.cores._detecting = True
+    monkeypatch.setattr(page, "_confirm_forward", lambda *_: pytest.fail("must wait"))
+    assert not page.prepare_for_next_step()
+    page.cores._detecting = False
+    def changed(*_):
+        page.cores._detect_done(page.cores._gen, page.cores.candidates)
+        return True
+    monkeypatch.setattr(page, "_confirm_forward", changed)
+    assert not page.prepare_for_next_step()
+    assert not page.holder.d["exclusions"][uid]["reasons"]
+    assert K.load_saved(page.ctx["project_dir"]) is None
+    page.shutdown()
+
+
+def test_a2_forward_one_mask_has_no_other_changes_warning(app, env, monkeypatch):
+    env[0].update(full_wsi=False, workspace_id="roi_a", handoff_sha256="abc")
+    page = _page(app, env, monkeypatch, find=False)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    calls = []
+    monkeypatch.setattr(page, "_confirm_forward", lambda *args: calls.append(args) or True)
+    assert page.prepare_for_next_step()
+    assert len(calls) == 1 and not calls[0][1]
+    assert "Other unsaved changes" not in calls[0][0]
+    assert "from other" not in calls[0][0] and calls[0][2] == "E1"
+    page.shutdown()
+
+
+def test_a2_line_single_number_is_undone_once(app, env, monkeypatch):
+    page = _page(app, env, monkeypatch)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    uid = page.selected
+    page._set_tool("line")
+    _drag(page, (55, 20), (55, 90))
+    assert uid in page.selection
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    label = page.cores.numbering.start.currentText()
+    page.cores.bind_single(label)
+    assert uid not in page.holder.d["exclusions"]
+    page.undo()
+    assert uid in page.holder.d["exclusions"] and not page.holder.d["exclusions"][uid]["reasons"]
+    page.shutdown()
+
+
+def test_a2_read_only_forward_and_delete_menu_permission(app, env, monkeypatch):
+    from block01.qt.QtWidgets import QMenu
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    uid = page.selected
+    page.exclusions.cb["blur"].click()
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    actions = []
+    monkeypatch.setattr(QMenu, "exec", lambda menu, *_: actions.extend(a.text() for a in menu.actions()))
+    page.exclusions.menu(uid)
+    assert "Delete exclusion" not in actions
+    page.finish_shape([[100, 100], [100, 130], [130, 130], [130, 100]])
+    page.holder.read_only = True
+    monkeypatch.setattr(page, "_confirm_forward", lambda *_: pytest.fail("read-only navigation must not confirm"))
+    assert page.prepare_for_next_step()
+    page.shutdown()
+
+
+@pytest.mark.parametrize("operation", ["merge", "subtract"])
+def test_a2_line_mask_operation_one_toolbar_undo(app, env, monkeypatch, operation):
+    import copy
+    page = _page(app, env, monkeypatch)
+    _open_exclusions(page)
+    for x in (100, 120):
+        page.finish_shape([[x, 40], [x, 80], [x + 40, 80], [x + 40, 40]])
+    before = copy.deepcopy(page.holder.d["exclusions"])
+    page._set_tool("line")
+    _drag(page, (60, 90), (60, 170))
+    assert len(page.selection) == 2
+    getattr(page, "_mask_" + operation).trigger()
+    assert page.holder.d["exclusions"] != before
+    page.btn_undo.click()
+    assert page.holder.d["exclusions"] == before
+    page.shutdown()
+
+
+def test_a2_line_restore_core_one_toolbar_undo(app, env, monkeypatch):
+    import copy
+    page = _page(app, env, monkeypatch)
+    pid = page.ctl.piece_at(*_centre(1, 1))
+    page.pieces_to_exclusions([pid], "fold")
+    _open_exclusions(page)
+    before = copy.deepcopy(page.holder.d["exclusions"])
+    page._set_tool("line")
+    cy, cx = _centre(1, 1)
+    _drag(page, (cy, cx - 80), (cy, cx + 80))
+    assert page.selected in before
+    page.exclusions.cb["fold"].click()
+    assert not page.holder.d["exclusions"]
+    page.btn_undo.click()
+    assert page.holder.d["exclusions"] == before
+    page.shutdown()
+
+
+def test_a2_line_exchange_one_toolbar_undo(app, env, monkeypatch):
+    import copy
+    from block01.qt.QtWidgets import QMessageBox
+    page = _page(app, env, monkeypatch)
+    _set_target(page, "X1-Y01", "X1-Y02")
+    _line(page, (1, 1), (1, 2))
+    page.cores.numbering.btn_confirm.click()
+    before = copy.deepcopy(page.holder.d["cores"])
+    cy, cx = _centre(1, 1)
+    _drag(page, (cy, cx - 75), (cy, cx + 75))
+    assert page.selected_core() is not None
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: (setattr(box, "_clicked", next(b for b in box.buttons() if b.text() == "Exchange")), 0)[1])
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: getattr(box, "_clicked", None))
+    page.cores.numbering.number.setText("X1-Y02")
+    page.cores.numbering.btn_bind.click()
+    assert page.holder.d["cores"] != before
+    page.btn_undo.click()
+    assert page.holder.d["cores"] == before
+    page.shutdown()
+
+
+def test_a2_piece_menu_delete_and_mask_table_label(app, env, monkeypatch):
+    from block01.ui.regions import cores_actions
+    page = _page(app, env, monkeypatch, find=False)
+    page.finish_shape([[40, 40], [40, 70], [70, 70], [70, 40]])
+    pid = page.selected
+    actions = []
+    class CapturedMenu(cores_actions.QMenu):
+        def exec(self, *_):
+            actions.extend(a.text() for a in self.actions())
+    monkeypatch.setattr(cores_actions, "QMenu", CapturedMenu)
+    _open_exclusions(page)
+    page.shape_menu(pid)
+    assert not any(a.startswith("Delete") for a in actions)
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    actions.clear()
+    page.shape_menu(pid)
+    assert "Delete" in actions
+    page.frame.left_tabs.setCurrentWidget(page.exclusions)
+    page.finish_shape([[100, 100], [100, 130], [130, 130], [130, 100]])
+    # In a no-map workspace drawing makes a core; a synthetic unclassified mask
+    # is created through the same document operation used in mapped workspaces.
+    from block01.core.regions import document as D
+    page.edit(D.add_exclusion, [[150, 150], [150, 180], [180, 180], [180, 150]], ["fold"], "all", "")
+    uid = page.edit(D.add_exclusion, [[200, 200], [200, 230], [230, 230], [230, 200]], [], "all", "")
+    assert next(row for row in page.cores._mask_rows() if row["id"] == uid)["position"] == "Mask E2"
+    assert next(item for item in page.exclusions.draw_items() if item["id"] == uid)["label"] == "E2"
     page.shutdown()

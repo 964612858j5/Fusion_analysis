@@ -5744,6 +5744,8 @@ class MainWindow(QMainWindow):
 
     @_perf("switch.go_step2")
     def _go_to_step2(self):
+        if self.__dict__.get("_current_step") == self.REGIONS_STEP and not self._regions.prepare_for_next_step():
+            return
         if self._current_step == 1:
             self._stop_all_loaders()
         # Auto-sync Step2 Input Data from the finished Step1 whenever a Step1
@@ -5998,6 +6000,8 @@ class MainWindow(QMainWindow):
         # raises on a missing attribute rather than returning the default,
         # and this method is driven that way by the handoff-contract tests.
         if self._handoff_ready(self._go_to_step1, self.prev_status.setText) != "ready":
+            return
+        if self.__dict__.get("_current_step") == self.REGIONS_STEP and not self._regions.prepare_for_next_step():
             return
         with perf_trace.span("step1.entry.total"):
             with perf_trace.span("step1.entry.show_page"):

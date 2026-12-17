@@ -201,7 +201,8 @@ def test_number_by_line_and_clicks_merge_undo_and_lock(app, env, monkeypatch):
     page._set_tool("circle")
     cy, cx = _centre(1, 1)
     _drag(page, (cy - 10, cx + 90), (cy + 10, cx + 110))              # one corner, then the opposite
-    frag = page.selected
+    [frag] = page.edit(D.exclusions_to_cores, [page.selected], restore_source=False)
+    page.select(frag)
     assert page.holder.d["pieces"][frag]["source"] == "drawn"
     drawn = page.holder.d["pieces"][frag]["owner"]                    # a core of its own: yellow
     assert drawn and page.holder.d["cores"][drawn]["mapping"] == "unmatched"
@@ -284,12 +285,12 @@ def test_the_overlay_routes_a_left_drag_to_the_tool_or_to_the_view(app, env, mon
     assert ov.eventFilter(vp, ev(QtCore.QEvent.MouseButtonRelease, 5, 5)) is False
     page._set_tool("circle")
     cy, cx = _centre(1, 1)
-    n = len(page.holder.d["pieces"])
+    n = len(page.holder.d["exclusions"])
     assert ov.eventFilter(vp, ev(QtCore.QEvent.MouseButtonPress, cy, cx + 100)) is True    # Circle takes it
     ov.eventFilter(vp, ev(QtCore.QEvent.MouseMove, cy + 12, cx + 112, QtCore.Qt.NoButton, QtCore.Qt.LeftButton))
     assert page.viewer.overlay.circle is not None                                         # the preview follows
     assert ov.eventFilter(vp, ev(QtCore.QEvent.MouseButtonRelease, cy + 15, cx + 115)) is True
-    assert len(page.holder.d["pieces"]) == n + 1
+    assert len(page.holder.d["exclusions"]) == n + 1
     page.shutdown()
 
 
@@ -329,7 +330,7 @@ def test_an_roi_workspace_shows_the_cores_read_only(app, env, monkeypatch):
     assert not roi.cores.btn_find.isEnabled() and not roi.cores.numbering.isEnabled()
     assert roi.cores.lbl_roi.isVisibleTo(roi.cores)
     roi._set_tool("line")
-    assert roi.ctl.tool != "line" and roi.ctl._drag is None      # no line outside Cores
+    assert roi.ctl.tool == "line" and roi.ctl._drag is None      # Line selects in an ROI too
     page.shutdown()
 
 
@@ -445,8 +446,10 @@ def test_save_works_before_find_cores_and_lists_it_as_open(app, env, monkeypatch
     page.cores.btn_map.click()
     page.btn_save.click()                                             # never refused
     rec = K.load_saved(page.ctx["project_dir"])
-    assert any("not attached to the cores yet" in p for p in rec["open_issues"]) and not rec["complete"]
-    assert "open" in page.lbl_saved.text() and "not attached to the cores yet" in page.lbl_saved.toolTip()
+    assert rec["document"]["map_sha256"] and rec["open_issues"] and not rec["complete"]
+    assert "open" in page.lbl_saved.text()
+    assert any("neither bound nor confirmed missing" in issue for issue in rec["open_issues"])
+    assert all(issue in page.lbl_saved.toolTip() for issue in rec["open_issues"])
     page.shutdown()
 
 
@@ -655,7 +658,7 @@ def test_esc_cancels_a_line_and_its_preview_and_ctrl_z_steps_back_one_level(app,
     page.undo()
     assert not page.holder.d["positions"][key]["run"] and page.ctl.tool == "line"
     page.frame.left_tabs.setCurrentWidget(page.exclusions)
-    assert page.ctl.tool is None                                      # numbering is the Cores tab's
+    assert page.ctl.tool == "line"                                    # Line remains available across tabs
     page._set_tool("select")
     page.ctl.click(*_centre(1, 1))                                    # a core mask, in the Exclusions tab:
     assert page.selected in page.holder.d["pieces"]                   # picked, a reason would convert it

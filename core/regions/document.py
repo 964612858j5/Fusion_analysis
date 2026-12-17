@@ -671,6 +671,17 @@ def union_pieces(d: Dict, piece_ids: Sequence[str], study: Optional[Dict] = None
 
 # ── masks <-> exclusions (user 2026-10-18) ──────────────────────────────
 
+def classify_masks(d, mask_ids, piece_ids, reason):
+    """Classify a selection together so it is one document edit."""
+    out = []
+    for uid in mask_ids:
+        if uid in d["exclusions"] and not d["exclusions"][uid]["reasons"]:
+            update_exclusion(d, uid, reasons=[reason])
+            out.append(uid)
+    if piece_ids:
+        out.extend(pieces_to_exclusions(d, piece_ids, [reason]))
+    return out
+
 def pieces_to_exclusions(d: Dict, piece_ids: Sequence[str], reasons: Sequence[str], channels="all",
                          note: str = "") -> List[str]:
     """Core masks become exclusions with `reasons` / `channels`, keeping their
@@ -691,7 +702,7 @@ def pieces_to_exclusions(d: Dict, piece_ids: Sequence[str], reasons: Sequence[st
     return out
 
 
-def exclusions_to_cores(d: Dict, uids: Sequence[str]) -> List[str]:
+def exclusions_to_cores(d: Dict, uids: Sequence[str], restore_source: bool = True) -> List[str]:
     """Exclusions become core masks: back into the core they came from when
     it is still there (a numbered one is then to be confirmed again),
     otherwise each a new unnumbered core, as a shape drawn in the Cores tab.
@@ -702,7 +713,7 @@ def exclusions_to_cores(d: Dict, uids: Sequence[str]) -> List[str]:
     out = []
     for u in ids:
         e = d["exclusions"][u]
-        core = e.get("from_core")
+        core = e.get("from_core") if restore_source else None
         if core and core in d["cores"]:
             pid = add_piece(d, e["polygon"])
             d["pieces"][pid]["owner"] = core

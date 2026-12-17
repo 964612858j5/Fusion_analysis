@@ -123,7 +123,7 @@ class CoresPanel(QWidget, CoresActions):
         """The study exists and the open document has cores found without
         its map sheet (docs/v17_find_cores_without_map_plan.md §3.2.4)."""
         h = self.page.holder
-        return self.study is not None and h is not None and not h.d.get("map_sha256") and bool(h.d["pieces"])
+        return self.study is not None and h is not None and not h.d.get("map_sha256")
 
     def can_attach_map(self) -> bool:
         """... and it can be attached here: an editable whole-slide draft."""
@@ -135,7 +135,7 @@ class CoresPanel(QWidget, CoresActions):
         if self.study is None:
             return "No TMA map sheet is loaded yet: choose the map sheet to number the cores."
         h = self.page.holder
-        if h is not None and h.d["pieces"] and not h.d.get("map_sha256"):
+        if h is not None and not h.d.get("map_sha256"):
             return "The map sheet is not attached to these cores yet: click Attach map sheet."
         return ""
 
@@ -201,6 +201,14 @@ class CoresPanel(QWidget, CoresActions):
         return items, sel, handles, order
 
     # ── the table ──
+    def _mask_rows(self):
+        h = self.page.holder
+        if h is None:
+            return []
+        return [{"kind": "mask", "id": uid, "run": None, "position": f"Mask E{n}",
+                 "donor": "", "sample": "", "status": "Unclassified", "pieces": "", "tissue": ""}
+                for n, (uid, e) in enumerate(h.d["exclusions"].items(), 1) if not e["reasons"]]
+
     def refresh(self):
         h = self.page.holder
         recs = self.records()
@@ -208,6 +216,7 @@ class CoresPanel(QWidget, CoresActions):
             rows = [{"kind": "position", "id": r["position_key"], "run": None, "position": r["label"],
                      "donor": r["donor"], "sample": r["sample"], "status": "未对应" if r["donor"] else "空位",
                      "pieces": "", "tissue": ""} for r in recs]
+            rows.extend(self._mask_rows())
             if h is not None and h.d["pieces"]:
                 # cores found without the map sheet: listed, not numbered (plan §3.2.6)
                 d = h.d
@@ -226,7 +235,7 @@ class CoresPanel(QWidget, CoresActions):
                                     f"{what} to number them.", h.read_only or not self.page.cores_editable())
                 return
             n = sum(1 for r in recs if r["donor"])
-            self.table.set_rows(rows, f"With samples {n}. Find cores to start." if rows else "", True)
+            self.table.set_rows(rows, f"With samples {n}." if rows else "", True)
             if self.candidates is not None and not self._detecting:
                 self.lbl_info.setText(f"Candidates v{self.candidates['version']}: {len(self.candidates['candidates'])} found")
             return
@@ -283,6 +292,7 @@ class CoresPanel(QWidget, CoresActions):
                   f"Pieces: unassigned {free}, left out {dropped}.")
         if waiting:
             counts = (f"{waiting} map position(s) waiting for a core: number the cores found. " + counts)
+        rows.extend(self._mask_rows())
         self.table.set_rows(rows, counts, h.read_only or not self.page.cores_editable())
 
     def _tissue(self, uid):
@@ -316,16 +326,17 @@ class CoresPanel(QWidget, CoresActions):
         or with Select ▸ Click the selected cores in the order they were
         clicked (user 2026-10-18)."""
         page, ctl = self.page, self.page.ctl
-        if ctl.tool == "line":
-            return list(ctl.sequence)
-        if ctl.tool != "select" or page.holder is None or page.exclusions_tab_open():
+        if page.holder is None or page.frame.left_tabs.currentWidget() is not self:
             return []
         d, out = page.holder.d, []
         for sid in page.selection:
             p = d["pieces"].get(sid)
-            if p is None or p["dropped"]:
+            if sid in d["exclusions"]:
+                obj = sid
+            elif p is None or p["dropped"]:
                 continue
-            obj = p["owner"] or sid
+            else:
+                obj = p["owner"] or sid
             if obj not in out:
                 out.append(obj)
         return out
@@ -336,7 +347,7 @@ class CoresPanel(QWidget, CoresActions):
         the positions are not."""
         h = self.page.holder
         return (self.page.frame.left_tabs.currentWidget() is self and h is not None and not h.read_only and self.study is not None and self.page.cores_editable()
-                and bool(h.d.get("map_sha256")))
+                and h.d.get("map_sha256") == self.study["map_sheet"]["sha256"])
 
     def numbering_changed(self):
         seq = self.numbering_sequence()
@@ -352,6 +363,10 @@ class CoresPanel(QWidget, CoresActions):
             return {"ok": False, "problems": [str(exc)], "pairs": [], "conflicts": [],
                     "count_text": f"Selected {len(seq)} / target ?"}
         plan = N.plan_binding(self.page.holder.d, seq, records)
+        for pair in plan["pairs"]:
+            e = self.page.holder.d["exclusions"].get(pair["object"])
+            if e is not None:
+                pair["conversion"] = "exclusion → core" if e["reasons"] else "mask → core"
         plan["count_text"] = f"Selected {len(seq)} / target {len(records)}"
         for p in plan["pairs"]:                            # the number shown for the core (turned by Reverse)
             p["number"] = self.shown_number(p["object"], seq) if p["object"] in seq else None
@@ -390,6 +405,7 @@ class CoresPanel(QWidget, CoresActions):
             page.select(None)
         else:
             page.ctl.cancel()
+            page.select(None)
 
     def project_dir(self):
         return self.page.ctx.get("project_dir")

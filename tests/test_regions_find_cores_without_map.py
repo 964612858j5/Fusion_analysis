@@ -149,7 +149,9 @@ def test_the_map_sheet_chosen_afterwards_keeps_the_cores(app, env, monkeypatch, 
     page._set_tool("circle")
     cy, cx = f3._centre(2, 2)
     f3._drag(page, (cy - 10, cx + 90), (cy + 10, cx + 110))
-    assert int(page.selected[1:]) == counter + 1
+    assert page.selected in page.holder.d["exclusions"]
+    assert not page.holder.d["exclusions"][page.selected]["reasons"]
+    assert page.holder.d["piece_counter"] == counter
     page.shutdown()
 
 
@@ -166,7 +168,7 @@ def test_numbering_follows_the_documents_map_sheet(app, env, monkeypatch, no_dia
     d = page.holder.d
     assert not d["map_sha256"] and page.cores.study is not None
     assert not page.cores.numbering_allowed() and not page.cores.numbering.isEnabled()
-    assert "not attached to these cores" in page.annotate_blocker()
+    assert "not attached to these cores" in page.cores.map_blocker()
     assert page.cores.btn_map.text() == "Attach map sheet" and page.cores.btn_map.isEnabled()
     page.select(next(iter(d["pieces"])))
     page.cores.bind_single("X1-Y01")                                        # refused, no error
@@ -179,9 +181,10 @@ def test_numbering_follows_the_documents_map_sheet(app, env, monkeypatch, no_dia
     page.undo()                                                             # ... across the Undo of the attach
     assert not page.holder.d["map_sha256"] and page.ctl.tool == "line"
     f3._drag(page, f3._centre(1, 1), f3._centre(1, 3))                      # takes no numbering gesture
-    assert page.ctl.line is None and not page.ctl.has_preview()
+    assert page.ctl.line is not None and page.ctl.has_preview()
+    assert not page.cores.numbering.btn_confirm.isEnabled()
     page.ctl.click(*f3._centre(1, 1))
-    assert page.ctl.sequence == [] and not page.cores.select_preview_pending()
+    assert page.ctl.sequence and not page.cores.numbering_allowed()
     page._set_tool("select")
     page.redo()
     assert page.holder.d["map_sha256"] and page.cores.numbering_allowed()

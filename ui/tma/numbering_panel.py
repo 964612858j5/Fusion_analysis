@@ -147,7 +147,8 @@ class NumberingPanel(QWidget):
         conflicts = {c["object"] for c in plan["conflicts"]}
         for k, pr in enumerate(plan["pairs"], start=1):
             r = pr["record"]
-            it = QListWidgetItem(f"{pr.get('number') or k} → {r['label']}  {r['donor']}")
+            conversion = f" ({pr['conversion']})" if pr.get("conversion") else ""
+            it = QListWidgetItem(f"{pr.get('number') or k} → {r['label']}  {r['donor']}{conversion}")
             if pr["object"] in conflicts:
                 it.setForeground(QColor("#c62828"))
             self.preview.addItem(it)

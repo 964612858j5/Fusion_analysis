@@ -557,7 +557,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   into (any part of the position or donor matches) or pick from, no order to
   choose (records run start to end: along a column, a row, or by position),
   the cores taken in the order selected (`Select ▸ Click`, Shift+click for
-  more) or lined up (`Select ▸ Line`, available only in Cores);
+  more) or lined up (`Select ▸ Line`, available in every tab; numbering only in Cores with an attached matching map);
   `Reverse`, `Confirm`, `Cancel`; the preview lists the records in order,
   each with the number of the core that gets it, and the viewer labels each
   core `1 → X1-Y01`; Reverse turns only the numbers round (1 2 3 -> 3 2 1,
@@ -573,8 +573,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   row is three drop-down buttons and two icon buttons
   (user 2026-10-18, docs/regions_tools_redesign.md §9): `Select ▾`
   (`Click` -- Shift+click adds / removes --, `Rectangle`, `Ellipse`,
-  `Polygon`: the shapes whose centre is inside; `Line` for ordered selection
-  in Cores; with `Click` the one
+  `Polygon`: the shapes whose centre is inside; `Line` for ordered selection in every tab, including shapes crossed by the line;  with `Click` the one
   selected shape has Photoshop's free-transform box -- drag inside to move,
   a handle to resize (Shift keeps the ratio, Alt about the centre), just
   outside a corner to rotate (Shift: 15°), Ctrl+corner to distort; a
@@ -584,7 +583,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   ellipse through the press and the pointer, diagonally opposite (the press
   stays on the outline), Shift a circle on that diameter, Alt from the
   centre; `Polygon`: a vertex at each press; `Vertex`; a shape
-  drawn in the Cores tab is at once its own unnumbered core, yellow),
+  drawn in a full-slide workspace without a map is its own core; with a map study or in an ROI it is unclassified),
   a click on the button opens its menu, the lit one reads e.g.
   `Select: Rectangle ▾`, `Select: Click ▾` is lit on opening and there is no "none"
   item (Esc turns the tool off); `Region ▾` (in Cores or Channels, two or more selected pieces:
@@ -592,8 +591,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   smallest number stays, a dialog names the numbers released; in Exclusions,
   Merge joins same-class masks with matching channel scopes and Subtract
   removes their intersection from both); `↶` / `↷`
-  (undo / redo). No outline toggle, no Prev / Next. The shape tools work
-  on the open tab's shapes (pieces, or exclusions drawn hatched); Line and
+  (undo / redo). No outline toggle, no Prev / Next. Selection covers pieces and masks across tabs; unclassified masks are editable across tabs, while ROI core pieces are selectable and read-only and classified exclusions are edited in Exclusions; Line and
   Circle are drags, so while one is lit a left drag never pans; the wheel
   zooms unless a drag is under way (during a Line drag it sets the band
   width); with no tool or `Select: Click` a drag on blank ground pans, and
@@ -602,7 +600,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   and keeps the tool; Delete removes the selected shapes. Over a third
   resident Step1 viewer with a
   transparent overlay (outlines, labels, the numbering line). Right-click
-  menus on a shape (an exclusion: `Delete exclusion`, `Make core mask`; a
+  menus on a shape (an exclusion: `Delete exclusion`; a
   piece: `Delete`, `Make exclusion ▸ Blur / Fold / Other`, no `Leave out…`;
   in the Exclusions tab `Select ▸ Click` picks core masks too, and masks
   selected in either tab stay selected across it: ticking a reason there
@@ -610,8 +608,8 @@ row, and the duplicate Tissue Preview button in the step bar.
   to an unclassified mask, or restores a core-origin exclusion to a core mask
   (back into its core when that is still there; in an ROI workspace restoration
   is refused)) and on a table row as in F3. `Revert to saved` and
-  Merge ask for confirmation; the channel checklist is the only other
-  dialog. No other window.
+  Merge ask for confirmation. Reasons classify selected unclassified masks and eligible core pieces in one undoable edit; a numbered core conversion warns about released positions or review. Numbering an exclusion creates an independent core. Pure hand drawing can be attached to a map and numbered from the table, Click or Line.
+  Only Regions → Step1 / Step2 checks unclassified masks from the current workspace: after confirmation they become unnumbered cores on a full slide, or Other exclusions in an ROI, and are formally saved. A study without an attached map asks for Attach and stays in Regions. Other unsaved changes are listed separately for explicit save-together confirmation; the object list uses canvas labels in the details. Wait for Find cores to finish; if the draft changes during confirmation, stay and confirm again. Cancel stays on the page. Unclassified masks have no downstream effect until classified. No new permanent controls or windows.
 
 ## 5. How this rule is enforced
 

@@ -13,7 +13,13 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .document import RegionsError, core_of_object, holder_of, log
+from .document import RegionsError, core_of_object, exclusions_to_cores, holder_of, log
+
+
+def _numbered_core(d: Dict, obj: str) -> str:
+    if obj in d["exclusions"]:
+        obj = exclusions_to_cores(d, [obj], restore_source=False)[0]
+    return core_of_object(d, obj)
 
 ORDERS = ("column", "row", "column_rev", "row_rev")
 
@@ -117,7 +123,8 @@ def plan_binding(d: Dict, objects: Sequence[str], records: Sequence[Dict]) -> Di
         problems.append(f"selected {len(objects)}, target {len(records)}")
     if len(set(objects)) != len(objects):
         problems.append("an object is selected twice")
-    owners = [d["pieces"][o]["owner"] if o in d["pieces"] else o for o in objects]
+    owners = [d["pieces"][o]["owner"] if o in d["pieces"] else
+              None if o in d["exclusions"] else o for o in objects]
     if len([u for u in owners if u]) != len({u for u in owners if u}):
         problems.append("two selected pieces belong to the same core")
     for o in objects:
@@ -143,7 +150,7 @@ def apply_binding(d: Dict, plan: Dict, method: str, rebind: bool = False, extra:
         raise RegionsError("; ".join(plan["problems"]))
     if plan["conflicts"] and not rebind:
         raise RegionsError(f"{len(plan['conflicts'])} conflicts; confirm the rebind")
-    uids = [core_of_object(d, p["object"]) for p in plan["pairs"]]
+    uids = [_numbered_core(d, p["object"]) for p in plan["pairs"]]
     targets = {p["record"]["position_key"] for p in plan["pairs"]}
     for uid, c in d["cores"].items():
         if c["position_key"] in targets or uid in uids:
@@ -173,7 +180,7 @@ def swap(d: Dict, uid_a: str, uid_b: str) -> None:
 def set_custom(d: Dict, obj: str, label: str) -> str:
     if not label.strip():
         raise RegionsError("a custom number needs text")
-    uid = core_of_object(d, obj)
+    uid = _numbered_core(d, obj)
     c = d["cores"][uid]
     if c["position_key"]:
         d["positions"][c["position_key"]]["observed"] = None

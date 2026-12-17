@@ -136,8 +136,10 @@ def test_space_pan_after_focusing_reason_checkbox(app, monkeypatch, tmp_path):
         from block01.core.regions import document as D
         from block01.ui.tma.draft import DraftHolder
         page.holder = DraftHolder(D.new_document("slide_0000000000000000", (SLIDE_H, SLIDE_W)))
+        page.ctx["project_dir"] = str(tmp_path)
         page.refresh()
         page.frame.left_tabs.setCurrentWidget(page.exclusions)
+        page.finish_shape([[10, 10], [10, 30], [30, 30], [30, 10]])
         page._set_tool("circle")
         checkbox = page.exclusions.cb["fold"]
         rig.w.activateWindow()
@@ -197,13 +199,14 @@ def test_cancel_close_keeps_mask_drawing_active(app, monkeypatch, tmp_path):
         from block01.core.regions import document as D
         from block01.ui.tma.draft import DraftHolder
         page.holder = DraftHolder(D.new_document("slide_0000000000000000", (SLIDE_H, SLIDE_W)))
+        page.ctx["project_dir"] = str(tmp_path)
         page.ctx["shape"] = (SLIDE_H, SLIDE_W)
         page.refresh()
         page.frame.left_tabs.setCurrentWidget(page.exclusions)
         page._set_tool("circle")
         view = rig.w._regions_view.mount.host.stack.view
         _drag(view, 60, 25)
-        assert len(page.holder.d["exclusions"]) == 1
+        assert len(page.holder.d["pieces"]) == 1
         with monkeypatch.context() as m:
             m.setattr(rig.w, "_rm_save_view", lambda *_: ["synthetic failure"])
             def refuse_close():
@@ -215,6 +218,6 @@ def test_cancel_close_keeps_mask_drawing_active(app, monkeypatch, tmp_path):
         assert rig.w.isVisible()
         page._set_tool("circle")
         _drag(view, 80, 45)
-        assert len(page.holder.d["exclusions"]) == 2
+        assert len(page.holder.d["pieces"]) == 2
     finally:
         _close(rig)

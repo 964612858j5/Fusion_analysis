@@ -75,6 +75,27 @@ def _doc(placement="identity", **kw):
     return d
 
 
+def test_numbering_exclusion_creates_independent_core():
+    d = _doc()
+    original = next(iter(d["cores"]))
+    original_piece = d["cores"][original]["pieces"][0]
+    polygon = d["pieces"][original_piece]["polygon"]
+    exclusion = D.add_exclusion(d, polygon, ["fold"])
+    d["exclusions"][exclusion]["from_core"] = original
+    records = N.records_by_ids(_study(), [1])
+    plan = N.plan_binding(d, [exclusion], records)
+    assert plan["ok"] and plan["pairs"][0]["core"] is None
+    created = N.apply_binding(d, plan, "single")[0]
+    assert created != original and original_piece in d["cores"][original]["pieces"]
+    assert d["cores"][created]["position_key"] == records[0]["position_key"]
+    assert exclusion not in d["exclusions"]
+
+    second = D.add_exclusion(d, polygon, [])
+    d["exclusions"][second]["from_core"] = original
+    custom = N.set_custom(d, second, "manual")
+    assert custom != original and d["cores"][custom]["custom_label"] == "manual"
+
+
 def _objects(d):
     out = [(uid, *D.core_centre(d, uid)) for uid in d["cores"]]
     out += [(pid, *G.centroid(p["polygon"])) for pid, p in d["pieces"].items()

@@ -109,7 +109,6 @@ def test_the_tissue_navigator_lands_the_regions_viewer_whatever_tool_is_in_use(a
         _enter_regions(rig)
         assert rig.w._btn_regions_tissue_nav.text() == "Tissue Navigator"
         page = rig.w._regions
-        monkeypatch.setattr(page, "annotate_blocker", lambda: "")     # cores exist (2026-10-25 guard)
         page._set_tool("line")
         page.ctl.press(10.0, 10.0)                                     # a line being dragged
         shown = []
@@ -120,5 +119,28 @@ def test_the_tissue_navigator_lands_the_regions_viewer_whatever_tool_is_in_use(a
         _pump()
         cx, cy, _s = rig.w._regions_view.mount.current_camera()
         assert abs(cx - SLIDE_W * 0.3) < SLIDE_W * 0.05 and abs(cy - SLIDE_H * 0.7) < SLIDE_H * 0.05
+    finally:
+        _close(rig)
+
+
+def test_a2_navigation_cancel_preserves_step2_input_and_other_steps_do_not_intercept(app, monkeypatch, tmp_path):
+    rig = _window(app, monkeypatch, tmp_path)
+    try:
+        _enter_regions(rig)
+        calls = []
+        monkeypatch.setattr(rig.w._regions, "prepare_for_next_step", lambda: calls.append(True) or False)
+        rig.w._step2._out_edit.setText("existing output")
+        rig.w._step2._zarr_edit.setText("existing input")
+        rig.w.step1_output = {"output_dir": str(tmp_path / "new-output"), "zarr_path": "new-input"}
+        before = (rig.w._step2._out_edit.text(), rig.w._step2._zarr_edit.text())
+        rig.w._go_to_step2()
+        assert calls == [True] and rig.w._current_step == rig.w.REGIONS_STEP
+        assert (rig.w._step2._out_edit.text(), rig.w._step2._zarr_edit.text()) == before
+        monkeypatch.setattr(rig.w, "_step3_entry_ready", lambda *_: True)
+        rig.w._go_to_step3()
+        assert rig.w._current_step == 3 and calls == [True]
+        _enter_regions(rig)
+        rig.w._go_to_step4()
+        assert rig.w._current_step == 4 and calls == [True]
     finally:
         _close(rig)

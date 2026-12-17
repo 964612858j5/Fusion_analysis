@@ -31,6 +31,7 @@ def _core_with_an_exclusion(page):
     pid = page.ctl.piece_at(cy, cx)
     assert pid is not None
     page._set_tool("select")
+    page.select(None)
     return (cy, cx), uid, pid
 
 
@@ -38,7 +39,7 @@ def test_the_exclusion_inside_a_core_is_picked_and_its_tab_opens(app, env, monke
     page = _page(app, env, monkeypatch)
     (cy, cx), uid, pid = _core_with_an_exclusion(page)
     _real_click(page, cy, cx)
-    assert page.selected == uid and page.exclusions_tab_open()
+    assert page.selected == uid and not page.exclusions_tab_open()
     _real_click(page, cy, cx)                                  # again, the same spot: the core under it
     assert page.selected == pid
     _real_click(page, cy, cx)                                  # and round
@@ -160,7 +161,7 @@ def test_an_exclusion_in_the_selected_cores_rotate_zone_is_picked(app, env, monk
     _real_click(page, cy, cx)
     assert page.selected == pid
     _real_click(page, *spot)                                     # not a rotation: the exclusion
-    assert page.selected == uid and page.exclusions_tab_open()
+    assert page.selected == uid and not page.exclusions_tab_open()
     page.shutdown()
 
 

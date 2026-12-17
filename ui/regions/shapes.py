@@ -24,13 +24,8 @@ class ShapesMixin:
         Selected core masks stay selected (user 2026-10-19)."""
         self.commit_transform()                       # while the old tab's shapes are still the target
         # selected core masks stay selected: in Exclusions a reason makes them exclusions
-        self.selection = ([p for p in self.selected_pieces() if not self.holder.d["pieces"][p]["dropped"]]
-                          if self._can_convert_cores() else [])
         if self.ctl.busy() or self.ctl.pressed:
             self.ctl.abort_gesture()
-        if self.ctl.tool == "line" and self.frame.left_tabs.currentWidget() is not self.cores:
-            self.ctl.set_tool(None)                     # numbering belongs to the Cores tab
-            self._show_tool()
         self.ctl.cancel()
         self.refresh()
 
@@ -38,14 +33,15 @@ class ShapesMixin:
         """A drawn polygon / circle: an exclusion in `Exclusions`, otherwise
         a new core of its own (its colour follows its Run tick, as Find cores'); it is
         selected."""
-        if self.exclusions_tab_open():
-            reasons, channels, note = self.exclusions.defaults()
-            sid = self.edit(D.add_exclusion, polygon, reasons, channels, note)
-        else:
-            if not self.cores_editable():
-                self.say("TMA cores are edited in a whole-slide workspace.")
+        if self.cores_editable() and self.cores.study is None and not self.holder.d.get("map_sha256"):
+            from ...core.tma.study import study_path
+            import os
+            if self.ctx.get("project_dir") and os.path.isfile(study_path(self.ctx["project_dir"])):
+                self.say("The TMA study could not be loaded for this slide.")
                 return
             sid = self.edit(D.add_drawn_core, polygon)
+        else:
+            sid = self.edit(D.add_exclusion, polygon, [], "all", "")
         if sid:
             self.select(sid)
 
@@ -105,7 +101,9 @@ class ShapesMixin:
     def _selection_changed(self):
         self.exclusions.refresh()                     # its row and fields follow (or show the defaults)
         pid = self.selected
-        if self.holder is not None and pid is not None and pid not in self.holder.d["exclusions"]:
+        if self.holder is not None and pid in self.holder.d["exclusions"]:
+            self.cores.table.select_ident(pid)
+        elif self.holder is not None and pid is not None:
             core = self.selected_core()
             if core is not None:
                 self.cores.table.select_ident(self.holder.d["cores"][core]["position_key"] or core)
@@ -134,6 +132,16 @@ class ShapesMixin:
         without pieces goes and frees its number."""
         if not self.selection or self.holder is None or self.holder.read_only:
             return
+        if any(not self.ctl.editable_shape(s) for s in self.selection):
+            self.say("The selection contains shapes that cannot be deleted here.")
+            return
+        if any(s in self.holder.d["exclusions"] for s in self.selection) and any(
+                s in self.holder.d["pieces"] for s in self.selection):
+            self.say("Delete core masks and exclusions separately.")
+            return
+        if all(s in self.holder.d["exclusions"] for s in self.selection):
+            self.edit(D.delete_exclusions, list(self.selection))
+            return
         if self.exclusions_tab_open():
             uids = [s for s in self.selection if s in self.holder.d["exclusions"]]
             if uids:
@@ -149,6 +157,8 @@ class ShapesMixin:
         exclusions (one undo step); the new exclusions are selected."""
         if not self._can_convert_cores():
             return
+        if not self.confirm_core_exclusions(ids):
+            return
         uids = self.edit(D.pieces_to_exclusions, ids, reasons, channels, note)
         if uids:
             self.select_many(uids)
@@ -156,8 +166,28 @@ class ShapesMixin:
     def _can_convert_cores(self) -> bool:
         return self.holder is not None and not self.holder.read_only and self.cores_editable()
 
+    def confirm_core_exclusions(self, ids):
+        d = self.holder.d
+        affected = {d["pieces"][p]["owner"] for p in ids if d["pieces"][p]["owner"]}
+        released, review = [], []
+        for uid in affected:
+            core = d["cores"][uid]
+            if not (core["position_key"] or core["custom_label"]):
+                continue
+            (released if all(p in ids for p in core["pieces"]) else review).append(self._core_name(uid))
+        if not released and not review:
+            return True
+        message = f"Convert {len(ids)} core mask(s) to exclusions?"
+        if released:
+            message += "\nNumbers released (positions stop running): " + ", ".join(released)
+        if review:
+            message += "\nCores requiring review: " + ", ".join(review)
+        return QMessageBox.question(self, "Convert core masks", message) == QMessageBox.Yes
+
     def pieces_to_exclusions(self, ids, reason):
         if not self._can_convert_cores():
+            return
+        if not self.confirm_core_exclusions(ids):
             return
         uids = self.edit(D.pieces_to_exclusions, ids, [reason])
         if uids:
@@ -205,6 +235,8 @@ class ShapesMixin:
             return "cores are edited in a whole-slide workspace"
         if len(self.selected_pieces()) < 2:
             return "select two or more pieces"
+        if len(self.selected_pieces()) != len(self.selection):
+            return "select core pieces only"
         return None
 
     def _core_name(self, uid):

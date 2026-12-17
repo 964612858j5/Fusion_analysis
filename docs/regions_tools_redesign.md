@@ -363,3 +363,23 @@
 - 新 mask 默认无原因，选择 Blur、Fold 或 Other 后才生效。未分类 mask 保留在工作文档中，显示为非阻断 open issue，不进入分析、保存叠图或排除区派生结果。原生 exclusion 清空原因回到未分类；core 来源沿用恢复 core 的路径及 ROI 限制。
 - Exclusions 的 Region 菜单提供 Merge 与双向 Subtract。Merge 要求同类及相同通道范围；Subtract 从两侧去掉交集，保留各自属性。无效几何不提交；操作可一步撤销。Cores 和 Channels 保留原 Group / Union。
 - 不改变 schema、历史快照或 Viewer 内核；自动测试不代替真机操作及实际像素验收。
+
+
+### 11.1 A2：工作区与手绘（2026-12-17）
+- 无 map 的整片在任何标签页手绘直接产生 core；有 study 的整片和 ROI 手绘产生未分类 mask。study 存在但尚未 Attach 时不当作无 map；前进时有待分类对象须先 Attach。
+- ROI core 可选择但只读，不可编号或转排除区；未分类 mask 可跨页编辑。原因、通道和备注不作为下一次绘制预设。
+
+### 11.2 Line 与选区
+- Line 在三个标签页可用，按形状 ID 有序选择中心带宽命中或线段穿过轮廓的形状；编号仅在整片 Cores 且 map 就绪时发生。同一 core 的多个 piece 编号时去重，跨页保留选区。Shift+Line 追加后单击增删保留基础选区；拖动中取消清除本次预览，分类或编号后一次撤销恢复编辑。
+
+### 11.3 Attach 与编号
+- 纯手绘无需 Find cores 即可 Attach；Cores 表可选未分类行并 Number，Click、Line 和表格使用相同编号流程。exclusion 编号时创建独立 core，不并入来源 core。
+
+### 11.4 原因与互转
+- Exclusions 中可对多个未分类 mask 和可转换 core piece 一次勾原因，一步撤销；混选时已有正式 exclusion 的属性保留，ROI core 不转换；只读 core 或多选正式 exclusion 时原因框禁用。编号释放或进入复核须确认；清空最后原因仍沿用原生 mask 和 core 来源各自的恢复规则。
+
+### 11.5 前进与保存
+- 仅 Regions → Step1 / Step2 检查当前工作区创建的未分类 mask：确认后整片转未编号 core，ROI 转 Other，并正式 Save；其他工作区只提示数量。存在其他草稿改动时单独列出类别，须确认一起保存；Find cores 进行中须等待；确认期间草稿变化则停留并重新确认。对象清单使用画布标签并放在详情中；取消或保存失败停留原页。
+
+### 11.6 下游与验收
+- 未分类 mask 保持既有下游过滤，确认分类后才生效；不改变旧文档、schema 或冻结快照。Windows 真机须核对三种工作区绘制、跨页 Line 和只读 core、批量分类与撤销、Attach 和编号、工作区隔离、保存确认、实际下游叠图与交互流畅度；自动测试不能代替实际像素验收。

@@ -52,6 +52,7 @@ class ToolController:
         self.line = None              # ((y0, x0), (y1, x1))
         self.band = None
         self.sequence: List[str] = []
+        self.line_base = []
         self.removed: set = set()
         self.added: set = set()
         self.poly_pts: List = []      # a polygon (mask or selection) being clicked, [(y, x)]
@@ -74,6 +75,7 @@ class ToolController:
     def cancel(self):
         """Everything half done goes (not the selection)."""
         self.line, self.sequence, self.removed, self.added = None, [], set(), set()
+        self.line_base = []
         self._circle = None
         self.poly_pts = []
         self.marquee = None
@@ -90,19 +92,21 @@ class ToolController:
 
     def shapes(self):
         d = self.doc
-        return {} if d is None else d[self.target()]
+        return {} if d is None else {**d["pieces"], **d["exclusions"]}
+
+    def editable_shape(self, sid):
+        d = self.doc
+        if d is None or self.page.holder.read_only:
+            return False
+        if sid in d["exclusions"]:
+            return not d["exclusions"][sid]["reasons"] or self.page.exclusions_tab_open()
+        return sid in d["pieces"] and self.page.cores_editable() and not self.page.exclusions_tab_open()
 
     def can_edit(self) -> bool:
         page = self.page
         if page.holder is None or page.holder.read_only:
             return False
-        return self.target() == "exclusions" or page.cores_editable()
-
-    def can_number(self) -> bool:
-        """Numbering gestures only where the document has its map sheet
-        (docs/v17_find_cores_without_map_plan.md §3.2.4)."""
-        page = self.page
-        return page.cores.numbering_allowed()
+        return self.editable_shape(page.selected)
 
     # ── hit tests ──
     def shown(self, sid, s):
@@ -126,12 +130,8 @@ class ToolController:
         """The shape a click picks: the open tab's -- and in Exclusions a core
         mask too where no exclusion is (it becomes one once a reason is
         ticked, user 2026-10-19)."""
-        sid = self._smallest_at(self.shapes(), y, x)
-        if sid is None and self.target() == "exclusions" and self.page._can_convert_cores():
-            sid = self.piece_at(y, x)
-            if sid is not None and self.doc["pieces"][sid]["dropped"]:
-                sid = None
-        return sid
+        stack = self.click_stack(y, x)
+        return stack[0] if stack else None
 
     def click_stack(self, y, x):
         """What a Select click can pick at the point, in order (the user's
@@ -153,8 +153,7 @@ class ToolController:
         if self.target() == "pieces":
             return [sid for _a, sid in sorted(under(d["pieces"]) + under(d["exclusions"]))]
         out = [sid for _a, sid in under(d["exclusions"])]
-        if self.page._can_convert_cores():
-            out += [sid for _a, sid in under(d["pieces"]) if not d["pieces"][sid]["dropped"]]
+        out += [sid for _a, sid in under(d["pieces"]) if not d["pieces"][sid]["dropped"]]
         return out
 
     def _pick(self, y, x):
@@ -275,8 +274,9 @@ class ToolController:
             self._swallow = True          # the release still to come commits nothing
         self.pressed = False              # cancelled once: a lost release cannot hold Ctrl+Z here
         if self._drag is not None and self._drag[0] == "line":
-            self.line = None
-            self.sequence = []
+            base = self._drag[2]
+            self.cancel()
+            self.page.selection = list(base)
         self._drag = None
         self._circle = None
         self.poly_pts = []
@@ -334,17 +334,21 @@ class ToolController:
                     self._drag = ("edge", sid, poly, edge, (y, x))
             return True
         if tool == "circle":
-            if self.can_edit():
+            if page.holder is not None and not page.holder.read_only:
                 self._drag = ("circle", (y, x))   # the fixed corner (Alt: the centre)
             return True
         if tool == "line":
-            if self.can_number():
-                self._drag = ("line", (y, x))
+            if self.doc is not None:
+                base = list(page.selection) if page.shift_held() else []
+                # what a press that ends as a click must leave untouched
+                before = (self.line, list(self.line_base), set(self.removed), set(self.added),
+                          list(self.sequence), list(page.selection), page.cores.__dict__.get("reversed", False))
+                self._drag = ("line", (y, x), base, before)
             return True
         if tool in ("polygon", "select_polygon"):
             # the point goes down with the button, however far the mouse
             # moves before the release (as Photoshop's polygonal lasso)
-            if tool == "select_polygon" or self.can_edit():
+            if tool == "select_polygon" or (page.holder is not None and not page.holder.read_only):
                 self._polygon_click(y, x)
             self._swallow = True                  # its release adds nothing more
         return True                               # polygon / select_polygon / click: clicks, no pan
@@ -406,12 +410,20 @@ class ToolController:
             self._circle = (cy - ry, cx - rx, cy + ry, cx + rx)   # the ellipse's own box
         elif kind == "line":
             start = self._drag[1]
-            if math.hypot(y - start[0], x - start[1]) >= 4 * page.view.screen_px():   # a drag, not a click
+            if (screen_moved if screen_moved is not None   # the overlay's own click / drag test
+                    else abs(y - start[0]) + abs(x - start[1]) > CLICK_SLOP_PX * page.view.screen_px()):
+                self.line_base = self._drag[2]
                 self.line = (start, (y, x))
                 self.removed, self.added = set(), set()
                 if self.band is None:
                     self.band = page.core_diameter() / 2
                 self._reselect()
+            elif finish and screen_moved is False and self.line is not None and self.line[0] == start:
+                # drawn out and brought back: the overlay calls it a click, so the
+                # line this press drew is taken back and the click acts as one
+                (self.line, self.line_base, self.removed, self.added,
+                 self.sequence, page.selection, page.cores.reversed) = self._drag[3]
+                page.numbering_changed()
         if kind == "circle":
             page.refresh_preview()                # only the preview moves: the outlines stay as drawn
         else:
@@ -461,6 +473,8 @@ class ToolController:
                 page.select_many(self._inside_marquee(m), add=drag[2])
             else:
                 page.refresh_view()
+        elif kind == "line":
+            page._selection_changed()
         elif kind == "circle":
             c, self._circle = self._circle, None
             if c is not None and abs(c[2] - c[0]) > 2.0 and abs(c[3] - c[1]) > 2.0:
@@ -499,24 +513,23 @@ class ToolController:
                     page.toggle_selection(sid)
             else:
                 sid = self._pick(y, x)
-                if sid is not None and self.target() == "pieces" and sid in d["exclusions"]:
-                    page.frame.left_tabs.setCurrentWidget(page.exclusions)   # its operations are there
                 page.select(sid)
                 if sid is None and self.target() == "exclusions" and self.piece_at(y, x) is not None:
                     page.say("Cores are selected in the Cores tab; this tab selects exclusions.")
         elif tool in ("polygon", "select_polygon"):
-            if tool == "select_polygon" or self.can_edit():
+            if tool == "select_polygon" or (page.holder is not None and not page.holder.read_only):
                 self._polygon_click(y, x)
-        elif tool == "line" and self.line is not None and self.can_number():
-            obj = self.object_at(y, x)                    # a finished line: add / remove a core
+        elif tool == "line" and self.line is not None:
+            obj = self.shape_at(y, x)
             if obj is not None:
-                if obj in self.sequence:
+                if obj in page.selection:
                     self.removed.add(obj)
                     self.added.discard(obj)
                 else:
                     self.added.add(obj)
                     self.removed.discard(obj)
                 self._reselect()
+                page._selection_changed()
 
     def hover(self, y, x):
         self.pointer = (y, x)
@@ -604,15 +617,15 @@ class ToolController:
             self.page.numbering_changed()
 
     def prune(self):
-        d = self.doc or {"cores": {}, "pieces": {}}
+        d = self.doc or {"cores": {}, "pieces": {}, "exclusions": {}}
         if self.transform is not None and self.transform.sid not in self.shapes():
             self.transform = None                         # its shape went (undo, a version switch)
 
         def alive(o):
-            if o in d["cores"]:
+            if o in d["exclusions"]:
                 return True
             p = d["pieces"].get(o)
-            return p is not None and p["owner"] is None and not p["dropped"]
+            return p is not None and not p["dropped"]
         if any(not alive(o) for o in self.sequence) or any(not alive(o) for o in self.added | self.removed):
             self.sequence = [o for o in self.sequence if alive(o)]
             self.added = {o for o in self.added if alive(o)}
@@ -641,13 +654,17 @@ class ToolController:
         if math.hypot(by - ay, bx - ax) < 1.0:
             return
         page = self.page
-        objs = page.numbering_objects()
+        shapes = {sid: s for sid, s in self.shapes().items() if not s.get("dropped")}
+        objs = [(sid, *G.centroid(s["polygon"])) for sid, s in shapes.items()]
         sel = N.band_select(objs, self.line[0], self.line[1], self.band)
+        sel += [sid for sid, s in shapes.items() if sid not in sel and
+                G.segment_intersects_polygon(self.line[0], self.line[1], s["polygon"])]
         sel = [o for o in sel if o not in self.removed]
         extra = [o for o in self.added if o not in sel]
-        if extra:
-            n = math.hypot(by - ay, bx - ax) or 1.0
-            pos = {o: ((cy - ay) * (by - ay) + (cx - ax) * (bx - ax)) / n for o, cy, cx in objs}
-            sel = sorted(sel + extra, key=lambda o: pos.get(o, 0.0))
+        n = math.hypot(by - ay, bx - ax) or 1.0
+        pos = {o: ((cy - ay) * (by - ay) + (cx - ax) * (bx - ax)) / n for o, cy, cx in objs}
+        sel = sorted(sel + extra, key=lambda o: pos.get(o, 0.0))
         self.sequence = sel
+        base = [sid for sid in self.line_base if sid not in self.removed]
+        page.selection = base + [sid for sid in sel if sid not in base]
         page.numbering_changed()

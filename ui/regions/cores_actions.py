@@ -39,8 +39,7 @@ class CoresActions:
         method = "line" if page.ctl.tool == "line" else "select"
         if page.edit(N.apply_binding, plan, method, rebind=bool(plan["conflicts"]), extra=extra) is not None:
             self.reversed = False
-            if page.ctl.tool == "select":
-                page.select(None)                 # done: the next Ctrl+Z undoes this numbering
+            page.select(None)                     # the confirmed selection is no longer a preview
             page.ctl.cancel()
             self.say(f"Numbered {len(plan['pairs'])} core(s).")
 
@@ -58,6 +57,8 @@ class CoresActions:
         h, pid = self.page.holder, self.page.selected
         if h is None or pid is None:
             return None
+        if pid in h.d["exclusions"]:
+            return pid
         p = h.d["pieces"].get(pid)
         if p is None or p["dropped"]:
             return None
@@ -83,7 +84,10 @@ class CoresActions:
             return
         held = [c for c in plan["conflicts"] if c["kind"] == "record_held"]
         own = page.holder.d["cores"].get(plan["pairs"][0]["core"] or "", {}).get("position_key")
-        preview = f"Selected core → {rec['label']}  {rec['donor']}"
+        exclusion = page.holder.d["exclusions"].get(obj)
+        conversion = ("\nThis mask will become an independent core" +
+                      (" and cease to be an exclusion." if exclusion["reasons"] else ".")) if exclusion else ""
+        preview = f"Selected core → {rec['label']}  {rec['donor']}" + conversion
         self.numbering.show_plan(plan, active=False)
         if not plan["conflicts"]:
             if QMessageBox.question(page, "Number", preview + "\n\nConfirm?") != QMessageBox.Yes:
@@ -102,6 +106,7 @@ class CoresActions:
                 return
             if box.clickedButton() is not rebind:
                 return
+        page.ctl.cancel()
         page.edit(N.apply_binding, plan, "single", rebind=bool(plan["conflicts"]))
 
     def custom_single(self, text):
@@ -109,6 +114,7 @@ class CoresActions:
         if obj is None:
             self.say("Select a core on the viewer first.")
             return
+        self.page.ctl.cancel()
         self.page.edit(N.set_custom, obj, text)
 
     # ── table ──
@@ -129,6 +135,9 @@ class CoresActions:
         elif kind == "piece":
             sid = ident
             polys = [d["pieces"][ident]["polygon"]]
+        elif kind == "mask" and ident in d["exclusions"]:
+            sid = ident
+            polys = [d["exclusions"][ident]["polygon"]]
         else:
             return
         self._jump_to(polys)
@@ -206,8 +215,9 @@ class CoresActions:
                     m.addAction("Confirm number", lambda: page.edit(N.confirm_number, p["owner"]))
                 if self.numbering_allowed() and c["position_key"]:
                     m.addAction("Remove number", lambda: page.edit(D.unbind, p["owner"]))
-        m.addAction("Delete" if len(ids) == 1 else f"Delete {len(ids)} pieces",
-                    lambda: page.edit(D.delete_pieces, ids))
+        if all(page.ctl.editable_shape(s) for s in ids):
+            m.addAction("Delete" if len(ids) == 1 else f"Delete {len(ids)} pieces",
+                        lambda: page.edit(D.delete_pieces, ids))
         if not p["dropped"]:
             sub = m.addMenu("Make exclusion" if len(ids) == 1 else f"Make {len(ids)} exclusions")
             for reason, text in (("blur", "Blur"), ("fold", "Fold"), ("other", "Other")):

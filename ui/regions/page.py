@@ -48,7 +48,6 @@ FAMILIES = (("Select", (("Click", "select", "Click a shape; Shift+click adds / r
                       ("Polygon", "polygon", "Click the vertices; Enter or a click on the first closes it, "
                                              "Backspace drops the last"),
                       ("Vertex", "vertex", "Drag a vertex or drag an edge to insert a vertex"))))
-CORE_TOOLS = ("line",)
 VIEWER_PENDING_TEXT = "The whole-slide view opens when Regions is entered."
 
 
@@ -354,6 +353,8 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         if self.holder is None:
             return None
         self.commit_transform()                   # every edit applies a pending transform first
+        if self.ctl.line is not None:
+            self.ctl.cancel()                    # an edit consumes the Line preview, not its selection
         try:
             out = self.holder.do(fn, *args, **kw)
         except Exception as exc:                            # noqa: BLE001
@@ -382,6 +383,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
             return
         if self.ctl.has_preview():
             self.ctl.cancel()
+            self.select(None)
             return
         if self.holder is not None and self.holder.undo():
             self._apply_session()             # the history is the geometry's; the session stays the live one
@@ -402,31 +404,8 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
     def piece_menu(self, pid):
         self.shape_menu(pid)
 
-    def annotate_blocker(self):
-        """Why numbering cannot start yet (no map sheet / no core found), or ""."""
-        if getattr(self.cores, "study", None) is None:
-            return ("No TMA map sheet is loaded yet.\n\nFind cores works without one; choose the map sheet "
-                    "to number the cores with Select Line.")
-        h = getattr(self, "holder", None)
-        if h is not None and h.d["pieces"] and not h.d.get("map_sha256"):
-            return ("The map sheet is not attached to these cores yet.\n\nClick Attach map sheet (Cores tab), "
-                    "then number the cores with Select Line.")
-        if not self.numbering_objects():
-            return ("No TMA cores have been found yet.\n\nClick Find cores (Cores tab) first, "
-                    "then number the cores with Select Line.")
-        return ""
-
     def _set_tool(self, tool):
         self.commit_transform()
-        if tool in CORE_TOOLS and self.annotate_blocker():
-            QtWidgets.QMessageBox.information(self, "Select Line", self.annotate_blocker())
-            self._show_tool()
-            return
-        if tool in CORE_TOOLS and not self.cores_editable():
-            self.say("TMA numbering is done in a whole-slide workspace.")
-        if tool in CORE_TOOLS and self.frame.left_tabs.currentWidget() is not self.cores:
-            self.say("Numbering is done in the Cores tab.")
-            tool = None
         self.ctl.set_tool(tool)
         self._show_tool()
         graphics = getattr(self.view, "graphics", None)
@@ -487,7 +466,10 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         if had_transform:
             self.cancel_transform()
             return
+        had_line = self.ctl.has_preview()
         self.ctl.set_tool(None)
+        if had_line:
+            self.select(None)
         self._show_tool()
 
     # ── refresh ──
@@ -495,9 +477,6 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self.ctl.prune()
         if self.holder is not None:
             self.selection = [s for s in self.selection if s in self.holder.d["pieces"] or s in self.holder.d["exclusions"]]
-            if self.exclusions_tab_open() and not self._can_convert_cores():
-                # masks are picked here only to become exclusions; not in an ROI / a read-only version
-                self.selection = [s for s in self.selection if s in self.holder.d["exclusions"]]
         else:
             self.selection = []
         self._refresh_title()
@@ -522,8 +501,8 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
             items = [it for it in items if it["id"] != xf.sid]
         single = self.selected
         poly = None
-        if self.holder is not None and single is not None and not self.holder.read_only:
-            shapes = self.holder.d["exclusions" if self.exclusions_tab_open() else "pieces"]
+        if self.holder is not None and single is not None and self.ctl.editable_shape(single):
+            shapes = self.ctl.shapes()
             poly = shapes[single]["polygon"] if single in shapes else None
         box = self.ctl.box() if self.ctl.tool == "select" and self.ctl.can_edit() else None
         self.view.set_items(items, selected=sel, handles_for=None,
@@ -564,9 +543,8 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self.family_buttons["Mask"].setEnabled(editable)
         for act in self.family_buttons["Select"].menu().actions():
             if act.data() == "line":
-                act.setEnabled(self.cores.numbering_allowed() and bool(self.numbering_objects()))
-                blocker = self.annotate_blocker() if editable and self.cores_editable() and self.frame.left_tabs.currentWidget() is self.cores else ""
-                act.setToolTip(blocker or next(tip for _, items in FAMILIES for _, name, tip in items if name == "line"))
+                act.setEnabled(has)
+                act.setToolTip("Drag across masks to select them in order. Use the wheel to adjust the band.")
         why = self.merge_blocker()
         masks = self.exclusions_tab_open()
         for action in self._core_region_actions:

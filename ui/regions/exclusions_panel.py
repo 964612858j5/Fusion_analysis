@@ -6,7 +6,7 @@ change, stored as drawn (never clipped), one polygon each.
   the same rule as the lock: the core it overlaps most).
 * The reasons (Blur / Fold / Other), the channels (all, or chosen ones) and
   a note: for the selected exclusion (each change one undo step), and the
-  defaults for the next one drawn.
+  fields apply to the selected exclusion only.
 * Drawing happens on the viewer with `Polygon` / `Circle` while this tab is
   open; `Select` / `Vertex` then pick and edit exclusions, Delete removes.
 * In an ROI workspace exclusions are drawn as everywhere (only the cores
@@ -51,7 +51,7 @@ class ExclusionsPanel(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
         lay.addWidget(self.table, 1)
-        self.lbl_target = QLabel("For the next exclusion:")
+        self.lbl_target = QLabel("Select a mask to classify.")
         lay.addWidget(self.lbl_target)
         row = QHBoxLayout()
         self.cb = {}
@@ -76,12 +76,11 @@ class ExclusionsPanel(QWidget):
         nrow.addWidget(self.note, 1)
         lay.addLayout(nrow)
         self._channels = []
-        self._defaults = ([], [], "")     # the next exclusion's reasons / channels / note
         self._rows = []
         self.table.cellClicked.connect(self._row_clicked)
-        for c in self.cb.values():
-            c.toggled.connect(self._fields_edited)
-        self.cb_all.toggled.connect(self._fields_edited)
+        for key, c in self.cb.items():
+            c.toggled.connect(lambda checked, reason=key: self._reason_edited(reason, checked))
+        self.cb_all.toggled.connect(lambda _checked: self._fields_edited())
         self.btn_channels.clicked.connect(self._choose_channels)
         self.note.editingFinished.connect(self._fields_edited)
 
@@ -92,11 +91,6 @@ class ExclusionsPanel(QWidget):
     def channels(self):
         return "all" if self.cb_all.isChecked() or not self._channels else list(self._channels)
 
-    def defaults(self):
-        """Explicit settings for the next mask, independent of selected masks."""
-        reasons, channels, note = self._defaults
-        return list(reasons), list(channels) if channels else "all", note
-
     def _selected_uid(self):
         h = self.page.holder
         sel = self.page.selected
@@ -106,25 +100,36 @@ class ExclusionsPanel(QWidget):
         """Core masks selected here (no exclusion selected): a reason ticked
         makes them exclusions (user 2026-10-19)."""
         h = self.page.holder
-        if h is None or not self.page.exclusions_tab_open() \
-                or any(s in h.d["exclusions"] for s in self.page.selection):
+        if h is None or not self.page.exclusions_tab_open() or not self.page._can_convert_cores():
             return []
         return [s for s in self.page.selection if s in h.d["pieces"]]
 
-    def _fields_edited(self, *_a):
+    def _reason_edited(self, reason, checked):
+        self._fields_edited(reason if checked else None)
+
+    def _fields_edited(self, reason=None):
         if self._filling:
             return
         self.btn_channels.setEnabled(not self.cb_all.isChecked())
         masks = self._selected_masks()
-        if masks:
-            reasons = self.reasons()
-            if reasons:
-                self.page.masks_to_exclusions(masks, reasons, self.channels(), self.note.text().strip())
+        h = self.page.holder
+        unclassified = [s for s in self.page.selection if h is not None and s in h.d["exclusions"]
+                        and not h.d["exclusions"][s]["reasons"]]
+        if self.page.exclusions_tab_open() and (masks or len(self.page.selection) > 1):
+            if reason and (masks or unclassified):
+                focused = next((c for c in self.cb.values() if c.hasFocus()), None)
+                if masks and not self.page.confirm_core_exclusions(masks):
+                    self._show_fields()
+                    return
+                self.page.ctl.cancel()
+                ids = self.page.edit(D.classify_masks, unclassified, masks, reason)
+                if ids:
+                    self.page.select_many(ids)
+                    if focused is not None and focused.isEnabled():
+                        focused.setFocus()
             return
         uid = self._selected_uid()
-        if uid is None:                                      # the next exclusion's defaults
-            self._defaults = (self.reasons(), list(self._channels) if not self.cb_all.isChecked() else [],
-                              self.note.text().strip())
+        if uid is None:
             return
         if self.page.holder.read_only:
             self._show_fields()
@@ -140,6 +145,7 @@ class ExclusionsPanel(QWidget):
             return
         new = (sorted(reasons), self.channels(), self.note.text().strip())
         if new != (e["reasons"], e["channels"], e["note"]):
+            self.page.ctl.cancel()
             self.page.edit(D.update_exclusion, uid, reasons=new[0], channels=new[1], note=new[2])
 
     def _choose_channels(self):
@@ -172,21 +178,25 @@ class ExclusionsPanel(QWidget):
         self._fields_edited()
 
     def _show_fields(self):
-        """The selected exclusion's fields (or the defaults, untouched)."""
+        """Show the selected exclusion or a blank classification choice."""
         uid = self._selected_uid()
         masks = self._selected_masks()
-        self.lbl_target.setText("Selected exclusion:" if uid else
-                                "Several exclusions selected." if self._several() else
-                                f"{len(masks)} core mask(s) selected: tick a reason to make "
-                                f"{'it an exclusion' if len(masks) == 1 else 'them exclusions'}" if masks else
-                                "For the next exclusion:")
-        if masks:                                            # no reason yet: ticking one converts
-            e = {"reasons": [], "channels": self._defaults[1] or "all", "note": self._defaults[2]}
-        elif uid is None:
-            reasons, chans, note = self._defaults
-            e = {"reasons": reasons, "channels": chans or "all", "note": note}
+        h = self.page.holder
+        unclassified = [s for s in self.page.selection if h and s in h.d["exclusions"]
+                        and not h.d["exclusions"][s]["reasons"]]
+        count = len(masks) + len(unclassified)
+        readonly = len(self.page.selection) - count
+        if len(self.page.selection) == 1 and uid is not None:
+            label = "Selected exclusion:"
+        elif self.page.selection:
+            label = f"{count} classifiable mask(s); {readonly} read-only object(s)."
+            if count:
+                label += " tick a reason to classify."
         else:
-            e = self.page.holder.d["exclusions"][uid]
+            label = "Select a mask to classify."
+        self.lbl_target.setText(label)
+        e = h.d["exclusions"][uid] if uid is not None and len(self.page.selection) == 1 else {
+            "reasons": [], "channels": "all", "note": ""}
         self._filling = True
         for k, c in self.cb.items():
             c.setChecked(k in e["reasons"])
@@ -206,10 +216,15 @@ class ExclusionsPanel(QWidget):
 
     def refresh(self):
         h = self.page.holder
-        editable = h is not None and not h.read_only and not self._several()   # several: no shared fields
-        for w in list(self.cb.values()) + [self.cb_all, self.note]:
-            w.setEnabled(editable)
-        self.btn_channels.setEnabled(editable and not self.cb_all.isChecked())
+        editable = h is not None and not h.read_only
+        classifiable = self._selected_masks() or (h and any(
+            s in h.d["exclusions"] and not h.d["exclusions"][s]["reasons"] for s in self.page.selection))
+        single_exclusion = len(self.page.selection) == 1 and self._selected_uid() is not None
+        for w in self.cb.values():
+            w.setEnabled(editable and bool(classifiable or single_exclusion))
+        for w in (self.cb_all, self.note):
+            w.setEnabled(editable and len(self.page.selection) == 1 and self._selected_uid() is not None)
+        self.btn_channels.setEnabled(editable and len(self.page.selection) == 1 and not self.cb_all.isChecked())
         self._filling = True
         self.table.setRowCount(0)
         self._rows = []
@@ -285,7 +300,6 @@ class ExclusionsPanel(QWidget):
         if h is None or h.read_only:
             return
         m = QMenu(self.page)
-        m.addAction("Delete exclusion", lambda: self.page.edit(D.delete_exclusions, [uid]))
-        if self.page.cores_editable():
-            m.addAction("Make core mask", lambda: self.page.exclusion_to_core(uid))
+        if self.page.ctl.editable_shape(uid):
+            m.addAction("Delete exclusion", lambda: self.page.edit(D.delete_exclusions, [uid]))
         m.exec(QCursor.pos())

@@ -266,7 +266,7 @@ def test_a_correction_change_rewrites_the_same_run_in_place(
     proj, ctx, base, held = _published_tophat(tmp_path, slides, dv_page)
     dv_page._open_existing_workspace()
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda path: (dict(held), [(0, 1001, 0, 999)]))
+                        lambda path, **kw: (dict(held), [("", (0, 1001, 0, 999), ())] if kw.get("include_polygons") else [(0, 1001, 0, 999)]))
     before = _tree(base)
     dv_page._channel_params = {"CD8": {"tophat_radius": 40}}     # CD8 25 -> 40
     dv_page._save_and_continue()
@@ -285,7 +285,7 @@ def test_an_intensity_only_save_keeps_the_correct_run(dv_page, tmp_path, slides,
     proj, ctx, base, held = _published_tophat(tmp_path, slides, dv_page)
     dv_page._open_existing_workspace()
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda path: (dict(held), [(0, 1001, 0, 999)]))
+                        lambda path, **kw: (dict(held), [("", (0, 1001, 0, 999), ())] if kw.get("include_polygons") else [(0, 1001, 0, 999)]))
     monkeypatch.setattr(Step0Page, "_intensity_settings_changed", lambda self: True)
     emitted = _quiet_emit(monkeypatch)
     dv_page._save_and_continue()
@@ -302,7 +302,7 @@ def test_a_withdrawn_channel_leaves_the_same_run(dv_page, tmp_path, slides, monk
     proj, ctx, base, held = _published_tophat(tmp_path, slides, dv_page)
     dv_page._open_existing_workspace()
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda path: (dict(held), [(0, 1001, 0, 999)]))
+                        lambda path, **kw: (dict(held), [("", (0, 1001, 0, 999), ())] if kw.get("include_polygons") else [(0, 1001, 0, 999)]))
     removed = []
     monkeypatch.setattr(sp.product_swap, "remove_channels",
                         lambda run, pairs: removed.append((run, list(pairs))))
@@ -323,7 +323,7 @@ def test_publishing_a_correct_run_freezes_its_parameters(dv_page, tmp_path, slid
     proj, ctx, base, held = _published_tophat(tmp_path, slides, dv_page)
     dv_page._open_existing_workspace()
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda path: (dict(held), [(0, 1001, 0, 999)]))
+                        lambda path, **kw: (dict(held), [("", (0, 1001, 0, 999), ())] if kw.get("include_polygons") else [(0, 1001, 0, 999)]))
     dv_page._channel_params = {"CD8": {"tophat_radius": 40}}
     dv_page._save_and_continue()
     _prepared(dv_page)
@@ -357,7 +357,7 @@ def test_a_cancelled_correction_leaves_the_run_as_it_was(dv_page, tmp_path, slid
     proj, ctx, base, held = _published_tophat(tmp_path, slides, dv_page)
     dv_page._open_existing_workspace()
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda path: (dict(held), [(0, 1001, 0, 999)]))
+                        lambda path, **kw: (dict(held), [("", (0, 1001, 0, 999), ())] if kw.get("include_polygons") else [(0, 1001, 0, 999)]))
     monkeypatch.setattr(sp.QMessageBox, "information", lambda *a, **k: None)
     before = _tree(base)
     dv_page._channel_params = {"CD8": {"tophat_radius": 40}}
@@ -777,7 +777,7 @@ def test_a_save_never_corrects_into_another_projects_run(dv_page, tmp_path, slid
     with open(mpath, "w") as f:
         json.dump(manifest, f)
     dv_page._open_existing_workspace()
-    monkeypatch.setattr(sp, "read_corrected_zarr_state", lambda path: ({}, []))
+    monkeypatch.setattr(sp, "read_corrected_zarr_state", lambda path, **kw: ({}, []))
     before = _tree(str(other))
     _quiet_emit(monkeypatch)
     dv_page._save_and_continue()
@@ -801,7 +801,7 @@ def test_the_page_keeps_the_move_only_when_the_save_completes(
     proj, ctx, base, held = _published_tophat(tmp_path, slides, dv_page)
     dv_page._open_existing_workspace()
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda path: (dict(held), [(0, 1001, 0, 999)]))
+                        lambda path, **kw: (dict(held), [("", (0, 1001, 0, 999), ())] if kw.get("include_polygons") else [(0, 1001, 0, 999)]))
     product = os.path.join(base, "corrected_channels.zarr")
     zarr.open_group(product, mode="a").require_group("ROI_1").create_dataset(
         "CD8", data=np.full((4, 4), 1.0, np.float32), overwrite=True)

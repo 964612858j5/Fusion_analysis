@@ -12779,11 +12779,32 @@ class Step0Page(QWidget):
         current_sigs = {ch: self._save_signature(config, ch, m)
                         for ch, m in corrected.items()}
 
-        existing_sigs, existing_bboxes = read_corrected_zarr_state(zarr_path)
+        existing_sigs, existing_bboxes = read_corrected_zarr_state(zarr_path, include_polygons=True)
+        from ...core.project_identity import normalize_polygon
         current_bboxes = sorted(
-            tuple(int(v) for v in (r.get("bbox_fullres") or []))
+            (str(r.get("name") or ""), tuple(int(v) for v in (r.get("bbox_fullres") or [])),
+             tuple(tuple(p) for p in (normalize_polygon(r.get("polygon_fullres")) or [])))
             for r in rois if len(r.get("bbox_fullres") or []) == 4)
-        rois_match = bool(existing_sigs) and existing_bboxes == current_bboxes
+        # Match named groups first. Renamed ROIs keep v17 geometry-based
+        # reuse when their remaining geometry identifies one old group.
+        remaining = list(existing_bboxes)
+        rois_match = bool(existing_sigs) and len(remaining) == len(current_bboxes)
+        renamed = []
+        for name, bbox, poly in current_bboxes:
+            matches = [entry for entry in remaining if entry[0] == name]
+            if not matches:
+                renamed.append((bbox, poly))
+                continue
+            if len(matches) != 1 or matches[0][1:] != (bbox, poly):
+                rois_match = False
+                break
+            remaining.remove(matches[0])
+        for geometry in renamed:
+            matches = [entry for entry in remaining if entry[1:] == geometry]
+            if len(matches) != 1:
+                rois_match = False
+                break
+            remaining.remove(matches[0])
         if not rois_match:
             existing_sigs = {}           # no zarr / ROI set changed -> reprocess all
         to_process = {ch: m for ch, m in corrected.items()

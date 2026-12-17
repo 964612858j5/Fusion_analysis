@@ -934,7 +934,7 @@ class BackgroundPreviewWorker(QThread):
                 self.error.emit(self.request_id, traceback.format_exc())
 
 
-def read_corrected_zarr_state(zarr_path):
+def read_corrected_zarr_state(zarr_path, *, include_polygons=False):
     """Inspect an existing corrected_channels.zarr for incremental save.
 
     Returns (signatures, roi_bboxes):
@@ -957,6 +957,7 @@ def read_corrected_zarr_state(zarr_path):
       roi_bboxes : sorted list of each ROI group's bbox_fullres tuple — the ROI
                    signature used to decide whether the cached zarr still matches
                    the current ROI set.
+    With include_polygons, the second list contains (name, bbox, polygon) entries.
     Missing / unreadable zarr -> ({}, []).
     """
     if not zarr_path or not os.path.isdir(zarr_path):
@@ -969,12 +970,18 @@ def read_corrected_zarr_state(zarr_path):
     if not groups:
         return {}, []
     roi_bboxes = []
+    roi_geometry = []
+    from ...core.project_identity import normalize_polygon
     per_group = []
     for g in groups:
         grp = root[g]
         bbox = list(grp.attrs.get("bbox_fullres") or [])
         if len(bbox) == 4:
             roi_bboxes.append(tuple(int(v) for v in bbox))
+            poly = grp.attrs.get("polygon_fullres")
+            roi_geometry.append((str(grp.attrs.get("roi_name") or g),
+                                 tuple(int(v) for v in bbox),
+                                 tuple(tuple(p) for p in (normalize_polygon(poly) or []))))
         gm = {}
         for ch in grp.array_keys():
             a = grp[ch].attrs
@@ -1007,7 +1014,7 @@ def read_corrected_zarr_state(zarr_path):
         sigs = {gm[ch] for gm in per_group}
         if len(sigs) == 1:
             signatures[ch] = next(iter(sigs))
-    return signatures, sorted(roi_bboxes)
+    return signatures, sorted(roi_geometry if include_polygons else roi_bboxes)
 
 
 class _CoarsePlaneAccumulator:

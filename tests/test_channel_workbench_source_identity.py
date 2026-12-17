@@ -21,6 +21,7 @@ def _corrected_zarr(tmp_path, channel="CD68", shape=(80, 100), attr_shape=None,
                     method="tophat", channel_index=0):
     path = str(tmp_path / "corrected_channels.zarr")
     root = zarr.open_group(path, mode="w")
+    root.attrs["mode"] = "roi_only"
     g = root.create_group("ROI_1")
     g.attrs["bbox_fullres"] = [10, 90, 20, 120]
     ds = g.create_dataset(channel, data=np.ones(shape, dtype=np.float32))

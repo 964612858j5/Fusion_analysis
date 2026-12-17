@@ -150,7 +150,10 @@ def test_c_a_long_reduction_stops_when_cancelled(tmp_path, slide):
     try:
         step0 = tmp_path / "step0"
         root = zarr.open_group(str(step0 / "corrected_channels.zarr"), mode="w")
-        arr = root.require_group("ROI_1").create_dataset("b", shape=(SIDE, SIDE), chunks=(512, 512),
+        root.attrs["mode"] = "roi_only"
+        group = root.require_group("ROI_1")
+        group.attrs.update({"roi_name": "ROI_1", "bbox_fullres": [0, SIDE, 0, SIDE]})
+        arr = group.create_dataset("b", shape=(SIDE, SIDE), chunks=(512, 512),
                                                           dtype=np.float32)
         arr[:, :] = np.random.default_rng(2).normal(0, 9, size=(SIDE, SIDE)).astype(np.float32)
         arr.attrs.update({"roi_bbox_fullres": [0, SIDE, 0, SIDE], "roi_name": "ROI_1",

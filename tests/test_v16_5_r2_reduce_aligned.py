@@ -42,7 +42,11 @@ def rig(tmp_path_factory):
     values[700, 300:330] = -np.inf
     values[900:960, 600:700] = 3.0e7                       # large magnitudes, sums stress
     zpath = root_dir / "step0" / "corrected_channels.zarr"
-    arr = zarr.open_group(str(zpath), mode="w").require_group("ROI_1").create_dataset(
+    root = zarr.open_group(str(zpath), mode="w")
+    root.attrs["mode"] = "roi_only"
+    group = root.require_group("ROI_1")
+    group.attrs.update({"roi_name": "ROI_1", "bbox_fullres": list(BBOX)})
+    arr = group.create_dataset(
         "b", shape=shape, chunks=CHUNKS, dtype=np.float32)
     arr[:, :] = values
     arr.attrs.update({"roi_bbox_fullres": list(BBOX), "roi_name": "ROI_1",

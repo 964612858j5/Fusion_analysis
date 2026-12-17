@@ -365,8 +365,8 @@ def test_step0_all_skipped_emits_handoff_without_worker(app, tmp_path, monkeypat
 
     # the corrected zarr already holds both channels with the SAME (method, param)
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda zp: ({"CD68": (("tophat", 15, _V) + _T), "Ki67": (("tophat", 15, _V) + _T)},
-                                    [(0, 80, 0, 100)]))
+                        lambda zp, **kw: ({"CD68": (("tophat", 15, _V) + _T), "Ki67": (("tophat", 15, _V) + _T)},
+                                    [('Full WSI', (0, 80, 0, 100), ())]))
     # a worker must NOT be constructed in the all-skip path
     def _boom(*a, **k):
         raise AssertionError("WsiCorrectionWorker started despite all-skip")
@@ -507,7 +507,7 @@ def test_composite_zoom_preserved_across_different_shape_patches(app):
 
 
 # ── step0-bg incremental dirty-set: method + param signature dispatch ─────────
-def _step0_dispatch_capture(tmp_path, monkeypatch, existing_sigs):
+def _step0_dispatch_capture(tmp_path, monkeypatch, existing_sigs, existing_geometry=None):
     """Drive _save_and_continue past the dirty-set decision, capturing the
     WsiCorrectionWorker's process_channels (or None if no worker started).
     existing_sigs is what read_corrected_zarr_state returns for the zarr."""
@@ -574,7 +574,8 @@ def _step0_dispatch_capture(tmp_path, monkeypatch, existing_sigs):
     p._cucim_slider.setValue(50)
 
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda zp: (existing_sigs, [(0, 80, 0, 100)]))
+                        lambda zp, **kw: (existing_sigs, existing_geometry if existing_geometry is not None
+                                          else [('Full WSI', (0, 80, 0, 100), ())]))
     monkeypatch.setattr(sp, "WsiCorrectionWorker", _FakeWorker)
     monkeypatch.setattr(sp, "_WsiCorrectionProgressDialog", _FakeDialog)
     monkeypatch.setattr(Step0Page, "_emit_complete", lambda self, *a, **k: None)
@@ -588,6 +589,16 @@ def _step0_dispatch_capture(tmp_path, monkeypatch, existing_sigs):
             break
         QtTest.QTest.qWait(10)
     return cap, p
+
+
+def test_dispatch_same_bbox_changed_polygon_reprocesses(app, tmp_path, monkeypatch):
+    signatures = {"CD68": (("tophat", 15, _V) + _T),
+                  "Ki67": (("tophat", 15, _V) + _T)}
+    geometry = [('Full WSI', (0, 80, 0, 100), ((0, 0), (100, 0), (100, 80)))]
+    cap, _ = _step0_dispatch_capture(tmp_path, monkeypatch, signatures, geometry)
+    assert cap["started"] is True
+    assert cap["process"] == {"CD68", "Ki67"}
+    assert cap["incremental"] is False
 
 
 def test_dispatch_new_channel_only(app, tmp_path, monkeypatch):
@@ -688,8 +699,8 @@ def test_dispatch_roi_bbox_mismatch_reprocesses_all(app, tmp_path, monkeypatch):
     p._tophat_slider.setValue(15)
     # zarr has both channels but a DIFFERENT ROI bbox -> signature mismatch
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda zp: ({"CD68": (("tophat", 15, _V) + _T), "Ki67": (("tophat", 15, _V) + _T)},
-                                    [(0, 999, 0, 999)]))
+                        lambda zp, **kw: ({"CD68": (("tophat", 15, _V) + _T), "Ki67": (("tophat", 15, _V) + _T)},
+                                    [('Full WSI', (0, 999, 0, 999), ())]))
     monkeypatch.setattr(sp, "WsiCorrectionWorker", _FW)
     monkeypatch.setattr(sp, "_WsiCorrectionProgressDialog", _FD)
     monkeypatch.setattr(Step0Page, "_emit_complete", lambda self, *a, **k: None)

@@ -483,9 +483,9 @@ def test_no_patch_background_change_processes_the_full_wsi_region(
     monkeypatch.setattr(sp, "WsiCorrectionWorker", _Worker)
     monkeypatch.setattr(sp, "_WsiCorrectionProgressDialog", _Dialog)
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda zp: ({"CD3": ("tophat", 35,
+                        lambda zp, **kw: ({"CD3": ("tophat", 35,
                                               BG_CORRECTION_ALGO_VERSION)},
-                                    [(0, 24, 0, 28)]))
+                                    [('Full WSI', (0, 24, 0, 28), ())]))
     page._confirm_raw_channels = lambda: True
     page._apply_corrected_store = lambda path, decisions: None
     page._emit_complete = lambda *args, **kwargs: True

@@ -50,8 +50,11 @@ def _project(tmp_path, bbox=(0, H, 0, W), merged_names=("a", "b"), merged_levels
     _pyramid(slide, raw, ["a", "b"])
     y0, y1, x0, x1 = bbox
     product = rng.integers(0, 200, (y1 - y0, x1 - x0)).astype(np.float32)
-    arr = zarr.open_group(str(tmp_path / "corrected_channels.zarr"), mode="w").require_group(
-        "R").create_dataset("b", shape=product.shape, chunks=(1024, 1024), dtype=np.float32)
+    root = zarr.open_group(str(tmp_path / "corrected_channels.zarr"), mode="w")
+    root.attrs["mode"] = "roi_only"
+    group = root.require_group("R")
+    group.attrs.update({"roi_name": "R", "bbox_fullres": list(bbox)})
+    arr = group.create_dataset("b", shape=product.shape, chunks=(1024, 1024), dtype=np.float32)
     arr[:, :] = product
     arr.attrs.update({"channel_name": "b", "correction_method": "tophat", "roi_name": "R",
                       "roi_bbox_fullres": list(bbox), "source_shape": list(product.shape),

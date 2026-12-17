@@ -199,6 +199,37 @@ def test_more_than_ten_tasks_asks_first(app, tmp_path, monkeypatch):
 
 
 # ── a run, the list, Use and Save ───────────────────────────────────────────
+@pytest.mark.parametrize('from_manifest', [False, True])
+def test_run_binds_matching_roi_name_and_bbox(app, tmp_path, monkeypatch, from_manifest):
+    from block01.ui import main_window as mw
+    w = _window(app, tmp_path, monkeypatch)
+    captured = {}
+    class Job:
+        def __init__(self, _root, _run, loader_factory, **_kw):
+            self.factory = loader_factory
+        def start(self):
+            self.factory()
+        def is_running(self):
+            return False
+        def close(self, *args, **kwargs):
+            pass
+    try:
+        _quiet(monkeypatch)
+        manifest = {'analysis_region_type': 'roi_only', 'active_roi': 'manifest ROI',
+                    'bbox_fullres': [1, 100, 2, 101], 'corrected_decisions': {}}
+        w._preseg_source = lambda: ('key', {}, manifest)
+        w._active_roi = None
+        w._rois = [] if from_manifest else [{'name': 'selected ROI', 'bbox_fullres': [3, 90, 4, 91]}]
+        monkeypatch.setattr(mw, 'PresegRunJob', Job)
+        monkeypatch.setattr(mw, 'open_loader', lambda spec: captured.update(spec))
+        w._preseg_methods.adopt(SD, _vals(SD))
+        assert w._on_preseg_run() is True
+        assert captured['roi_name'] == ('manifest ROI' if from_manifest else 'selected ROI')
+        assert captured['roi_bbox'] == ([1, 100, 2, 101] if from_manifest else [3, 90, 4, 91])
+    finally:
+        w.close()
+
+
 def test_a_run_fills_the_list_and_nothing_is_chosen_until_use(app, tmp_path, monkeypatch):
     pytest.importorskip("stardist")
     w = _window(app, tmp_path, monkeypatch, n_patches=2)

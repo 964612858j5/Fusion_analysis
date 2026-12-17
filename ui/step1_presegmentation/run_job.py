@@ -39,6 +39,7 @@ def open_loader(spec):
                            correction_config=spec.get("correction_config"))
     loader.set_corrected_zarr_store(spec.get("corrected_zarr_path"),
                                     spec.get("corrected_decisions") or {})
+    loader.set_corrected_roi(spec.get("roi_name"), spec.get("roi_bbox"))
     return loader
 
 

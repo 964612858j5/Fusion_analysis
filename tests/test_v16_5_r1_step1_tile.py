@@ -76,7 +76,9 @@ def _project(tmp_path, dtype, bbox):
     shape = (y1 - y0, x1 - x0)
     rng = np.random.default_rng(5)
     root = zarr.open_group(str(step0 / "corrected_channels.zarr"), mode="w")
+    root.attrs["mode"] = "roi_only"                    # as the Step0 writer stores it (M0: strict ROI read)
     group = root.require_group("ROI_1")
+    group.attrs.update({"roi_name": "ROI_1", "bbox_fullres": [int(v) for v in bbox]})
     attrs = {}
     for name in ("b", "c", "e", "f"):
         values = rng.normal(0, 50, size=shape).astype(np.float32)
@@ -123,8 +125,15 @@ class _Opener:
         self.stride = None
 
     def __call__(self, path, channel, roi_name=None):
-        if path.endswith("corrected_coarse.zarr") and self.stride == 4:
-            channel = f"{channel}_s4"
+        if path.endswith("corrected_coarse.zarr"):
+            # the sidecar carries no ROI metadata: the table looks it up in
+            # the validated product's group (M0), as here
+            if self.stride == 4:
+                channel = f"{channel}_s4"
+            try:
+                return zarr.open_group(path, mode="r")[roi_name][channel]
+            except KeyError:
+                return None
         return self.real(path, channel, roi_name)
 
 

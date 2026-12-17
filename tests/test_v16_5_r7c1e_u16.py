@@ -52,8 +52,11 @@ def _project(tmp_path, layers=True, values=None):
     if values is None:
         values = rng.integers(0, 3000, (SIDE, SIDE)).astype(np.float32)
     bbox = [0, SIDE, 0, SIDE]
-    product = zarr.open_group(str(tmp_path / "corrected_channels.zarr"), mode="w").require_group(
-        "R").create_dataset("c", shape=(SIDE, SIDE), chunks=(1024, 1024), dtype=np.float32)
+    root = zarr.open_group(str(tmp_path / "corrected_channels.zarr"), mode="w")
+    root.attrs["mode"] = "roi_only"
+    group = root.require_group("R")
+    group.attrs.update({"roi_name": "R", "bbox_fullres": bbox})
+    product = group.create_dataset("c", shape=(SIDE, SIDE), chunks=(1024, 1024), dtype=np.float32)
     product[:, :] = values
     product.attrs.update({"channel_name": "c", "correction_method": "tophat", "roi_name": "R",
                           "roi_bbox_fullres": bbox, "source_shape": [SIDE, SIDE], "source_identity": "tok"})

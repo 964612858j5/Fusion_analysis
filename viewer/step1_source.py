@@ -258,6 +258,7 @@ class Step1SourceTable:
                            for ch, m in dict(decisions or {}).items()}
         self._path = str(corrected_zarr_path or "")
         self._roi_name = str(roi_name or "")
+        self._custom_opener = open_corrected is not None
         if open_corrected is None:
             from ..utils.calibration_source import open_corrected_channel_array
             open_corrected = open_corrected_channel_array
@@ -345,12 +346,25 @@ class Step1SourceTable:
             self._missing[channel] = MissingProduct(channel,
                                                     MissingProduct.NO_STORE)
             return SOURCE_MISSING
-        array = self._open(self._path, channel, self._roi_name or None)
+        array = (None if self._roi_bbox is not None and not self._roi_name
+                 else self._open(self._path, channel, self._roi_name or None))
         bbox = None
         if array is not None:
             bbox = (dict(getattr(array, "attrs", {}) or {})
                     .get("roi_bbox_fullres"))
-        if array is None or not bbox or len(bbox) != 4:
+            if not bbox and not self._custom_opener:
+                try:
+                    import zarr
+                    root = zarr.open_group(self._path, mode="r")
+                    group_name = str(array.path).rsplit("/", 1)[0] if "/" in str(array.path) else ""
+                    bbox = root[group_name].attrs.get("bbox_fullres") if group_name else (0, array.shape[0], 0, array.shape[1])
+                except (KeyError, ValueError, OSError, IndexError):
+                    bbox = None
+        if (array is None or not bbox or len(bbox) != 4
+                or (self._roi_bbox is not None
+                    and tuple(int(v) for v in bbox) != self._roi_bbox)
+                or (bbox and len(bbox) == 4 and tuple(array.shape) !=
+                    (int(bbox[1]) - int(bbox[0]), int(bbox[3]) - int(bbox[2])))):
             self._missing[channel] = MissingProduct(channel,
                                                     MissingProduct.NO_ARRAY)
             return SOURCE_MISSING
@@ -408,7 +422,17 @@ class Step1SourceTable:
                                COARSE_SIDECAR_DIRNAME)
         if not os.path.isdir(sidecar):
             return None
-        array = self._open(sidecar, channel, self._roi_name or None)
+        # Sidecar groups do not carry ROI metadata. Use the already validated
+        # product's group, then check the plane's existing product identity.
+        if self._custom_opener:
+            array = self._open(sidecar, channel, self._roi_name or None)
+        else:
+            try:
+                import zarr
+                group_name = str(self._regions[channel].array.path).rsplit("/", 1)[0]
+                array = zarr.open_group(sidecar, mode="r")[group_name][channel]
+            except (KeyError, ValueError, OSError):
+                array = None
         if array is None:
             return None
         attrs = dict(getattr(array, "attrs", {}) or {})

@@ -63,6 +63,7 @@ class OMETIFFLoader:
         self._zarr_array = None   # lazy init, avoid resource usage at startup
         # what is read as corrected: one immutable version, replaced whole
         self._binding = _Binding(_normalize_correction_config(correction_config))
+        self._corrected_roi = None
         self._parse()
 
     def _parse(self):
@@ -140,6 +141,14 @@ class OMETIFFLoader:
         from . import saved_correction
         saved_correction.register_loader(self)
 
+    def set_corrected_roi(self, roi_name, roi_bbox):
+        """Bind a dedicated reader to the current analysis ROI."""
+        bbox = tuple(int(v) for v in roi_bbox) if roi_bbox is not None else None
+        if bbox is not None and (len(bbox) != 4 or bbox[1] <= bbox[0] or bbox[3] <= bbox[2]):
+            raise ValueError("ROI bbox must be four coordinates with positive area")
+        self._corrected_roi = ((roi_name, bbox)
+                               if roi_name or roi_bbox else None)
+
     def read_region(self, channel_name, y0, y1, x0, x1, downsample=1,
                     correction_config=None, normalize=True):
         """
@@ -159,19 +168,60 @@ class OMETIFFLoader:
         """`read_region` against the version `b`."""
         if channel_name not in self.ch_map:
             raise KeyError(f"Channel '{channel_name}' not found")
+        cfg = b.correction_config if correction_config is None else _normalize_correction_config(correction_config)
+        if self._corrected_roi and channel_name not in b.decisions and self._corrects(channel_name, cfg):
+            raise ValueError(f"no saved corrected decision for ROI {self._corrected_roi[0]!r}, channel {channel_name!r}")
+        if channel_name in b.decisions and self._corrected_roi and not b.has_store():
+            raise ValueError(f"corrected product is missing for ROI {self._corrected_roi[0]!r}")
         if channel_name in b.decisions and b.has_store():
             store = b.store()
             corrected_mode = str(store.attrs.get("mode", "")).strip().lower()
             if corrected_mode == "roi_only":
-                region = self._read_corrected_roi_only(store, channel_name, y0, y1, x0, x1)
+                if self._corrected_roi:
+                    from .quant_sources import _corrected_group, QuantSourceError
+                    name, bbox = self._corrected_roi
+                    if bbox is None:
+                        raise QuantSourceError(f"ROI {name!r} has no bbox")
+                    group, offset, shape = _corrected_group(store, name, bbox, b.zarr_path)
+                    if offset != (0, 0) or tuple(shape) != (bbox[1] - bbox[0], bbox[3] - bbox[2]):
+                        raise QuantSourceError(f"corrected bbox does not match ROI {name!r}")
+                    if channel_name not in group.array_keys():
+                        raise QuantSourceError(f"ROI {name!r} has no corrected channel {channel_name!r}")
+                    array = group[channel_name]
+                    from ..utils.calibration_source import corrected_ownership_matches
+                    if not corrected_ownership_matches(group, array, name, bbox):
+                        raise QuantSourceError(f"corrected channel {channel_name!r} has inconsistent ROI geometry")
+                    if not (bbox[0] <= y0 <= y1 <= bbox[1] and bbox[2] <= x0 <= x1 <= bbox[3]):
+                        raise QuantSourceError(f"requested window is outside ROI {name!r}")
+                    region = np.asarray(array[y0-bbox[0]:y1-bbox[0], x0-bbox[2]:x1-bbox[2]], dtype=np.float32)
+                else:
+                    region = self._read_corrected_roi_only(store, channel_name, y0, y1, x0, x1)
                 if region is not None:
                     if downsample > 1:
                         region = region[::downsample, ::downsample]
                     if normalize:
                         return self._norm(region)
                     return region.astype(np.float32, copy=False)
+            elif self._corrected_roi and channel_name not in store:
+                raise ValueError(f"corrected channel {channel_name!r} is missing")
             elif channel_name in store:
-                region = np.asarray(store[channel_name][y0:y1, x0:x1], dtype=np.float32)
+                array = store[channel_name]
+                if self._corrected_roi:
+                    from .quant_sources import QuantSourceError
+                    name, bbox = self._corrected_roi
+                    for obj in (store, array):
+                        recorded_name = obj.attrs.get("roi_name")
+                        recorded_bbox = obj.attrs.get("roi_bbox_fullres")
+                        try:
+                            conflict = (recorded_name is not None and str(recorded_name) != str(name)) or (
+                                recorded_bbox is not None and tuple(int(v) for v in recorded_bbox) != bbox)
+                        except (TypeError, ValueError):
+                            conflict = True
+                        if conflict:
+                            raise QuantSourceError(f"corrected channel {channel_name!r} has inconsistent ROI ownership")
+                    if bbox and not (bbox[0] <= y0 <= y1 <= bbox[1] and bbox[2] <= x0 <= x1 <= bbox[3]):
+                        raise QuantSourceError(f"requested window is outside ROI {name!r}")
+                region = np.asarray(array[y0:y1, x0:x1], dtype=np.float32)
                 if downsample > 1:
                     region = region[::downsample, ::downsample]
                 if normalize:
@@ -179,7 +229,6 @@ class OMETIFFLoader:
                 return region.astype(np.float32, copy=False)
 
         page_idx = self.ch_map[channel_name]
-        cfg = b.correction_config if correction_config is None else _normalize_correction_config(correction_config)
         if downsample > 1 and not self._corrects(channel_name, cfg):
             # Block A9 §36: nothing to correct, so read only every
             # `downsample`-th pixel -- exactly `full[::ds, ::ds]`, without
@@ -291,7 +340,7 @@ class OMETIFFLoader:
         channel -- from the saved store, or by applying the correction
         config on the fly. Against the version `b` (default: the current)."""
         b = self._binding if b is None else b
-        if channel_name in b.decisions and b.has_store():
+        if channel_name in b.decisions and (b.has_store() or self._corrected_roi):
             return True
         decisions = (b.correction_config or {}).get("channel_decisions") or {}
         return str(decisions.get(channel_name, "original")).strip().lower() in {"tophat", "cucim"}

@@ -65,13 +65,26 @@ class SourceAwareIdentityError(Exception):
             f"(requested {requested_source!r}): {self.message}")
 
 
+def corrected_ownership_matches(group, array, roi_name, bbox):
+    """Reject explicit ownership conflicts while accepting absent legacy attrs."""
+    try:
+        for obj in (group, array):
+            name = obj.attrs.get("roi_name")
+            if name is not None and str(name) != str(roi_name):
+                return False
+            recorded = obj.attrs.get("roi_bbox_fullres")
+            if recorded is not None and tuple(int(v) for v in recorded) != tuple(bbox):
+                return False
+        return tuple(array.shape) == (bbox[1] - bbox[0], bbox[3] - bbox[2])
+    except (TypeError, ValueError, IndexError):
+        return False
+
+
 def open_corrected_channel_array(corrected_zarr_path, channel_name, roi_name=None):
     """Open the ACTUAL corrected channel array object, or None if unavailable.
 
-    Corrected zarr is root[<roi_group>][<channel>] (roi_only). Prefers a group
-    matching roi_name, else the first group that contains an array named
-    channel_name. Returns the live zarr array object (so callers read .shape/
-    .dtype/.attrs from the real pixel object). None on any failure — never raises.
+    A specified ROI must match one unique group; None scans all groups. Returns
+    the live zarr array object, or None when it cannot be resolved.
     """
     if not corrected_zarr_path or not os.path.exists(corrected_zarr_path):
         return None
@@ -80,10 +93,37 @@ def open_corrected_channel_array(corrected_zarr_path, channel_name, roi_name=Non
         root = zarr.open_group(corrected_zarr_path, mode="r")
     except Exception:
         return None
-    group_names = list(root.group_keys())
-    ordered = ([roi_name] if (roi_name and roi_name in group_names) else []) \
-        + [g for g in group_names if g != roi_name]
-    for gname in ordered:
+    if roi_name is not None:
+        # Use the same unique group and bbox rule as the formal reader.
+        from ..core.quant_sources import _corrected_group, region_folder, QuantSourceError
+        try:
+            if str(root.attrs.get("mode", "")).strip().lower() != "roi_only":
+                if channel_name not in root.array_keys():
+                    return None
+                array = root[channel_name]
+                for obj in (root, array):
+                    name = obj.attrs.get("roi_name")
+                    if name is not None and str(name) != str(roi_name):
+                        return None
+                return array
+            hits = [g for g in root.group_keys()
+                    if root[g].attrs.get("roi_name") == roi_name
+                    or g == region_folder(roi_name)]
+            if len(hits) != 1:
+                return None
+            bbox = tuple(int(v) for v in root[hits[0]].attrs.get("bbox_fullres"))
+            if len(bbox) != 4:
+                return None
+            group, _, _ = _corrected_group(root, roi_name, bbox, corrected_zarr_path)
+            if channel_name not in group.array_keys():
+                return None
+            array = group[channel_name]
+            if not corrected_ownership_matches(group, array, roi_name, bbox):
+                return None
+            return array
+        except (TypeError, ValueError, KeyError, QuantSourceError):
+            return None
+    for gname in root.group_keys():
         try:
             grp = root[gname]
             if channel_name in list(grp.array_keys()):
@@ -170,6 +210,9 @@ def resolve_channel_calibration(channel_name, requested_source, *, read_raw,
             csi = build_corrected_calibration_identity(
                 array, corrected_zarr_path, channel_name)
             return req, csi
+        if roi_name is not None:
+            raise SourceAwareIdentityError(channel_name, requested_source,
+                                           message=f"no valid corrected source for ROI {roi_name!r}")
         # Strategy B: corrected requested but unavailable -> raw, recorded honestly.
         req = make_source_request(channel_name, REQUESTED_SOURCE_CORRECTED_ZARR,
                                   reason=REASON_CORRECTED_FALLBACK)

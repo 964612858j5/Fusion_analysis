@@ -6897,7 +6897,9 @@ class MainWindow(QMainWindow):
             return None, None, None
         roi, _ = self._preseg_region(manifest)
         zpath = self._corrected_zarr_path or manifest.get("corrected_zarr_path") or ""
-        roi_name = (self._active_roi or {}).get("name") or manifest.get("active_roi") or None
+        target = ({} if manifest.get("analysis_region_type") == "full_wsi" else
+                  self._active_roi or (self._rois[0] if self._rois else {}))
+        roi_name = target.get("name") or manifest.get("active_roi") or None
         products = {ch: preseg_run.product_meta(open_corrected_channel_array(zpath, ch, roi_name))
                     for ch in (manifest.get("corrected_decisions") or {})}
         channels = self.loader.channel_names() if self.loader is not None else []
@@ -6998,10 +7000,15 @@ class MainWindow(QMainWindow):
         }
         if regions:
             run["regions"] = regions
+        target = ({} if manifest.get("analysis_region_type") == "full_wsi" else
+                  self._active_roi or (self._rois[0] if self._rois else {}))
         spec = {"ome_path": self.loader.filepath, "name_map": self.loader.name_map,
                 "correction_config": self.loader.correction_config,
                 "corrected_zarr_path": self._corrected_zarr_path,
-                "corrected_decisions": dict(self._corrected_decisions or {})}
+                "corrected_decisions": dict(self._corrected_decisions or {}),
+                "roi_name": target.get("name") or manifest.get("active_roi") or None,
+                "roi_bbox": ((target.get("bbox_fullres") if target.get("name") else None)
+                             or manifest.get("bbox_fullres") or bounds)}
         if new_dir:
             upstream = self._rm_current_correct_run()
             if upstream:

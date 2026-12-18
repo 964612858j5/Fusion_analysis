@@ -44,13 +44,7 @@ row, and the duplicate Tissue Preview button in the step bar.
 
 * **Step0 ROIs** (R12, 2026-12-18) -- ROIs in one workspace cannot overlap in area; shared edges and points are allowed, and a conflicting draw or load is refused.
 
-* **Step1 ROI strip** (M2a, user ruling 2026-12-18) -- on the existing
-  Viewer patch tool row only for multiple ROIs: one compact enabled checkbox
-  and one editing-selection name button per ROI, using the patch strip's
-  height, spacing and theme. The strip scrolls horizontally within the row.
-  Disabled names cannot be selected; closing the editing ROI selects the next
-  enabled one. The workspace session remembers disabled region IDs; the editing
-  selection is not persisted. Single ROI and full-slide workspaces add no UI.
+* **Step0 and Step1 ROI blocks** (V2, user ruling 2026-12-18) -- each Viewer has a separate horizontally scrolling row below its tool row, including for a single ROI; Full WSI has no blocks. A block opens and selects a closed ROI, selects an open non-current ROI, or closes the current ROI and selects the next open one. Step0 has a separate × for confirmed deletion. The selected polygon is highlighted in the Tissue Navigator only; the Step0 and Step1 viewers draw no ROI outline. Step0 retains its whole-slide preview; Step1 retains its ROI crop. Switches persist in the workspace session; the current selection is not persisted. All closed refuses ROI-dependent runs. Parameters remain shared across ROIs.
 
 * **Step1 row** -- `tick | swatch | name | weight slider + spin`. The tick is
   ONE command: show the channel **and** put it into the fusion; a channel with

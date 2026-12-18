@@ -2411,6 +2411,12 @@ class OverviewPanel(QWidget):
             return
         poly_fullres = [(int(c * self.ds), int(r * self.ds))
                         for c, r in self._cur_pts]
+        xs_fr = [p[0] for p in poly_fullres]
+        ys_fr = [p[1] for p in poly_fullres]
+        if (max(0, min(xs_fr)) >= min(self.full_w, max(xs_fr)) or
+                max(0, min(ys_fr)) >= min(self.full_h, max(ys_fr))):
+            self._show_notice("⚠ ROI needs a non-empty bounding box")
+            return
         if roi_group_overlaps([*self._rois, {"polygon_fullres": poly_fullres}]):
             self._show_notice("ROIs cannot overlap. Draw it beside the other ROI.")
             return

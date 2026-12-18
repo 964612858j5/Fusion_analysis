@@ -223,6 +223,10 @@ def test_run_binds_matching_roi_name_and_bbox(app, tmp_path, monkeypatch, from_m
         monkeypatch.setattr(mw, 'PresegRunJob', Job)
         monkeypatch.setattr(mw, 'open_loader', lambda spec: captured.update(spec))
         w._preseg_methods.adopt(SD, _vals(SD))
+        if not from_manifest:
+            assert w._on_preseg_run() is False
+            assert captured == {}
+            return
         assert w._on_preseg_run() is True
         assert captured['roi_name'] == ('manifest ROI' if from_manifest else 'selected ROI')
         assert captured['roi_bbox'] == ([1, 100, 2, 101] if from_manifest else [3, 90, 4, 91])

@@ -1561,6 +1561,10 @@ class Step0Page(QWidget):
         row = QHBoxLayout()
         row.addWidget(self._view_toolbar)
         frame.tool_row(self._view_box.layout(), row)
+        from ..roi_strip import RoiStrip
+        self._roi_strip = RoiStrip(self, deletable=True)
+        self._view_box.layout().insertWidget(1, self._roi_strip)
+        self._roi_strip.deleted.connect(self._delete_roi_from_strip)
         frame.bottom_layout.addWidget(self._decision_box)
         frame.bottom_layout.addStretch(1)
         save_pair = QHBoxLayout()
@@ -1861,6 +1865,9 @@ class Step0Page(QWidget):
             if page is not None:
                 page._watch_full_image_input()
                 page._schedule_compare_ahead()
+                callback = getattr(page, "roi_blocks_changed", None)
+                if callable(callback):
+                    callback()
 
         self._explore_tab.engine_first_picture.connect(_prepare_ahead)
         self._full_image_host.addWidget(self._explore_tab, stretch=1)
@@ -5113,6 +5120,9 @@ class Step0Page(QWidget):
         popup.overview.patch_id_allocator = self._roi_model.allocate_patch_id
         # Feed the popup overview from the SINGLE model (no file IO).
         self._feed_popup_from_model()
+        callback = getattr(self, "roi_blocks_changed", None)
+        if callable(callback):
+            callback()
         # Adopt popup-overview edits into the same model and mirror them back
         # to the Step0 overview.
         popup.overview.patches_changed.connect(
@@ -5259,6 +5269,9 @@ class Step0Page(QWidget):
             # and stay silent), so this is edit-end persistence, not per-move.
             with perf_trace.span("patch.persist"):
                 self._persist_geometry_edit()
+            callback = getattr(self, "roi_blocks_changed", None)
+            if callable(callback):
+                callback()
         finally:
             self._roi_sync_guard = False
 
@@ -6623,6 +6636,9 @@ class Step0Page(QWidget):
             rois=[], patches=[], full_wsi_mode=False,
             loader=self.loader, nucleus_channel=self.nucleus_channel)
         self._feed_popup_from_model()
+        callback = getattr(self, "roi_blocks_changed", None)
+        if callable(callback):
+            callback()
 
         self._load_existing_config()
         self._rebuild_channel_list()
@@ -6964,11 +6980,27 @@ class Step0Page(QWidget):
             self._drawing_overview()._show_notice(
                 "Deleting an ROI is not available in this step.")
             return
-        idxs = sorted(
-            getattr(self, '_roi_selected_indices', []),
-            reverse=True)
-        if not idxs:
+        idxs = sorted(getattr(self, '_roi_selected_indices', []), reverse=True)
+        self._delete_rois_by_index(idxs)
+
+    def _delete_roi_from_strip(self, index):
+        blocker = getattr(self, "deletion_blocker", None)
+        reason = blocker() if callable(blocker) else None
+        if reason:
+            self._set_geometry_status("⚠ " + str(reason))
             return
+        if not self.overview._roi_delete_allowed or not 0 <= index < len(self.overview._rois):
+            return
+        roi = self.overview._rois[index]
+        count = sum(p.get("roi_idx") == index for p in self.overview._patches)
+        from ..theme.dialogs import confirm_danger
+        if confirm_danger(self, "Delete ROI", f"Delete {roi.get('name', 'ROI')} and its {count} patches?"):
+            self._delete_rois_by_index([index])
+
+    def _delete_rois_by_index(self, idxs):
+        callback = getattr(self, "roi_blocks_deleting", None)
+        if callable(callback):
+            callback(idxs, list(self.overview._rois))
         for idx in idxs:
             if idx < 0 or idx >= len(self.overview._rois):
                 continue

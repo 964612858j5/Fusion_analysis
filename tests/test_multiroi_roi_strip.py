@@ -26,15 +26,16 @@ def test_strip_controls_and_style(app, rois):
     seen = []
     strip.chosen.connect(seen.append)
     strip.buttons[1].click()
-    assert seen == []
+    assert seen == [1]
     strip.buttons[2].click()
-    assert seen == [2]
+    assert seen == [1, 2]
+    assert all(not b.isCheckable() for b in strip.buttons)
     assert strip.height() == STEP1_PATCH_BTN_H
     assert strip.row.spacing() == STEP1_PATCH_BTN_SPACING
     assert all(b.height() == STEP1_PATCH_BTN_H for b in strip.buttons)
     assert not strip.isHidden()
     strip.rebuild(rois[:1], [True], 0)
-    assert strip.isHidden()
+    assert not strip.isHidden()
     strip.rebuild([], [], -1)
     assert strip.isHidden()
 
@@ -58,8 +59,9 @@ def test_switches_persist_and_follow_order(app, tmp_path, rois):
     assert window._enabled_rois() == [rois[0], rois[2]]
     window._rois.append(dict(name='D', bbox_fullres=[80, 90, 0, 10]))
     assert window._enabled_rois()[-1]['name'] == 'D'
+    window._toggle_roi = lambda index, enabled: MainWindow._toggle_roi(window, index, enabled)
     MainWindow._choose_roi(window, 1)
-    assert window._active_roi is rois[2]
+    assert window._active_roi is rois[1]
     window._busy_reason = lambda: 'running'
     MainWindow._toggle_roi(window, 0, False)
     assert window._enabled_rois()[0] is rois[0]
@@ -72,11 +74,16 @@ def test_patch_filter_follows_edit_roi(rois):
     assert [p.id for p in MainWindow._filter_patches_to_roi(window, patches, rois[1])] == [2]
 
 
-def test_single_roi_ignores_saved_disabled_id(rois):
+def test_single_roi_respects_saved_disabled_id(rois):
     w = SimpleNamespace(_rois=rois[:1], _roi_slide_id='slide',
                         _disabled_region_ids={region_id_of_roi('slide', rois[0])})
     w._roi_id = lambda roi: MainWindow._roi_id(w, roi)
-    assert MainWindow._enabled_rois(w) == rois[:1]
+    assert MainWindow._enabled_rois(w) == []
+
+
+def test_single_roi_all_off_refuses_preseg(rois):
+    w = SimpleNamespace(_rois=rois[:1], _active_roi=None)
+    assert MainWindow._preseg_source(w) == (None, None, None)
 
 
 def test_all_off_refuses_regions_and_preseg(rois):
@@ -174,15 +181,16 @@ def test_load_plan_refuses_an_id_now_held_by_another_roi(app, tmp_path, monkeypa
         w.close()
 
 
-def test_clicking_the_editing_roi_keeps_it_highlighted(app, rois):
-    from block01.ui.roi_strip import RoiStrip
-    strip = RoiStrip()
-    strip.rebuild(rois, [True, True, True], 1)
-    window = SimpleNamespace(_rois=rois, _active_roi=rois[1], _busy_reason=lambda: None,
-                             _refresh_roi_strip=lambda: strip.rebuild(rois, [True, True, True], 1))
-    strip.chosen.connect(lambda i: MainWindow._choose_roi(window, i))
-    strip.buttons[1].click()
-    assert strip.buttons[1].isChecked() and window._active_roi is rois[1]
+def test_clicking_current_roi_closes_it(app, rois):
+    window = SimpleNamespace(_rois=rois, _active_roi=rois[1], _roi_slide_id="slide",
+                             _disabled_region_ids=set(), _busy_reason=lambda: None,
+                             _refresh_roi_strip=lambda: None, _rm_roi_dir=lambda: "")
+    window._roi_id = lambda roi: MainWindow._roi_id(window, roi)
+    window._set_edit_roi = lambda roi: setattr(window, "_active_roi", roi)
+    window._toggle_roi = lambda index, enabled: MainWindow._toggle_roi(window, index, enabled)
+    MainWindow._choose_roi(window, 1)
+    assert window._active_roi is rois[2]
+    assert window._roi_id(rois[1]) in window._disabled_region_ids
 
 
 def test_workspace_draft_does_not_save_editing_roi(app, tmp_path, monkeypatch, rois):

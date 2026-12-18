@@ -463,10 +463,20 @@ class CoresPanel(QWidget, CoresActions):
 
     def _scope_probe(self):
         if self.page.cores_editable() or self.page.holder is None or not self.page.ctx.get("parent"):
+            self._scope_kept = None                      # no ROI: let a large raster go
             return None
         from ...core.regions.raster import AnalysisRaster
-        return AnalysisRaster({"mode": "cores", "slide_shape": self.page.holder.d["slide_shape"],
-                               "parent": self.page.ctx["parent"], "cores": [], "exclusions": []})
+        par, shape = self.page.ctx["parent"], tuple(self.page.holder.d["slide_shape"])
+        # The ROI's raster is kept while the ROI and the slide stay the same
+        # (user 2026-12-18): drawing a large ROI at full resolution on every
+        # refresh made tab switches, Delete and Undo take up to a second.
+        key = (shape, tuple(par.get("bbox_fullres") or ()),
+               tuple(tuple(q) for q in par.get("polygon_fullres") or ()))
+        kept = self.__dict__.get("_scope_kept")
+        if kept is None or kept[0] != key:
+            kept = self._scope_kept = (key, AnalysisRaster({"mode": "cores", "slide_shape": list(shape),
+                                                            "parent": par, "cores": [], "exclusions": []}))
+        return kept[1]
 
     def in_scope(self, obj, probe=None):
         if self.page.cores_editable():
@@ -485,13 +495,33 @@ class CoresPanel(QWidget, CoresActions):
         else:
             return False
         probe = probe or self._scope_probe()
-        return any(probe.parent.overlaps(tuple(G.bbox_of(poly, tuple(d["slide_shape"])))) and
-                   self._polygon_meets(probe, ShapeRaster(poly, tuple(d["slide_shape"]))) for poly in polys)
+        shape = tuple(d["slide_shape"])
+        return any(probe.parent.overlaps(tuple(G.bbox_of(poly, shape))) and
+                   (self._vertex_inside(probe, poly, shape) or
+                    self._polygon_meets(probe, ShapeRaster(poly, shape))) for poly in polys)
+
+    @staticmethod
+    def _vertex_inside(probe, poly, shape) -> bool:
+        """A vertex of `poly` on a pixel of the ROI: cv2.fillPoly always sets
+        a vertex's own pixel, so this is a pixel the shape and the ROI share
+        -- the same answer `_polygon_meets` would give, without rasterising
+        the shape (most shapes in a refresh lie well inside the ROI)."""
+        y0, y1, x0, x1 = (int(v) for v in G.bbox_of(poly, shape))
+        for x, y in poly[::max(1, len(poly) // 8)]:
+            py, px = int(y - y0) + y0, int(x - x0) + x0      # where G.fill puts it
+            if y0 <= py < y1 and x0 <= px < x1:
+                part = probe.parent.part((py, py + 1, px, px + 1))
+                if part is not None and part[1].any():
+                    return True
+        return False
 
     @staticmethod
     def _polygon_meets(probe, raster):
         probe.cores = [raster]
-        return probe.core_meets_parent(0)
+        try:
+            return probe.core_meets_parent(0)
+        finally:
+            probe.cores = []                             # the kept probe holds only the ROI
 
     def numbering_changed(self):
         probe = None

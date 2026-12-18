@@ -924,7 +924,11 @@ def test_roi_refresh_constructs_one_parent_raster(app, env, monkeypatch):
         return original(*args, **kwargs)
     monkeypatch.setattr(raster, 'AnalysisRaster', counted)
     page.cores.refresh()
-    assert len(calls) == 1
+    assert len(calls) <= 1                       # kept per ROI (user 2026-12-18): later refreshes draw none
+    before = len(calls)
+    page.cores.refresh()
+    page.refresh()
+    assert len(calls) == before
     page.shutdown()
 
 

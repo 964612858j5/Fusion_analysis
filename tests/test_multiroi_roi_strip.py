@@ -94,7 +94,7 @@ def test_regions_notice_names_editing_roi(rois):
     w = SimpleNamespace(_current_step=0, REGIONS_STEP=5, _rois=rois, _active_roi=rois[1],
                         _handoff_ready=lambda *args: 'ready', _go_to_regions=lambda: None,
                         _regions_refused=lambda text: pytest.fail(text),
-                        _regions_context=lambda: {'handoff_path': 'synthetic', 'handoff_sha256': 'hash'},
+                        _regions_context=lambda: {'workspace_dir': '/synthetic/workspace', 'handoff_path': 'synthetic', 'handoff_sha256': 'hash'},
                         _regions=SimpleNamespace(set_context=contexts.append, say=notices.append),
                         _stack=SimpleNamespace(setCurrentWidget=lambda widget: None),
                         _set_step_active=lambda step: None)

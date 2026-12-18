@@ -213,6 +213,11 @@ def test_an_unreadable_handoff_is_refused_before_the_page_changes(app, tmp_path,
     from test_step1_fusion_isolation import _window
     w = _window(app, tmp_path)                          # its handoff file does not exist
     try:
+        ws = tmp_path / "project" / "rois" / "ws"
+        ws.mkdir(parents=True)
+        (ws.parent.parent / "project_manifest.json").write_text('{}')
+        (ws / "roi_manifest.json").write_text('{}')
+        w.step0_output["roi_dir"] = str(ws)
         monkeypatch.setattr(w, "_handoff_ready", lambda retry, refuse: "ready")
         refused, contexts = [], []
         monkeypatch.setattr(w, "_regions_refused", lambda text: refused.append(text))

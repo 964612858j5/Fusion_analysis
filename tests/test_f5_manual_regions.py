@@ -85,7 +85,7 @@ def _window(project, monkeypatch, tmp_path, study, files=True, fusion=FCFG):
     shape = SHAPE
     monkeypatch.setattr(tile_tissue, "fused_region", lambda p: ((0, shape[0], 0, shape[1]), "s", "DAPI"))
     w = types.SimpleNamespace(_regions_files_present=lambda: files,
-                              _regions_context=lambda: {"project_dir": project, "slide_id": SID})
+                              _regions_context=lambda: {"workspace_dir": project, "slide_id": SID})
     return (lambda method="stardist_nuclei_expansion", ask=lambda t: True:
             MainWindow._step2_manual_regions(w, method, fused, None, ask)), fused
 
@@ -217,7 +217,7 @@ def test_a_tma_project_whose_slide_cannot_be_told_is_refused_not_run_whole(proje
     K.save(project, d, s)
     freeze, fused = _window(project, monkeypatch, tmp_path, s)
     w = types.SimpleNamespace(_regions_files_present=lambda: True,
-                              _regions_context=lambda: {"project_dir": project, "slide_id": None})
+                              _regions_context=lambda: {"workspace_dir": project, "slide_id": None})
     req, why = MainWindow._step2_manual_regions(w, "stardist_nuclei_expansion", fused, None, lambda t: True)
     assert req is None and "cannot be identified" in why
 
@@ -455,7 +455,7 @@ def test_multiple_roi_guard_uses_formal_save(project, monkeypatch, tmp_path, con
     K.save(project, doc, study)
     freeze, fused = _window(project, monkeypatch, tmp_path, None)
     w = types.SimpleNamespace(_regions_files_present=lambda: True,
-                              _regions_context=lambda: {"project_dir": project, "slide_id": SID})
+                              _regions_context=lambda: {"workspace_dir": project, "slide_id": SID})
     rois = [{"polygon_fullres": None}, {"polygon_fullres": None}]
     result = MainWindow._step2_manual_regions(w, "stardist_nuclei_expansion", fused, rois, lambda _: True)
     if content in ("core", "exclusion"):
@@ -475,7 +475,7 @@ def test_enter_regions_reports_first_of_multiple_rois():
         REGIONS_STEP=5, _current_step=0, _go_to_regions=lambda: None,
         _regions_refused=lambda text: pytest.fail(text),
         _handoff_ready=lambda *args: "ready",
-        _regions_context=lambda: {"handoff_path": "handoff", "handoff_sha256": "hash"},
+        _regions_context=lambda: {"workspace_dir": "workspace", "handoff_path": "handoff", "handoff_sha256": "hash"},
         _stack=types.SimpleNamespace(setCurrentWidget=lambda widget: None),
         _set_step_active=lambda step: None, _regions=page,
         _rois=[{"name": "A"}, {"name": "B"}], _active_roi={"name": "B"})

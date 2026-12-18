@@ -36,7 +36,7 @@ class ShapesMixin:
         if self.cores_editable() and self.cores.study is None and not self.holder.d.get("map_sha256"):
             from ...core.tma.study import study_path
             import os
-            if self.ctx.get("project_dir") and os.path.isfile(study_path(self.ctx["project_dir"])):
+            if self.ctx.get("workspace_dir") and os.path.isfile(study_path(self.ctx["workspace_dir"])):
                 self.say("The TMA study could not be loaded for this slide.")
                 return
             sid = self.edit(D.add_drawn_core, polygon)

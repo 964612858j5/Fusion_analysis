@@ -118,7 +118,7 @@ def test_a2_forward_classifies_and_saves_current_workspace(app, env, monkeypatch
     uid = page.selected
     monkeypatch.setattr(page, "_confirm_forward", lambda *_: True)
     assert page.prepare_for_next_step()
-    saved = K.load_saved(page.ctx["project_dir"])["document"]
+    saved = K.load_saved(page.ctx["workspace_dir"])["document"]
     if workspace == "roi":
         assert saved["exclusions"][uid]["reasons"] == ["other"]
     else:
@@ -150,12 +150,12 @@ def test_a2_forward_cancel_and_workspace_isolation(app, env, monkeypatch):
     before = json.dumps(page.holder.d, sort_keys=True)
     assert not page.prepare_for_next_step()
     assert json.dumps(page.holder.d, sort_keys=True) == before
-    assert "1 unclassified mask(s) from other" in messages[0][0]
+    assert "2 unclassified mask(s) in this workspace" in messages[0][0]
     assert messages[0][1] and "Other unsaved changes" in messages[0][0]
     monkeypatch.setattr(page, "_confirm_forward", lambda *_: True)
     assert page.prepare_for_next_step()
     assert page.holder.d["exclusions"][roi]["reasons"] == ["other"]
-    assert page.holder.d["exclusions"][full]["reasons"] == []
+    assert page.holder.d["exclusions"][full]["reasons"] == ["other"]
     page.shutdown()
 
 
@@ -304,7 +304,7 @@ def test_exclusions_stay_when_the_cores_are_replaced_and_save_with_their_core(ap
     _line(page, (2, 1), (2, 2))
     page.cores.numbering.btn_confirm.click()
     page.btn_save.click()
-    rec = K.load_saved(page.ctx["project_dir"])
+    rec = K.load_saved(page.ctx["workspace_dir"])
     assert rec["complete"], rec["open_issues"]
     links = sorted(bool(e["core_uid"]) for e in rec["exclusions"].values())
     assert links == [False, True]
@@ -406,7 +406,7 @@ def test_revert_to_saved_drops_later_changes_and_a_reopen_keeps_unsaved_work(app
 def test_an_old_locked_version_is_the_starting_point_when_nothing_was_saved(app, env, monkeypatch):
     import os
     page = _page(app, env, monkeypatch)
-    pd = page.ctx["project_dir"]
+    pd = page.ctx["workspace_dir"]
     _open_exclusions(page)
     _square(page, 700, 500, 60)
     page._key("enter")
@@ -422,7 +422,7 @@ def test_an_old_locked_version_is_the_starting_point_when_nothing_was_saved(app,
     from block01.ui.regions.page import RegionsPage
     again = RegionsPage()
     again.set_context(page.ctx)
-    assert len(again.holder.d["exclusions"]) == 1 and not again.holder.read_only
+    assert len(again.holder.d["exclusions"]) == 0 and not again.holder.read_only
     assert again.lbl_saved.text() == "Not saved yet"
     page.shutdown()
 
@@ -574,7 +574,7 @@ def test_last_piece_deletion_keeps_qc_clears_run_and_the_counter_survives_lock(a
     page.holder.d["map_sha256"] = None                                # an exclusions-only lock is enough here
     page.cores.study = None
     page.btn_save.click()
-    assert K.load_saved(page.ctx["project_dir"])["piece_counter"] == counter + 1
+    assert K.load_saved(page.ctx["workspace_dir"])["piece_counter"] == counter + 1
     page._revert_to_saved()                                           # reopened from the Save
     assert D.piece_counter(page.holder.d) == counter + 1
     page.shutdown()
@@ -808,7 +808,7 @@ def test_save_applies_a_pending_transform_first(app, env, monkeypatch):
     page.holder.d["map_sha256"] = None
     page.cores.study = None
     page.btn_save.click()
-    rec = K.load_saved(page.ctx["project_dir"])
+    rec = K.load_saved(page.ctx["workspace_dir"])
     poly = next(iter(rec["exclusions"].values()))["polygon"]
     assert min(q[1] for q in poly) == 690 and page.ctl.transform is None and uid
     page.shutdown()
@@ -1100,12 +1100,12 @@ def test_revert_drops_a_half_drawn_polygon(app, env, monkeypatch):
 def test_an_unchanged_save_registers_nothing_new_and_an_interrupted_one_is_seen(app, env, monkeypatch):
     from block01.core import provenance as prov
     page = _page(app, env, monkeypatch)
-    pd = page.ctx["project_dir"]
+    pd = page.ctx["workspace_dir"]
     page.btn_save.click()
     page.btn_save.click()                                             # nothing changed
     rec = K.load_saved(pd)
     assert rec["save_count"] == 1
-    assert len([e for e in prov.load_entries(pd) if e["kind"] == "regions_layout"]) == 1
+    assert len([e for e in prov.load_entries(prov.find_workspace(pd)[0]) if e["kind"] == "regions_layout"]) == 1
     assert K.table_matches(pd, rec)
     with open(K.table_path(pd), "ab") as f:                          # as if the next Save stopped halfway
         f.write(b"x")
@@ -1796,7 +1796,7 @@ def test_a2_forward_waits_and_rejects_changed_draft(app, env, monkeypatch):
     monkeypatch.setattr(page, "_confirm_forward", changed)
     assert not page.prepare_for_next_step()
     assert not page.holder.d["exclusions"][uid]["reasons"]
-    assert K.load_saved(page.ctx["project_dir"]) is None
+    assert K.load_saved(page.ctx["workspace_dir"]) is None
     page.shutdown()
 
 

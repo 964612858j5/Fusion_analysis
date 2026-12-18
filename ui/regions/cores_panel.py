@@ -48,7 +48,7 @@ class CoresPanel(QWidget, CoresActions):
         self.lbl_info = QLabel("")
         self.lbl_info.setWordWrap(True)
         lay.addWidget(self.lbl_info)
-        self.lbl_roi = QLabel("Cores, numbering and Run are shared across this slide. Only intersecting cores are analysed. With no cores in this ROI, the entire ROI is analysed.")
+        self.lbl_roi = QLabel("Cores, numbering and Run belong to this workspace. Only intersecting cores are analysed. With no cores in this ROI, the entire ROI is analysed.")
         self.lbl_roi.setWordWrap(True)
         self.lbl_roi.setVisible(False)
         lay.addWidget(self.lbl_roi)
@@ -112,6 +112,17 @@ class CoresPanel(QWidget, CoresActions):
     def reset(self):
         self.reset_jobs()
         self.study = self.candidates = None
+        self._scope_kept = None
+        self.reversed = False
+        self._excl_scope = {}
+        self.lbl_info.clear()
+        self.numbering.set_records([])
+        self.numbering.start.setEditText("")
+        self.numbering.end.setEditText("")
+        self.numbering.show_plan(None)
+        self.table.find.clear()
+        self.table.filter.setCurrentIndex(0)
+        self.table.table.clearSelection()
 
     def reset_jobs(self):
         """Results of jobs started before now are dropped when they arrive."""
@@ -123,7 +134,7 @@ class CoresPanel(QWidget, CoresActions):
         from ...core.tma.study import StudyError, load_study
         ctx = self.page.ctx
         try:
-            st = load_study(ctx["project_dir"])
+            st = load_study(ctx["workspace_dir"])
         except StudyError as exc:
             self.say(str(exc))
             st = None
@@ -133,9 +144,9 @@ class CoresPanel(QWidget, CoresActions):
         self.study = st
         self.candidates = None
         if st is not None:
-            n = da.next_version(ctx["project_dir"]) - 1
+            n = da.next_version(ctx["workspace_dir"]) - 1
             if n >= 1:
-                self.candidates = da.load_candidates(ctx["project_dir"], n)
+                self.candidates = da.load_candidates(ctx["workspace_dir"], n)
             self.numbering.set_records([r for r in self.records() if r["occupied"]])
 
     def records(self):
@@ -189,7 +200,7 @@ class CoresPanel(QWidget, CoresActions):
         return ""
 
     def sync_enabled(self, editable):
-        pd = self.page.ctx.get("project_dir")
+        pd = self.page.ctx.get("workspace_dir")
         cores_ok = editable and self.valid_parent()
         self.lbl_roi.setVisible(bool(pd) and not self.page.cores_editable())
         # the words follow the state, the enabled state where it can be done
@@ -584,7 +595,7 @@ class CoresPanel(QWidget, CoresActions):
             page.select(None)
 
     def project_dir(self):
-        return self.page.ctx.get("project_dir")
+        return self.page.ctx.get("workspace_dir")
 
     def basename(self, path):
         return os.path.basename(path or "")

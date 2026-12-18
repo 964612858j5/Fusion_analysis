@@ -110,7 +110,7 @@ def test_the_contract_carries_the_frozen_snapshot_of_the_methods_input(project, 
 def _window(project, study=None, present=True):
     from block01.ui.main_window import MainWindow
     fake = types.SimpleNamespace(_regions_files_present=lambda: present,
-                                 _regions_context=lambda: {"project_dir": project, "slide_id": SID})
+                                 _regions_context=lambda: {"workspace_dir": project, "slide_id": SID})
     fake.call = lambda name, *a: getattr(MainWindow, name)(fake, *a)
     return fake
 
@@ -186,7 +186,7 @@ def test_the_summary_says_when_regions_was_saved_again(project, tmp_path):
     path = A.save_snapshot(str(tmp_path / "regions_nucleus.json"), snap)
     w = _window(project)
     run = {"regions": {"nucleus": {"identity": snap["identity"], "path": path, "cores": 9, "omitted": 0,
-                                   "project_dir": project}}}
+                                   "workspace_dir": project}}}
     assert w.call("_preseg_regions_line", run) == "Regions: 9 cores"
     D.add_exclusion(d, G.circle_polygon(300, 300, 20, SHAPE), ["blur"])
     K.save(project, d, s)

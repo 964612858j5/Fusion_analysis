@@ -160,8 +160,8 @@ def test_the_map_sheet_chosen_afterwards_keeps_the_cores(app, env, monkeypatch, 
     page.cores.bind_single("X1-Y02")
     assert any(c["position_key"] for c in d["cores"].values())
     page.btn_save.click()
-    rec = K.load_saved(page.ctx["project_dir"])
-    assert rec["document"]["map_sha256"] and K.table_matches(page.ctx["project_dir"], rec)
+    rec = K.load_saved(page.ctx["workspace_dir"])
+    assert rec["document"]["map_sha256"] and K.table_matches(page.ctx["workspace_dir"], rec)
     # reopen, draw again: the new piece's id follows piece_counter
     counter = page.holder.d["piece_counter"]
     ctx = page.ctx
@@ -280,7 +280,7 @@ def test_a_save_without_a_map_sheet_analyses_its_cores(app, env, monkeypatch, no
     page = _without_map(app, env, monkeypatch)
     page.edit(D.add_exclusion, [[10, 10], [60, 10], [60, 60], [10, 60]], ["blur"])
     page.btn_save.click()
-    pd, sid = page.ctx["project_dir"], page.ctx["slide_id"]
+    pd, sid = page.ctx["workspace_dir"], page.ctx["slide_id"]
     rec = K.load_saved(pd, sid)
     assert len(rec["document"]["cores"]) == N_CORES and not rec["document"]["map_sha256"]
     snap = A.build_snapshot(pd, sid, seg_channels=["DAPI"])
@@ -418,9 +418,9 @@ def test_hidden_regions_discards_find_when_step0_opens_another_workspace(app, en
                              _load_step0_roi_result=Mock(return_value=True), _a8_follow_workspace=Mock(),
                              _update_next_button=Mock(), _log_step1_layout=Mock())
     MainWindow._on_step0_complete(window, {'roi_dir': str(tmp_path / 'b'), 'opened_workspace': True})
-    before = copy.deepcopy(page.holder.d)
+    assert page.holder is None
     page.cores._detect_done(gen, rec)
-    assert page.holder.d == before and page.cores._gen != gen
+    assert page.holder is None and page.cores._gen != gen
     page.shutdown()
 
 
@@ -447,7 +447,7 @@ def test_roi_independent_attach_explains_whole_slide_run_change(app, env, monkey
                           parent={'bbox_fullres': [0, 400, 350, 700], 'polygon_fullres': None}))
     before = copy.deepcopy(page.holder.d)
     page.cores.choose_map()
-    assert 'whole slide' in page.cores.lbl_info.text() and 'Run' in page.cores.lbl_info.text()
+    assert 'in this workspace' in page.cores.lbl_info.text() and 'Run' in page.cores.lbl_info.text()
     assert not any(state['run'] for state in page.holder.d['positions'].values())
     page.undo()
     assert page.holder.d == before

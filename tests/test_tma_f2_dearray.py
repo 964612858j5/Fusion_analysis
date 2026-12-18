@@ -90,19 +90,22 @@ def project(tmp_path):
     d = tmp_path / "proj"
     d.mkdir()
     (d / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 1}))
-    return str(d)
+    ws = d / "rois" / "full"
+    ws.mkdir(parents=True)
+    (ws / "roi_manifest.json").write_text("{}")
+    return str(ws)
 
 
 def test_candidates_are_saved_versioned_and_registered(project, tmp_path):
     path, _ = _slide(tmp_path)
-    sid = prov.ensure_raw_slide(project, path)
+    sid = prov.ensure_raw_slide(prov.find_workspace(project)[0], path)
     r = da.detect_cores(path, core_diameter_px=D, channel="DAPI", params={"min_core_px": 20})
     one = da.save_candidates(project, r, sid)
     two = da.save_candidates(project, r, sid)
     assert (one["version"], two["version"]) == (1, 2)                  # counts up, nothing overwritten
     back = da.load_candidates(project, 1)
     assert back["candidates"] == r["candidates"] and back["slide_id"] == sid
-    entries = [e for e in prov.load_entries(project) if e["kind"] == "tma_dearray"]
+    entries = [e for e in prov.load_entries(prov.find_workspace(project)[0]) if e["kind"] == "tma_dearray"]
     assert len(entries) == 2                                           # two files, two entries
     assert all(e["depends_on"] == [sid] and e["parameters"]["candidates"] == len(r["candidates"])
                for e in entries)
@@ -194,7 +197,7 @@ def test_a_size_in_micrometres_uses_the_pixel_size(tmp_path):
 
 def test_a_failed_registration_still_saves_and_says_so(project, tmp_path, monkeypatch, capsys):
     path, _ = _slide(tmp_path)
-    sid = prov.ensure_raw_slide(project, path)
+    sid = prov.ensure_raw_slide(prov.find_workspace(project)[0], path)
     r = da.detect_cores(path, core_diameter_px=D, channel="DAPI", params={"min_core_px": 20})
     monkeypatch.setattr(prov, "safe_register", lambda *a, **k: None)
     rec = da.save_candidates(project, r, sid)

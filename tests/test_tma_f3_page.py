@@ -89,7 +89,10 @@ def env(tmp_path, monkeypatch):
     # "New candidates" is a danger confirmation (button restyle plan §3)
     from block01.ui.theme import dialogs as theme_dialogs
     monkeypatch.setattr(theme_dialogs, "confirm_danger", lambda *a, **k: True)
-    ctx = {"project_dir": str(proj), "slide_path": slide, "slide_id": prov.ensure_raw_slide(str(proj), slide),
+    ws = proj / "rois" / "full"
+    ws.mkdir(parents=True)
+    (ws / "roi_manifest.json").write_text("{}")
+    ctx = {"workspace_dir": str(ws), "project_dir": str(proj), "slide_path": slide, "slide_id": prov.ensure_raw_slide(str(proj), slide),
            "shape": (H, W), "pixel_um": (0.5, 0.5), "workspace_id": "full", "handoff_path": "/h.json",
            "handoff_sha256": "ab" * 32, "full_wsi": True, "channel_names": ["DAPI", "CD8"]}
     yield ctx, xlsx
@@ -225,14 +228,14 @@ def test_number_by_line_and_clicks_merge_undo_and_lock(app, env, monkeypatch):
     page._delete_selected()                                           # Delete: the piece is gone
     assert frag not in page.holder.d["pieces"]
     page.btn_save.click()                                             # Save: any time, editing goes on
-    rec = K.load_saved(page.ctx["project_dir"])
+    rec = K.load_saved(page.ctx["workspace_dir"])
     assert rec["save_count"] == 1 and not page.holder.read_only
     assert page.lbl_saved.text().startswith("Saved ")
     key = next(iter(page.holder.d["positions"]))
     page.edit(D.set_run, key, not page.holder.d["positions"][key]["run"])
     assert "unsaved changes" in page.lbl_saved.text()
     page.btn_save.click()
-    assert K.load_saved(page.ctx["project_dir"])["save_count"] == 2 and "unsaved" not in page.lbl_saved.text()
+    assert K.load_saved(page.ctx["workspace_dir"])["save_count"] == 2 and "unsaved" not in page.lbl_saved.text()
     page.shutdown()
 
 
@@ -645,7 +648,7 @@ def test_save_works_before_find_cores_and_lists_it_as_open(app, env, monkeypatch
     page = _page(app, env, monkeypatch, find=False)
     page.cores.btn_map.click()
     page.btn_save.click()                                             # never refused
-    rec = K.load_saved(page.ctx["project_dir"])
+    rec = K.load_saved(page.ctx["workspace_dir"])
     assert rec["document"]["map_sha256"] and rec["open_issues"] and not rec["complete"]
     assert "open" in page.lbl_saved.text()
     assert any("neither bound nor confirmed missing" in issue for issue in rec["open_issues"])
@@ -663,7 +666,7 @@ def test_undo_keeps_the_live_session_and_unreadable_versions_are_refused(app, en
     assert page.holder.d["session"]["handoff_sha256"] == "cd" * 32
     assert any(h["sha256"] == "cd" * 32 for h in page.holder.d["handoffs"].values())
     import os as _os
-    pd = page.ctx["project_dir"]
+    pd = page.ctx["workspace_dir"]
     for name in ("regions.json", "regions_v7.json"):                  # another slide's files
         with open(_os.path.join(pd, "tma", name), "w") as f:
             json.dump({"schema_version": 2, "kind": "regions_layout", "slide_id": "slide_ffffffffffffffff",
@@ -684,7 +687,11 @@ def test_another_workspace_starts_a_fresh_undo_history(app, env, monkeypatch):
     page.ctl.click(*_centre(1, 1))
     page._delete_selected()                                           # a whole-slide core edit
     assert page.holder.can_undo
-    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
+    from pathlib import Path
+    ws = Path(page.ctx["workspace_dir"]).parent / "roi_a"
+    ws.mkdir()
+    (ws / "roi_manifest.json").write_text("{}")
+    page.set_context(dict(page.ctx, workspace_dir=str(ws), full_wsi=False, workspace_id="roi_a"))
     assert not page.holder.can_undo and not page.btn_undo.isEnabled()
     page.shutdown()
 
@@ -790,10 +797,14 @@ def test_a_late_find_cores_result_does_not_touch_an_roi_workspace(app, env, monk
     page = _page(app, env, monkeypatch)
     gen = page.cores._gen
     rec = page.cores.candidates
-    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a"))
+    from pathlib import Path
+    ws = Path(page.ctx["workspace_dir"]).parent / "roi_a"
+    ws.mkdir()
+    (ws / "roi_manifest.json").write_text("{}")
+    page.set_context(dict(page.ctx, workspace_dir=str(ws), full_wsi=False, workspace_id="roi_a"))
     before = json.dumps(page.holder.d["pieces"], sort_keys=True)
     page.cores._detect_done(gen, rec)                                 # the old workspace's job
-    page.cores._detect_done(page.cores._gen, rec)                     # even a current one: ROI is read-only
+    page.cores._detect_done(page.cores._gen, rec)                     # no valid ROI scope, even for current job
     assert json.dumps(page.holder.d["pieces"], sort_keys=True) == before
     assert not page.holder.can_undo
     page.shutdown()
@@ -907,7 +918,7 @@ def test_roi_numbering_preserves_confirmed_missing(app, env, monkeypatch):
     _set_target(page, 'X1-Y01', 'X1-Y01')
     page.cores.confirm_numbering()
     assert page.holder.d['positions'][key]['observed'] == 'missing'
-    assert 'whole-slide' in page.cores.lbl_info.text()
+    assert 'workspace' in page.cores.lbl_info.text()
     page.shutdown()
 
 
@@ -1235,7 +1246,7 @@ def test_roi_sample_edit_is_shared_and_rejects_outside(app, env, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'exec', lambda box: messages.append(box.text()) or QMessageBox.Apply)
     page.cores.edit_cell('position', keys[0], 2, 'ROI correction')
     assert page.holder.d['positions'][keys[0]]['donor_override'] == 'ROI correction'
-    assert 'whole slide' in messages[-1]
+    assert 'workspace' in messages[-1]
     page.cores.edit_cell('position', keys[1], 2, 'Outside')
     assert 'donor_override' not in page.holder.d['positions'][keys[1]]
     assert len(messages) == 1

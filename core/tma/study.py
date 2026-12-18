@@ -1,5 +1,5 @@
 """TMA study record (F1, docs/tma_foundation_application.md §3, §4 F1):
-``<project>/tma/tma_study.json`` ties the slide (its A3 ``slide_id``) to
+``<workspace>/tma/tma_study.json`` ties the slide (its A3 ``slide_id``) to
 one map sheet (file fingerprint + the parsed, checked layout). It is
 registered in the provenance as kind ``tma_map_sheet``.
 
@@ -53,14 +53,18 @@ def create_study(project_dir, slide_path, map_path) -> Dict:
     slide (registers its ``raw_slide`` entry; the project needs its schema
     stamp), write the record and register it. Returns the record."""
     sheet = ms.parse(map_path)
+    workspace_dir = project_dir
+    project_dir, ws = prov.find_workspace(workspace_dir)
+    if not project_dir:
+        raise StudyError("A valid workspace is required")
     slide_id = prov.ensure_raw_slide(project_dir, slide_path)
-    existing = load_study(project_dir)
+    existing = load_study(ws)
     if existing is not None:
         same = (existing.get("slide_id") == slide_id
                 and existing.get("map_sheet", {}).get("sha256") == sheet.sha256)
         if same:
             return existing
-        raise StudyError(f"{study_path(project_dir)}: the project already has a TMA study for "
+        raise StudyError(f"{study_path(ws)}: the workspace already has a TMA study for "
                          f"{existing.get('slide_id')} with map sheet {existing.get('map_sheet', {}).get('sha256', '')[:12]}; "
                          "a different slide or map sheet is not overwritten")
     rec = {
@@ -70,11 +74,11 @@ def create_study(project_dir, slide_path, map_path) -> Dict:
         "slide_path": os.path.abspath(slide_path),
         "map_sheet": sheet.to_dict(),
     }
-    path = study_path(project_dir)
+    path = study_path(ws)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     prov.write_json_atomic(path, rec)
     prov.safe_register(project_dir, "tma_map_sheet", prov.location(project_dir, path), sheet.sha256,
-                       slide_id=slide_id,
+                       workspace_id=os.path.basename(ws), slide_id=slide_id,
                        parameters={"map_sheet_path": sheet.path, "map_sheet_sha256": sheet.sha256,
                                    "block_name": sheet.block_name, "layout": f"{sheet.rows}x{sheet.cols}",
                                    "occupied": len(sheet.occupied())},

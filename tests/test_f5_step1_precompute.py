@@ -27,7 +27,6 @@ def app():
 def _window(project, monkeypatch, calls):
     from block01.core import provenance as prov
     from block01.core.tma import study as st
-    from block01.ui import main_window as mw
     from block01.ui.main_window import MainWindow
     s, d = _finished()
     for key in sorted(d["positions"])[:2]:
@@ -50,7 +49,7 @@ def _window(project, monkeypatch, calls):
         setattr(w, name, types.MethodType(getattr(MainWindow, name), w))
     w._step1_core_key = MainWindow._step1_core_key
     w._compute_step1_core_items = MainWindow._compute_step1_core_items
-    w.step0_output = {"roi_dir": os.path.join(project, "rois", "ws")}
+    w.step0_output = {"roi_dir": project}
     w.loader = types.SimpleNamespace(filepath="/x/slide.qptiff")
     w._regions_files_present = lambda: True
     w._current_step = 1
@@ -58,7 +57,6 @@ def _window(project, monkeypatch, calls):
     w._refresh_core_outlines = lambda which: w.redrawn.append(which)
     w._refresh_tissue_core_outlines = lambda: w.redrawn.append("tissue")
     w._step1_cores_ready.connect(w._on_step1_cores_ready)
-    monkeypatch.setattr(mw.run_store, "project_dir_of", lambda p: project)
     return w, s, d
 
 

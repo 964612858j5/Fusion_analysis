@@ -503,7 +503,7 @@ def register_segmentation_run(run_dir, meta):
             snap = reg.get("snapshot") or {}
             from .regions import lock as RK
             token = (snap.get("regions") or {}).get("content_sha256")
-            aid = lookup(project_dir, "regions_layout", location(project_dir, RK.saved_path(project_dir)),
+            aid = lookup(project_dir, "regions_layout", location(project_dir, RK.saved_path(ws)),
                          token) if token else None
             if aid:
                 deps.append(aid)
@@ -521,7 +521,7 @@ def register_segmentation_run(run_dir, meta):
             run_reg = meta["regions_run"]
             from .regions import lock as RK
             token = run_reg.get("content_sha256")
-            aid = lookup(project_dir, "regions_layout", location(project_dir, RK.saved_path(project_dir)),
+            aid = lookup(project_dir, "regions_layout", location(project_dir, RK.saved_path(ws)),
                          token) if token else None
             if aid:
                 deps.append(aid)
@@ -581,9 +581,10 @@ def register_step4(h5ad_path, job, provenance_record):
             # F4-4: the Regions Save the run's snapshot froze -- by its place
             # and frozen content checksum, as the segmentation run records it
             from .regions import lock as RK
+            _run_project, run_ws = find_workspace(job.run_dir)
             token = reg.get("save_content_sha256")
-            aid = lookup(project_dir, "regions_layout", location(project_dir, RK.saved_path(project_dir)),
-                         token) if token else None
+            aid = lookup(project_dir, "regions_layout", location(project_dir, RK.saved_path(run_ws)),
+                         token) if token and run_ws and _run_project and os.path.realpath(_run_project) == os.path.realpath(project_dir) else None
             if aid:
                 deps.append(aid)
             else:

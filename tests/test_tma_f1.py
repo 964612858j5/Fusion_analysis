@@ -125,7 +125,10 @@ def project(tmp_path):
     slide = tmp_path / "s.ome.tif"
     tifffile.imwrite(str(slide), np.zeros((2, 64, 64), np.uint8), ome=True,
                      metadata={"axes": "CYX", "Channel": {"Name": ["DAPI", "CD8"]}})
-    return str(d), str(slide)
+    ws = d / "rois" / "full"
+    ws.mkdir(parents=True)
+    (ws / "roi_manifest.json").write_text("{}")
+    return str(ws), str(slide)
 
 
 def test_the_study_is_written_registered_and_not_overwritten(project, tmp_path):
@@ -134,7 +137,7 @@ def test_the_study_is_written_registered_and_not_overwritten(project, tmp_path):
     rec = study.create_study(proj, slide, sheet)
     assert rec == study.load_study(proj)
     assert rec["slide_id"].startswith("slide_") and rec["map_sheet"]["rows"] == ROWS
-    kinds = {e["kind"]: e for e in prov.load_entries(proj)}
+    kinds = {e["kind"]: e for e in prov.load_entries(prov.find_workspace(proj)[0])}
     assert kinds["tma_map_sheet"]["token"] == rec["map_sheet"]["sha256"]
     assert kinds["tma_map_sheet"]["slide_id"] == rec["slide_id"]
     assert study.create_study(proj, slide, sheet) == rec               # same inputs: as it is

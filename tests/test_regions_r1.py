@@ -137,7 +137,10 @@ def project(tmp_path):
     p = tmp_path / "proj"
     p.mkdir()
     (p / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 1}))
-    return str(p)
+    ws = p / "rois" / "full"
+    ws.mkdir(parents=True)
+    (ws / "roi_manifest.json").write_text("{}")
+    return str(ws)
 
 
 # ── document and numbering (ported F3 behaviour) ───────────────────────
@@ -235,7 +238,7 @@ def test_unclassified_mask_is_saved_as_open_work_but_has_no_derived_exclusion(pr
     assert pending in rec["document"]["exclusions"] and not rec["exclusions"]
     assert f"exclusion {pending}: no reason" in rec["open_issues"]
     assert not K.exclusion_regions(d) and not display.saved_exclusion_items(d)
-    entry = [e for e in prov.load_entries(project) if e["kind"] == "regions_layout"][-1]
+    entry = [e for e in prov.load_entries(prov.find_workspace(project)[0]) if e["kind"] == "regions_layout"][-1]
     assert entry["parameters"]["exclusions"] == 0
 
 
@@ -285,7 +288,7 @@ def test_save_overwrites_one_result_any_time_lists_what_is_open_and_registers(pr
         g = json.loads(r["geometry"])
         assert r["region_id"] == region_id(SID, "TMA_core", g["bbox_fullres"], g["polygon_fullres"])
     assert key not in {r["position_key"] for r in rows if r["region_id"]}
-    e = [e for e in prov.load_entries(project) if e["kind"] == "regions_layout"]
+    e = [e for e in prov.load_entries(prov.find_workspace(project)[0]) if e["kind"] == "regions_layout"]
     assert len(e) == 1 and e[0]["unresolved_inputs"] == [
         {"role": "step0_handoff", "workspace_id": "ws_full", "path": "/p/rois/ws_full/step0/x.json", "sha256": "22" * 32}]
     N.apply_binding(d, N.plan_binding(d, [a], N.records_by_ids(s, [1])), "single")
@@ -449,7 +452,7 @@ def test_a_workspace_saved_again_keeps_both_handoffs(project):
     D.set_session(d, "ws_a", "/a.json", "bb" * 32)                    # Step0 saved again
     D.add_exclusion(d, G.circle_polygon(700, 700, 40, SHAPE), ["fold"])
     K.save(project, d, None)
-    e = [e for e in prov.load_entries(project) if e["kind"] == "regions_layout"][0]
+    e = [e for e in prov.load_entries(prov.find_workspace(project)[0]) if e["kind"] == "regions_layout"][0]
     assert sorted(h["sha256"] for h in e["unresolved_inputs"]) == ["aa" * 32, "bb" * 32]
     from block01.core.project_identity import region_id
     assert e["operates_on"] == [region_id(SID, "full_wsi", [0, SHAPE[0], 0, SHAPE[1]])]

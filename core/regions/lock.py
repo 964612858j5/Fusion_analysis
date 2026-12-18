@@ -1,8 +1,8 @@
 """Regions files (plan §3; Save instead of Lock, user 2026-10-18).
 
-* ``<project>/tma/regions_draft.json`` -- the working copy, saved
+* ``<workspace>/tma/regions_draft.json`` -- the working copy, saved
   automatically (written atomically): nothing is lost between Saves.
-* ``<project>/tma/regions.json`` -- the result, written by Save at any
+* ``<workspace>/tma/regions.json`` -- the result, written by Save at any
   time and overwritten by the next one (no versions): the regions computed
   from the document (cores, exclusions never clipped) plus the whole
   document itself, so a reopen continues exactly where the user was; and
@@ -208,6 +208,9 @@ def save(project_dir, d: Dict, study: Optional[Dict], channel_names: Optional[Li
     no region."""
     from .. import provenance as prov
     from ..project_identity import region_id
+    root, ws = prov.find_workspace(project_dir)
+    if not root or os.path.realpath(ws) != os.path.realpath(project_dir):
+        raise ValueError("A valid workspace is required")
     issues = open_issues(d, study, channel_names)
     if study is not None and d.get("map_sha256") is None and study.get("map_sheet"):
         issues.insert(0, "the map sheet is chosen but not attached to the cores yet (Find cores, or Attach map sheet)")
@@ -271,19 +274,25 @@ def save(project_dir, d: Dict, study: Optional[Dict], channel_names: Optional[Li
         rec["run_cores"] = sorted(u for u, c in d["cores"].items() if c.get("run", True))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     prov.write_json_atomic(path, rec)
+    project_dir = root
+    from ..tma.study import study_path
+    from ..tma.dearray import candidates_path
     entries = prov.load_entries(project_dir)
     deps = [e["artifact_id"] for e in entries if e["kind"] == "raw_slide" and e["artifact_id"] == d["slide_id"]]
     if d.get("map_sha256"):
         deps += [e["artifact_id"] for e in entries
-                 if e["kind"] == "tma_map_sheet" and e.get("token") == d["map_sha256"]][-1:]
-        deps += [e["artifact_id"] for e in entries if e["kind"] == "tma_dearray"
-                 and e.get("parameters", {}).get("version") == d.get("candidates_version")][-1:]
+                 if e["kind"] == "tma_map_sheet" and e.get("token") == d["map_sha256"]
+                 and prov._same_location(e.get("location") or {}, prov.location(project_dir, study_path(ws)))][-1:]
+    deps += [e["artifact_id"] for e in entries if e["kind"] == "tma_dearray"
+             and e.get("parameters", {}).get("version") == d.get("candidates_version")
+             and d.get("candidates_version") is not None
+             and prov._same_location(e.get("location") or {}, prov.location(project_dir, candidates_path(ws, d["candidates_version"])))][-1:]
     unresolved = [{"role": "step0_handoff", "workspace_id": h["workspace_id"], "path": h["path"],
                    "sha256": h["sha256"]} for _k, h in sorted(d["handoffs"].items())]
     whole = region_id(d["slide_id"], "full_wsi", [0, shape[0], 0, shape[1]])   # the document covers the slide
     token = content                               # the content, not the save time: an unchanged Save registers nothing new
     aid = prov.safe_register(project_dir, "regions_layout", prov.location(project_dir, path), token,
-                             slide_id=d["slide_id"], depends_on=deps, operates_on=[whole],
+                             workspace_id=os.path.basename(ws), slide_id=d["slide_id"], depends_on=deps, operates_on=[whole],
                              unresolved_inputs=unresolved,
                              parameters={"save_count": count, "scope": "full_wsi", "complete": not issues,
                                          "open_issues": len(issues), "cores": len(cores_out),

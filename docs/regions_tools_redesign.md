@@ -379,7 +379,7 @@
 - Exclusions 中可对多个未分类 mask 和可转换 core piece 一次勾原因，一步撤销；混选时已有正式 exclusion 的属性保留，ROI core 不转换；只读 core 或多选正式 exclusion 时原因框禁用。编号释放或进入复核须确认；清空最后原因仍沿用原生 mask 和 core 来源各自的恢复规则。
 
 ### 11.5 前进与保存
-- 仅 Regions → Step1 / Step2 检查当前工作区创建的未分类 mask：确认后整片转未编号 core，ROI 转 Other，并正式 Save；其他工作区只提示数量。存在其他草稿改动时单独列出类别，须确认一起保存；Find cores 进行中须等待；确认期间草稿变化则停留并重新确认。对象清单使用画布标签并放在详情中；取消或保存失败停留原页。
+- 仅 Regions → Step1 / Step2 检查当前独立文档中的全部未分类 mask：确认后整片转未编号 core，ROI 转 Other，并正式 Save。存在其他草稿改动时单独列出类别，须确认一起保存；Find cores 进行中须等待；确认期间草稿变化则停留并重新确认。对象清单使用画布标签并放在详情中；取消或保存失败停留原页。
 
 ### 11.6 下游与验收
 - 未分类 mask 保持既有下游过滤，确认分类后才生效；不改变旧文档、schema 或冻结快照。Windows 真机须核对三种工作区绘制、跨页 Line 和只读 core、批量分类与撤销、Attach 和编号、工作区隔离、保存确认、实际下游叠图与交互流畅度；自动测试不能代替实际像素验收。
@@ -388,31 +388,31 @@
 
 This section supersedes conflicting ROI read-only and numbering restrictions in §11.1–11.3 and §11.6, and conflicting earlier F4, map-less cores, colours and Step2 exclusions descriptions. Other scientific and display rules remain in force.
 
-### 12.1 Shared annotations and independent domains
+### 12.1 Workspace annotations and independent domains
 
-All workspaces of a slide share its Regions document, cores, map, numbering, Run, QC and exclusions. Each workspace decides its own analysis domain from the latest formal Save. The full-slide decision remains as before.
+Each workspace has its own Regions draft and formal result, cores, map, candidates, numbering, Run, QC and exclusions under its own tma directory. Switching workspaces flushes the old draft and loads the target independently. Step1 and Step2 use the current workspace’s formal Save; another workspace cannot change its analysis domain.
 
 ### 12.2 ROI operations
 
 ROI workspaces permit Choose / Attach map, Find, numbering and Run for intersecting objects. Remove number and Confirm number are available on an eligible core's context menu. A position held by a core outside the ROI cannot be rebound or exchanged there. Delete removes selected pieces of an intersecting core without a dialog, checking an unowned piece on its own; out-of-scope pieces remain with a status message. Core geometry, merging, QC, missing and restricted conversions remain protected; read-only documents remain read-only.
 
-Until multi-ROI support is complete, Regions reports that it uses the first ROI. Step2 refuses multiple ROI inputs if the slide's latest formal Regions Save contains any core or classified exclusion; separate workspaces can be used. Multiple ROI runs without such Regions content remain available.
+Until multi-ROI support is complete, Regions reports that it uses the first ROI. Step2 refuses multiple ROI inputs if the current workspace's latest formal Regions Save contains any core or classified exclusion; separate workspaces can be used. Multiple ROI runs without such Regions content remain available.
 
 ### 12.3 Find and Attach
 
-ROI Find uses the document's exact candidate version when present, filters by actual intersection and appends complete outlines without replacing shared annotations. Duplicate candidates and conflicting outlines are skipped. A first Attach to an existing study is confirmed as a slide-wide change and performed together with the append as one undoable edit; cancellation or no additions leaves the draft unchanged.
+ROI Find uses the document's exact candidate version when present, filters by actual intersection and appends complete outlines without replacing this workspace’s annotations. Duplicate candidates and conflicting outlines are skipped. A first Attach to an existing study is confirmed as a workspace-wide change and performed together with the append as one undoable edit; cancellation or no additions leaves the draft unchanged.
 
 ### 12.4 Analysis and identity
 
-An ROI with a saved intersecting core uses `tma` with a map or `cores` without one; without an intersecting core it uses the ordinary `roi` domain. Intersection uses filled pixels, independent of numbering and Run. An ROI with cores but no eligible or selected core does not fall back to the whole ROI. A full slide is the normalized parent with no polygon and the full slide bounding box. Existing identity rules include the parent and selected scientific inputs; frozen snapshots are not recomputed.
+An ROI with a saved intersecting core uses `tma` with a map or `cores` without one; without an intersecting core it uses the ordinary `roi` domain. Intersection uses filled pixels, independent of numbering and Run. An ROI with cores but no eligible or selected core does not fall back to the whole ROI. A full slide is the normalized parent with no polygon and the full slide bounding box. The current workspace’s formal result determines the domain. Existing identity rules include the parent and selected scientific inputs; frozen snapshots are not recomputed.
 
 ### 12.5 Saving and historical runs
 
-A2's unclassified-mask and forward confirmation boundaries are unchanged. Unsaved Find, numbering and Run edits do not enter downstream analysis until Save. Existing frozen runs and exports remain unchanged.
+A2's unclassified-mask and forward confirmation boundaries are unchanged. Unsaved Find, numbering and Run edits do not enter downstream analysis until Save. Step0 Save as creates a new workspace whose Regions start empty, using the existing Step0 recalculation behavior. Existing frozen runs and exports remain unchanged; Step3 and Step4 follow their selected run snapshots.
 
 ### 12.6 Compatibility and acceptance
 
-A previously blocked old ROI with no intersecting core can now run as an ordinary ROI, even when another region has cores. A partially intersecting core retains the existing complete core area meaning. On Windows, validate a synthetic TMA/tonsil slide, old projects, inherited numbering and Run, Find and first Attach including undo, restrictions, A2, Step1–Step4 outputs and actual displayed pixels and responsiveness.
+D13 applies: no old-path fallback or migration. A partially intersecting core retains the existing complete core area meaning. Validate independent synthetic workspaces, switching and draft recovery, Find and Attach, Step1–Step4 outputs, historical runs, actual pixels and responsiveness.
 
 
 ## 13. B block — core outlines, Line highlighting and labels
@@ -443,7 +443,7 @@ Clearing the last reason retains the existing behavior: a
 core-origin exclusion restores its core (refused in an ROI), while a hand-drawn
 exclusion becomes an unclassified mask.
 Bound, occupied positions permit confirmed Donor and Sample overrides, also in
-an ROI for intersecting cores. Overrides belong to the shared position, preserve
+an ROI for intersecting cores. Overrides belong to the current workspace’s position, preserve
 the original map and schema version, and affect future saved results; historical
 snapshots retain their values. An existing Sample cannot be actively cleared,
 except to restore an originally empty map value. Replacing whole-slide Find

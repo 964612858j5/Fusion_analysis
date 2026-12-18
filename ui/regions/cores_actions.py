@@ -32,7 +32,7 @@ class CoresActions:
             self.say("; ".join(plan["problems"]))
             return
         if any(c["kind"] == "record_held" and not self.in_scope(c["core"], probe) for c in plan["conflicts"]):
-            self.say("A number is held outside this ROI; use the whole-slide workspace.")
+            self.say("A number is held outside this ROI; edit the number within this workspace.")
             return
         if self._missing_targets(plan):
             return
@@ -65,7 +65,7 @@ class CoresActions:
         if not self.page.cores_editable() and any(
                 self.page.holder.d["positions"].get(p["record"]["position_key"], {}).get("observed") == "missing"
                 for p in plan["pairs"]):
-            self.say("This position is confirmed missing; use the whole-slide workspace.")
+            self.say("This position is confirmed missing; edit the number within this workspace.")
             return True
         return False
 
@@ -200,7 +200,7 @@ class CoresActions:
             message += "\nThe override will be removed.\n"
         if field == "donor" and original and original in orig.get("spot_slide", ""):
             message += "\nThe original spot annotation still contains the original donor.\n"
-        message += ("\nThis change applies to the whole slide. The original Excel map sheet remains unchanged. "
+        message += ("\nThis change applies to this workspace. The original Excel map sheet remains unchanged. "
                     "Existing analyses and exports will not be updated. Save Regions to use this value in future analyses.")
         box = QMessageBox(page)
         box.setWindowTitle("Edit sample information")
@@ -244,7 +244,7 @@ class CoresActions:
             return
         held = [c for c in plan["conflicts"] if c["kind"] == "record_held"]
         if any(not self.in_scope(c["core"]) for c in held):
-            self.say("This number is held outside this ROI; use the whole-slide workspace.")
+            self.say("This number is held outside this ROI; edit the number within this workspace.")
             return
         own = page.holder.d["cores"].get(plan["pairs"][0]["core"] or "", {}).get("position_key")
         exclusion = page.holder.d["exclusions"].get(obj)
@@ -429,7 +429,7 @@ class CoresActions:
             if not path:
                 return
             try:
-                create_study(page.ctx["project_dir"], page.ctx["slide_path"], path)
+                create_study(page.ctx["workspace_dir"], page.ctx["slide_path"], path)
             except (MapSheetError, StudyError, ValueError) as exc:
                 QMessageBox.warning(page, "Map sheet", str(exc))
                 return
@@ -440,7 +440,7 @@ class CoresActions:
             if page.holder.revision != revision:
                 message = f"Map sheet attached to the {len(page.holder.d['cores'])} core(s) found: number them."
                 if not page.cores_editable():
-                    message += " Existing cores across the whole slide now use position Run settings, initially off."
+                    message += " Existing cores in this workspace now use position Run settings, initially off."
                 self.say(message)
         page.refresh()
 
@@ -458,7 +458,7 @@ class CoresActions:
             from ...core.tma import dearray
             try:
                 version = int(h.d["candidates_version"])
-                rec = dearray.load_candidates(page.ctx["project_dir"], version)
+                rec = dearray.load_candidates(page.ctx["workspace_dir"], version)
                 if int(rec["version"]) != version or rec.get("slide_id") != page.ctx["slide_id"]:
                     raise ValueError("candidate version or slide does not match")
             except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -472,7 +472,7 @@ class CoresActions:
         self._detecting = True
         self.say("Finding cores…")
         page.refresh()
-        w = workers.keep(workers.DetectWorker(self._gen, page.ctx["project_dir"], page.ctx["slide_path"],
+        w = workers.keep(workers.DetectWorker(self._gen, page.ctx["workspace_dir"], page.ctx["slide_path"],
                                               page.ctx["slide_id"], kw))
         w.done.connect(self._detect_done)
         w.failed.connect(self._detect_failed)
@@ -492,7 +492,7 @@ class CoresActions:
             if h is None or h.read_only or not page.ctx.get("parent"):
                 page.refresh()
                 return
-            if self.study is None and os.path.isfile(study_path(page.ctx["project_dir"])):
+            if self.study is None and os.path.isfile(study_path(page.ctx["workspace_dir"])):
                 self.say("The TMA study could not be loaded for this slide.")
                 page.refresh()
                 return
@@ -509,7 +509,7 @@ class CoresActions:
                 page.refresh()
                 return
             if self.study is not None and not h.d.get("map_sha256"):
-                summary += "\nAttach the map to the entire slide: existing cores in all ROIs will use position Run settings."
+                summary += "\nAttach the map in this workspace: existing cores will use position Run settings."
             revision = h.revision
             if QMessageBox.question(page, "Append candidates", summary + "\n\nContinue?") != QMessageBox.Yes:
                 page.refresh()

@@ -41,7 +41,7 @@ def _map_less_save(project, n=3, ticked=None):
 def _random(project, monkeypatch):
     from block01.ui.main_window import MainWindow
     w = types.SimpleNamespace(_regions_files_present=lambda: True,
-                              _regions_context=lambda: {"project_dir": project, "slide_id": SID})
+                              _regions_context=lambda: {"workspace_dir": project, "slide_id": SID})
     from block01.core.tma import study as st
     monkeypatch.setattr(st, "load_study", lambda pd: None)
     return lambda roi=None: MainWindow._random_patch_cores(w, roi)

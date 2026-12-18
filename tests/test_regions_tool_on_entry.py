@@ -17,6 +17,10 @@ def test_coming_back_to_regions_starts_on_select_click(app, monkeypatch, tmp_pat
     monkeypatch.setattr(QtWidgets.QMessageBox, "information", staticmethod(lambda *a, **k: None))
     monkeypatch.setattr(QtWidgets.QMessageBox, "warning", staticmethod(lambda *a, **k: None))
     rig = _window(app, monkeypatch, tmp_path)
+    ws = tmp_path / 'project' / 'rois' / 'full'
+    ws.mkdir(parents=True)
+    (ws / 'roi_manifest.json').write_text('{}')
+    rig.w.step0_output['roi_dir'] = str(ws)
     try:
         _enter_regions(rig)
         page = rig.w._regions

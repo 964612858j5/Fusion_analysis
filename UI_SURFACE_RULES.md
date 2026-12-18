@@ -525,7 +525,9 @@ row, and the duplicate Tissue Preview button in the step bar.
   workspace; the `▾` joined to its right holds one item, `Save as new
   workspace`. A Save whose analysis region differs from the open workspace's
   asks first: `Save as new workspace` (default) / `Overwrite this workspace`
-  / Cancel.
+  / Cancel. Ordinary new workspaces and Step0 Save as start with empty Regions.
+  Save as is offered only in Step0 and retains the existing new-workspace
+  and Step0 recalculation behavior.
 * **Step4 while it computes** (block A6 G4) -- every control of the page is
   disabled except `⏹ Stop`, and each gets its own state back afterwards.
   The Batch dialog's Close during a run stops the current sample, waits for
@@ -562,7 +564,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   study, the saved line (`Saved hh:mm · n open · unsaved changes`; its
   tooltip lists what is still open), `Revert to saved` and `Save` (user
   2026-10-18: Save at any time, never refused for unfinished work, including unclassified masks listed as non-blocking open issues, one
-  result per slide replaced by each Save; no versions, no lock); left tabs `Channels` (the one channel dock with
+  result per workspace replaced by each Save; no versions, no lock); left tabs `Channels` (the one channel dock with
   display-only rows, as Step2's: Regions has its OWN ticks and current
   channel, seeded once per dataset from Step1's current ticks; a tick only
   shows -- every ticked channel at full strength in Overlay -- and never
@@ -582,7 +584,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   the core table has one search box and editable Position cells for numbering
   and Custom, and one tri-state `Select all` for visible Run rows. Bound
   positions allow Donor / Sample edits after confirmation; overrides apply
-  to the whole slide, enter later analyses only after Save, and do not alter
+  to the current workspace, enter later analyses only after Save, and do not alter
   historical results or the original map. In an ROI these edits are limited
   to intersecting bound cores. Formal exclusions are numbered with Start =
   End and Confirm, then set a Custom label in the core row. A core-origin
@@ -643,8 +645,9 @@ row, and the duplicate Tissue Preview button in the step bar.
   appear only for a valid pairing. Transform previews move the core label.
   Outside an ROI, cores remain yellow and retain their outlines and labels.
 
-  **ROI-TMA ruling (2026-12-17):** The same slide shares one Regions document,
-  map, numbering and Run settings across workspaces. In an ROI, Choose / Attach
+  **ROI-TMA ruling (2026-12-17):** Each workspace has its own Regions document, map, candidates,
+  numbering and Run settings. Step1 and Step2 use that workspace’s formal
+  result; content in another workspace cannot change its analysis domain. In an ROI, Choose / Attach
   map, Find, numbering and Run are available for intersecting objects; the
   piece menu permits Remove number and Confirm number. Geometry, QC and
   missing remain restricted, and a number held outside the ROI cannot be

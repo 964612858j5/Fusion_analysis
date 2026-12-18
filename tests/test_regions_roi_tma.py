@@ -55,13 +55,16 @@ def test_baseline_project_with_a_core_elsewhere_now_runs_roi(tmp_path):
     project_dir = tmp_path / "legacy"
     project_dir.mkdir()
     (project_dir / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 1}))
+    ws = project_dir / "rois" / "full"
+    ws.mkdir(parents=True)
+    (ws / "roi_manifest.json").write_text("{}")
     doc = D.new_document(SID, SHAPE)
     D.add_drawn_core(doc, G.circle_polygon(200, 200, 80, SHAPE))
     for core in doc["cores"].values():
         core.pop("run", None)  # legacy documents lacked this field
-    K.save(str(project_dir), doc, None)
+    K.save(str(ws), doc, None)
     parent = {"bbox_fullres": [800, 1000, 900, 1100], "polygon_fullres": None}
-    snapshot = A.build_snapshot(str(project_dir), SID, ["DAPI"], parent=parent)
+    snapshot = A.build_snapshot(str(ws), SID, ["DAPI"], parent=parent)
     assert snapshot["mode"] == "roi" and not snapshot["cores"]
 
 
@@ -90,7 +93,7 @@ def test_map_roi_and_tonsil_share_a_saved_document(project, tmp_path, monkeypatc
     monkeypatch.setattr(tile_tissue, "fused_region", lambda _: (box[0], "s", "DAPI"))
     monkeypatch.setattr(study_module, "load_study", lambda _: study)
     window = types.SimpleNamespace(_regions_files_present=lambda: True,
-                                   _regions_context=lambda: {"project_dir": project, "slide_id": SID})
+                                   _regions_context=lambda: {"workspace_dir": project, "slide_id": SID})
     def freeze():
         return MainWindow._step2_manual_regions(window, "stardist_nuclei_expansion", str(run / "fused.zarr"),
                                                 None, lambda _: True)
@@ -127,7 +130,7 @@ def test_two_rois_share_a_save_but_not_an_analysis_domain(project, tmp_path, mon
     box = [parent_a["bbox_fullres"]]
     monkeypatch.setattr(tile_tissue, "fused_region", lambda _: (box[0], "s", "DAPI"))
     window = types.SimpleNamespace(_regions_files_present=lambda: True,
-                                   _regions_context=lambda: {"project_dir": project, "slide_id": SID})
+                                   _regions_context=lambda: {"workspace_dir": project, "slide_id": SID})
     def freeze():
         return MainWindow._step2_manual_regions(window, "stardist_nuclei_expansion", str(run / "fused.zarr"),
                                                 None, lambda _: True)

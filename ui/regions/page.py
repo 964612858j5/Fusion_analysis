@@ -10,11 +10,13 @@ a `StepFrame` page between Step0 and Step1.
   third resident Step1 mount (`mount.RegionsViewerHost`, built by the
   window) with the overlay above it.
 
-One document per slide (`core.regions`), one draft, one undo history.
+One document per workspace (`core.regions`), one draft, one undo history.
 The window only wires: `set_context`, `jump_box`, `intensity_requested`.
 """
 
 from __future__ import annotations
+
+import os
 
 from ...qt import QtWidgets
 from ...qt.QtCore import Qt, QTimer, Signal
@@ -258,39 +260,41 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         # (the user's item 3, 2026-11-12); a half-drawn shape goes with it
         self.ctl.set_tool("select")
         self._show_tool()
-        key = (ctx.get("project_dir"), ctx.get("slide_id"))
-        if key == (self.ctx.get("project_dir"), self.ctx.get("slide_id")) and self.holder is not None:
+        key = (os.path.realpath(ctx["workspace_dir"]) if ctx.get("workspace_dir") else None, ctx.get("slide_id"))
+        old = (os.path.realpath(self.ctx["workspace_dir"]) if self.ctx.get("workspace_dir") else None,
+               self.ctx.get("slide_id"))
+        if key == old and self.holder is not None:
             moved = (ctx.get("workspace_id"), ctx.get("full_wsi"), ctx.get("parent")) != (
                 self.ctx.get("workspace_id"), self.ctx.get("full_wsi"), self.ctx.get("parent"))
-            self.ctx = dict(ctx)
             if moved:
-                self.cores.reset_jobs()               # a late Find cores result of the old workspace is dropped
+                self.cores.reset_jobs()
             if moved and not self.holder.read_only:
-                # another workspace: the undo history stays with the one it was
-                # made in (an ROI workspace must not undo whole-slide core edits)
                 self.flush_draft()
                 was_saved = self._saved_mark() == self._saved_at_mark
                 self.holder = DraftHolder(self.holder.d, autosave=lambda _d: self._save_timer.start())
-                if was_saved:                         # the same document in a new holder: still saved
+                if was_saved:
                     self._saved_at_mark = self._saved_mark()
+            self.ctx = dict(ctx)
             self._apply_session()
             self.refresh()
             return
+        if self.ctl.busy() or self.ctl.pressed:
+            self.ctl.abort_gesture()
         self.flush_draft()
         self.ctx = dict(ctx)
         self.holder, self.selection = None, []
         self._saved_info = self._saved_at_mark = None
         self.ctl.cancel()
         self.cores.reset()
-        if ctx.get("project_dir") and ctx.get("slide_id"):
+        self.exclusions.lbl_info.clear()
+        if ctx.get("workspace_dir") and ctx.get("slide_id"):
             self._load()
         self.refresh()
 
     def _load(self):
-        from ...core.regions import migrate as M
         self.cores.load_study()
         try:
-            draft = M.migrate_draft(self.ctx["project_dir"], self.shape(), self.ctx["slide_id"])
+            draft = K.load_draft(self.ctx["workspace_dir"], self.ctx["slide_id"])
         except D.RegionsError as exc:
             self.say(str(exc))
             return
@@ -299,7 +303,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
             return
         self._open_draft(draft)                   # the working copy: unsaved changes may be in it
         try:
-            rec = K.load_saved(self.ctx["project_dir"], self.ctx["slide_id"])
+            rec = K.load_saved(self.ctx["workspace_dir"], self.ctx["slide_id"])
         except (D.RegionsError, ValueError, OSError):
             rec = None
         if rec is not None:                       # unsaved unless the working copy is the Save itself
@@ -315,7 +319,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self.flush_draft()
         self.holder = DraftHolder(d, autosave=lambda _d: self._save_timer.start())
         self._apply_session()
-        K.save_draft(self.ctx["project_dir"], d)
+        K.save_draft(self.ctx["workspace_dir"], d)
 
     def flush_draft(self):
         if self._save_timer.isActive():
@@ -326,8 +330,12 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         if self.holder is not None and self.holder.dragging:
             self._save_timer.start()
             return
-        if self.holder is not None and not self.holder.read_only and self.ctx.get("project_dir"):
-            K.save_draft(self.ctx["project_dir"], self.holder.d)
+        if self.holder is not None and not self.holder.read_only and self.ctx.get("workspace_dir"):
+            try:
+                K.save_draft(self.ctx["workspace_dir"], self.holder.d)
+            except Exception:
+                self._save_timer.start()
+                raise
 
     # ── helpers the tools and panels use ──
     def shape(self):
@@ -605,7 +613,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self.btn_merge.setEnabled(why is None)
         self.btn_merge.setToolTip(("Merge / Subtract the selected masks" if masks else "Merge the selected pieces into one core") + (f" ({why})" if why else ""))
         self._sync_undo()
-        self.btn_save.setEnabled(editable and bool(self.ctx.get("project_dir")))
+        self.btn_save.setEnabled(editable and bool(self.ctx.get("workspace_dir")))
         self.btn_revert.setEnabled(editable and self._saved_info is not None)
         self.cores.sync_enabled(editable)
 

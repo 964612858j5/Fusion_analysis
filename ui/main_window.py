@@ -2181,16 +2181,19 @@ class MainWindow(QMainWindow):
         `_regions_context` gives for them, without opening the slide.
         GUI thread only: `ensure_raw_slide` may register the slide."""
         ctx = getattr(self, "step0_output", None) or {}
-        pd = run_store.project_dir_of(str(ctx.get("roi_dir") or "") or ctx.get("output_dir") or "")
+        from ..core import provenance as prov
+        roi = str(ctx.get("roi_dir") or "")
+        pd, ws = prov.find_workspace(roi) if roi else (None, None)
+        if ws and os.path.realpath(ws) != os.path.realpath(roi):
+            pd, ws = None, None
         slide = str(getattr(getattr(self, "loader", None), "filepath", "") or "")
         if not pd or not slide:
-            return pd, slide, None
-        from ..core import provenance as prov
+            return ws, slide, None
         try:
-            return pd, slide, prov.ensure_raw_slide(pd, slide)
+            return ws, slide, prov.ensure_raw_slide(pd, slide)
         except Exception as exc:                            # noqa: BLE001
             print(f"[TMA cores] the slide cannot be identified ({exc})")
-            return pd, slide, None
+            return ws, slide, None
 
     def _step1_core_parent(self):
         roi = self.__dict__.get("_active_roi") or None
@@ -2328,7 +2331,7 @@ class MainWindow(QMainWindow):
             return None, ""
         t0 = time.perf_counter()
         ctx = self._regions_context()
-        pd, sid = ctx.get("project_dir"), ctx.get("slide_id")
+        pd, sid = ctx.get("workspace_dir"), ctx.get("slide_id")
         try:
             study = load_study(pd) if pd else None
         except StudyError as exc:
@@ -4016,7 +4019,7 @@ class MainWindow(QMainWindow):
         """
         regions_page = self.__dict__.get("_regions")
         if regions_page is not None:
-            regions_page.cores.reset_jobs()
+            regions_page.set_context({})
         # a patch chosen in Regions for the OLD workspace's first Step1 entry
         # (§13.10) is that workspace's, not the next one's
         self.__dict__.pop("_rm_patch_after_restore", None)
@@ -4115,10 +4118,11 @@ class MainWindow(QMainWindow):
         incoming = dict(payload or {})
         previous_roi = str((self.step0_output or {}).get("roi_dir") or "")
         incoming_roi = str(incoming.get("roi_dir") or "")
-        if (previous_roi and incoming_roi and
-                os.path.realpath(previous_roi) != os.path.realpath(incoming_roi) and
-                self.__dict__.get("_regions") is not None):
-            self._regions.cores.reset_jobs()
+        if previous_roi and incoming_roi and os.path.realpath(previous_roi) != os.path.realpath(incoming_roi):
+            if self.__dict__.get("_regions") is not None:
+                self._regions.set_context({})
+            self._step1_cores_held = None
+            self._step1_cores_seq = int(self.__dict__.get("_step1_cores_seq", 0)) + 1
         self.step0_output = incoming
         self.loader = self.step0_output.get("loader")
         OME_TIFF_FILE = self.step0_output.get("ome_tiff_path", OME_TIFF_FILE)
@@ -6135,22 +6139,29 @@ class MainWindow(QMainWindow):
         # every edit against its hash, and an empty one would register an
         # input nobody can verify (docs/v17_small_review_items_plan.md §4.1).
         context = self._regions_context()
+        if not context.get("workspace_dir"):
+            self._regions_refused("Save Step0 or open a workspace before opening Regions.")
+            return
         if not context.get("handoff_path") or not context.get("handoff_sha256"):
             self._regions_refused(
                 "Step0's handoff file could not be read"
                 + (f" ({context['handoff_path']})" if context.get("handoff_path") else "")
                 + ". Save Step0 again, then open Regions.")
             return
-        if self._current_step == 1:
-            self._stop_all_loaders()
-        self._stack.setCurrentWidget(self._regions)
-        self._set_step_active(self.REGIONS_STEP)
         rois = self.__dict__.get("_rois") or []
         if len(rois) > 1:
             name = self._active_roi.get("name") or "ROI_1"
             message = f"This workspace has {len(rois)} ROIs; Regions works on the editing ROI ({name}) for now."
             context["regions_roi_notice"] = message
-        self._regions.set_context(context)
+        try:
+            self._regions.set_context(context)
+        except OSError as exc:
+            self._regions_refused(f"The Regions draft has not been written ({exc}). Check the disk and try again.")
+            return
+        if self._current_step == 1:
+            self._stop_all_loaders()
+        self._stack.setCurrentWidget(self._regions)
+        self._set_step_active(self.REGIONS_STEP)
         if len(rois) > 1:
             self._regions.say(message)
 
@@ -6164,8 +6175,11 @@ class MainWindow(QMainWindow):
         ctx = self.step0_output or {}
         slide = str(getattr(self.loader, "filepath", "") or "")
         roi_dir = str(ctx.get("roi_dir") or "")
-        project = run_store.project_dir_of(roi_dir or ctx.get("output_dir") or "")
-        out = {"project_dir": project, "slide_path": slide, "workspace_id": os.path.basename(roi_dir.rstrip("/")),
+        from ..core import provenance as prov
+        project, workspace = prov.find_workspace(roi_dir) if roi_dir else (None, None)
+        if workspace and os.path.realpath(workspace) != os.path.realpath(roi_dir):
+            project, workspace = None, None
+        out = {"project_dir": project, "workspace_dir": workspace, "slide_path": slide, "workspace_id": os.path.basename(roi_dir.rstrip("/")),
                "handoff_path": str(ctx.get("step0_manifest_path") or ""), "handoff_sha256": "",
                "channel_names": list(getattr(self.loader, "ch_map", {}) or {})}
         try:
@@ -6991,7 +7005,8 @@ class MainWindow(QMainWindow):
         source = {"pixel_key": key, "pixel_identity": identity,
                   "correct_run": ident.get("correct_run"),
                   "manifest_path": ident.get("manifest_path"),
-                  "raw_ome_path": ident.get("raw_ome_path")}
+                  "raw_ome_path": ident.get("raw_ome_path"),
+                  "workspace_dir": self._rm_roi_dir()}
         return key, source, manifest
 
     def _on_preseg_run(self):
@@ -7067,10 +7082,10 @@ class MainWindow(QMainWindow):
             from ..core.regions import analysis as RA
             rdir = new_dir or preseg_run.run_dir(self._preseg_runs_root(), run_id)
             for kind, snap in regions.items():
-                pd_ = snap.pop("_project_dir", "")
+                pd_ = snap.pop("_workspace_dir", "")
                 path = RA.save_snapshot(os.path.join(rdir, f"regions_{kind}.json"), snap)
                 regions[kind] = {"identity": snap["identity"], "path": path, "cores": len(snap["cores"]),
-                                 "project_dir": pd_,
+                                 "workspace_dir": pd_,
                                  "omitted": len([o for o in snap["omitted"] if o["reason"] != "not_ticked"])}
             outside = self._patches_outside_regions(patches, path)
             if outside:
@@ -7129,7 +7144,7 @@ class MainWindow(QMainWindow):
         if not self._regions_files_present():
             return None, ""                       # no Regions here: the old flow, nothing read or written
         ctx = self._regions_context()
-        pd, sid = ctx.get("project_dir"), ctx.get("slide_id")
+        pd, sid = ctx.get("workspace_dir"), ctx.get("slide_id")
         if not pd or not sid:
             return None, ""
         try:
@@ -7156,7 +7171,7 @@ class MainWindow(QMainWindow):
             try:
                 out[kind] = RA.build_snapshot(pd, sid, preseg_input.seg_channels(entry["method"], fcfg),
                                               study=study, parent=parent)
-                out[kind]["_project_dir"] = pd        # where it came from (not part of its identity)
+                out[kind]["_workspace_dir"] = pd        # where it came from (not part of its identity)
             except RegionsError as exc:
                 omitted = getattr(exc, "omitted", None)
                 if omitted:
@@ -7177,8 +7192,12 @@ class MainWindow(QMainWindow):
         from ..core.regions import lock as RK
         from ..core.tma.study import study_path
         ctx = getattr(self, "step0_output", None) or {}
-        pd = run_store.project_dir_of(str(ctx.get("roi_dir") or "") or ctx.get("output_dir") or "")
-        return bool(pd) and (os.path.isfile(RK.saved_path(pd)) or os.path.isfile(study_path(pd)))
+        from ..core import provenance as prov
+        roi = str(ctx.get("roi_dir") or "")
+        _project, ws = prov.find_workspace(roi) if roi else (None, None)
+        if ws and os.path.realpath(ws) != os.path.realpath(roi):
+            ws = None
+        return bool(ws) and (os.path.isfile(RK.saved_path(ws)) or os.path.isfile(study_path(ws)))
 
     def _patches_outside_regions(self, patches, snapshot_path):
         """Names of the patches holding no selected-core pixel (reported,
@@ -7202,7 +7221,7 @@ class MainWindow(QMainWindow):
         try:
             from ..core.regions import lock as RK
             frozen = MainWindow._json_field_by_stat(self, e["path"], lambda d: d["regions"]["content_sha256"])
-            now = MainWindow._json_field_by_stat(self, RK.saved_path(e["project_dir"]),
+            now = MainWindow._json_field_by_stat(self, RK.saved_path(e["workspace_dir"]),
                                                  lambda d: d.get("content_sha256"))
             if now != frozen:
                 text += " · a newer Regions Save exists"
@@ -7237,7 +7256,7 @@ class MainWindow(QMainWindow):
         if not self._regions_files_present():
             return None, None, ""
         ctx = self._regions_context()
-        pd, sid = ctx.get("project_dir"), ctx.get("slide_id")
+        pd, sid = ctx.get("workspace_dir"), ctx.get("slide_id")
         if not pd or not sid:
             return None, None, ""
         parent = ({"region_id": None, "bbox_fullres": roi["bbox_fullres"],
@@ -7265,6 +7284,10 @@ class MainWindow(QMainWindow):
         (block PA-2; only the current run is looked at -- ruling 2026-10-05)."""
         prev, records = self._preseg_run, self._preseg_records or {}
         if prev is None:
+            return {}
+        old_ws = (prev.get("source") or {}).get("workspace_dir")
+        new_ws = (source or {}).get("workspace_dir")
+        if not old_ws or not new_ws or os.path.realpath(old_ws) != os.path.realpath(new_ws):
             return {}
         identity = (source or {}).get("pixel_identity")
         fhash = (snapshot or {}).get("hash")

@@ -35,7 +35,7 @@ docs/v17_find_cores_without_map_plan.md §3.1): a rough foreground at about
 median of the pieces' equivalent diameters.
 
 Pixels are read through `OmeTiffSource` (the PixelSource contract). The
-candidate list is saved as ``<project>/tma/dearray_candidates_v<n>.json``
+candidate list is saved as ``<workspace>/tma/dearray_candidates_v<n>.json``
 (n counts up, nothing is overwritten) and registered as provenance kind
 ``tma_dearray``.
 
@@ -427,17 +427,21 @@ def save_candidates(project_dir, result: Dict, slide_id: str) -> Dict:
     ``artifact_id`` (None when the provenance did not take it) is in the
     returned record only, not in the file, which is written first."""
     from .. import provenance as prov
-    version = next_version(project_dir)
+    workspace_dir = project_dir
+    project_dir, ws = prov.find_workspace(workspace_dir)
+    if not project_dir:
+        raise ValueError("A valid workspace is required")
+    version = next_version(ws)
     rec = dict(result, version=version, slide_id=slide_id,
                created_at=datetime.now().isoformat(timespec="seconds"))
-    path = candidates_path(project_dir, version)
+    path = candidates_path(ws, version)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):                                   # never overwrite
         raise FileExistsError(path)
     prov.write_json_atomic(path, rec)
     token = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     aid = prov.safe_register(project_dir, "tma_dearray", prov.location(project_dir, path), token,
-                       slide_id=slide_id, depends_on=[slide_id],
+                       workspace_id=os.path.basename(ws), slide_id=slide_id, depends_on=[slide_id],
                        parameters={"version": version, "level": result["level"], "channel": result["channel"],
                                    "core_diameter_px": result["core_diameter_px"],
                                    "candidates": len(result["candidates"]), "params": result["params"]},

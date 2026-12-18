@@ -38,7 +38,7 @@ def _img_local_rect(x0=5, x1=25, y0=10, y1=30, shape=(64, 64)):
 def test_popup_constructs_offscreen(app):
     p = _mk(app)
     assert p is not None
-    assert p.windowTitle().startswith("Tissue Preview")
+    assert p.windowTitle() == "Tissue Navigator"
 
 
 # ── 2. show / hide ───────────────────────────────────────────────────────────
@@ -239,7 +239,7 @@ def test_toolbar_minimize_button_removed(app):
     # no push-buttons left in the header bar
     assert p._bar.findChildren(QtWidgets.QPushButton) == []
     # the real header content remains
-    assert "Tissue Preview" in p._bar_label.text()
+    assert "Tissue Navigator" in p._bar_label.text()
     # collapse-to-bar API still callable (no _btn_min crash)
     p.minimize_to_bar()
     assert p.is_minimized() is True

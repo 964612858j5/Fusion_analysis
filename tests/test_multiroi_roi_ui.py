@@ -29,9 +29,15 @@ def test_step0_blocks_follow_click_rules_and_outline(app, tmp_path, monkeypatch)
         page.overview.set_rois_and_patches(rois, [], full_wsi_mode=False)
         w._sync_step0_roi_blocks()
         strip = page._roi_strip
-        assert page._view_box.layout().itemAt(1).widget() is strip
-        assert len(strip.buttons) == len(strip.delete_buttons) == 3
-        assert all(not button.isCheckable() for button in strip.buttons)
+        assert strip.parentWidget() is page._view_toolbar.parentWidget()
+        assert strip.parentWidget().layout().itemAt(strip.parentWidget().layout().count() - 1).widget() is strip
+        assert strip.parentWidget() is not None
+        assert [b.text() for b in strip.buttons] == ['R1', 'R2', 'R3']
+        assert all(b.isCheckable() and (b.width(), b.height()) == (42, 22) for b in strip.buttons)
+        assert not any(b.text() == '×' for b in strip.findChildren(QtWidgets.QPushButton))
+        assert all(b.isChecked() for b in strip.buttons)
+        assert 'border:2px solid #111111' in strip.buttons[0].styleSheet()
+        assert '#61afef' in strip.buttons[0].styleSheet()
         ids = [w._roi_id(r) for r in rois]
         assert w._step0_active_roi_id == ids[0]
         strip.buttons[1].click()
@@ -68,51 +74,11 @@ def test_single_block_can_close_and_reopen(app, tmp_path, monkeypatch):
         w.close()
 
 
-def test_full_wsi_hides_strip(app):
-    strip = RoiStrip(deletable=True)
+def test_full_wsi_has_disabled_menu(app):
+    strip = RoiStrip()
     strip.rebuild([], [], -1)
-    assert strip.isHidden()
-
-
-def test_delete_confirmation_and_busy_guard(app, tmp_path, monkeypatch):
-    from block01.ui.theme import dialogs
-    w = _window(app, tmp_path, monkeypatch, n_patches=0)
-    try:
-        page = w._step0
-        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={"axes": "CYX"})
-        rois = _rois()
-        page.overview.set_rois_and_patches(rois, [], full_wsi_mode=False)
-        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
-        w._sync_step0_roi_blocks()
-        calls = []
-        monkeypatch.setattr(dialogs, "confirm_danger", lambda *a, **k: calls.append(a) or False)
-        page._roi_strip.delete_buttons[1].click()
-        assert len(page.overview._rois) == 3 and len(calls) == 1
-        page.deletion_blocker = lambda: "busy"
-        page._roi_strip.delete_buttons[1].click()
-        assert len(page.overview._rois) == 3 and len(calls) == 1
-    finally:
-        w.close()
-
-
-def test_delete_current_moves_to_next_open(app, tmp_path, monkeypatch):
-    from block01.ui.theme import dialogs
-    w = _window(app, tmp_path, monkeypatch, n_patches=0)
-    try:
-        page = w._step0
-        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={"axes": "CYX"})
-        rois = _rois()
-        page.overview.set_rois_and_patches(rois, [], full_wsi_mode=False)
-        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
-        w._sync_step0_roi_blocks()
-        ids = [w._roi_id(r) for r in rois]
-        page._roi_strip.buttons[1].click()
-        monkeypatch.setattr(dialogs, "confirm_danger", lambda *a, **k: True)
-        page._roi_strip.delete_buttons[1].click()
-        assert [r['name'] for r in page.overview._rois] == ['A', 'C']
-        assert w._step0_active_roi_id == ids[2]
-    finally:
-        w.close()
+    assert not strip.menu_button.isEnabled()
+    assert strip.menu_button.toolTip() == 'No ROIs yet'
 
 
 def test_step1_blocks_share_selection_and_do_not_commit_parameters(app, tmp_path, monkeypatch):
@@ -127,25 +93,35 @@ def test_step1_blocks_share_selection_and_do_not_commit_parameters(app, tmp_path
         w._active_roi = rois[0]
         w._refresh_roi_strip()
         snapshot = dict(w._test_snapshot["value"])
-        w._roi_strip.buttons[1].click()
+        assert w._roi_strip.parentWidget() is w._patch_strip.holder().parentWidget()
+        assert w._step1_patch_row.itemAt(w._step1_patch_row.count() - 1).widget() is w._roi_strip
+        w._roi_strip.menu_actions[1].trigger()
         assert w._active_roi is rois[1]
         assert w._step0_active_roi_id == w._roi_id(rois[1])
         assert w._test_snapshot["value"] == snapshot
         w._roi_strip.buttons[1].click()
         assert w._active_roi is rois[2]
         assert w._roi_id(rois[1]) in w._disabled_region_ids
+        assert not w._roi_strip.menu_actions[1].isChecked()
+        assert not w._roi_strip.buttons[1].isChecked()
     finally:
         w.close()
 
 
-def test_long_names_fit_and_scroll(app):
-    strip = RoiStrip(deletable=True)
-    strip.resize(180, 40)
-    strip.rebuild([{'name': 'A very long ROI name number ' + str(i)} for i in range(5)], [True] * 5, 0)
+def test_menu_lists_all_and_caps_inline_buttons(app):
+    strip = RoiStrip()
+    rois = [{'name': f'A long ROI name {i}', 'color': '#abcdef'} for i in range(10)]
+    strip.rebuild(rois, [True, False] + [True] * 8, 0)
     strip.show()
     app.processEvents()
-    assert strip.buttons[0].width() >= strip.buttons[0].fontMetrics().horizontalAdvance(strip.buttons[0].text()) + 14
-    assert strip.horizontalScrollBar().maximum() > 0
+    assert [b.text() for b in strip.buttons] == [f'R{i}' for i in range(1, 8)]
+    assert [a.text() for a in strip.menu_actions] == [f'R{i+1}  {r["name"]}' for i, r in enumerate(rois)]
+    assert strip.buttons[1].toolTip() == rois[1]['name']
+    assert not strip.buttons[1].isChecked() and not strip.menu_actions[1].isChecked()
+    chosen = []
+    strip.chosen.connect(chosen.append)
+    strip.menu_actions[9].trigger()
+    assert chosen == [9]
     strip.close()
 
 
@@ -161,30 +137,6 @@ def test_new_unsaved_roi_remains_current(app, tmp_path, monkeypatch):
         w._active_roi = w._rois[0]
         page._roi_strip.buttons[2].click()
         assert w._step0_active_roi_id == w._roi_id(rois[2])
-    finally:
-        w.close()
-
-
-def test_deleted_closed_roi_can_be_redrawn_open(app, tmp_path, monkeypatch):
-    from block01.ui.theme import dialogs
-    w = _window(app, tmp_path, monkeypatch, n_patches=0)
-    try:
-        page = w._step0
-        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={'axes': 'CYX'})
-        rois = _rois()
-        page.overview.set_rois_and_patches(rois, [], full_wsi_mode=False)
-        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
-        w._sync_step0_roi_blocks()
-        rid = w._roi_id(rois[1])
-        page._roi_strip.buttons[1].click()
-        page._roi_strip.buttons[1].click()
-        assert rid in w._disabled_region_ids
-        monkeypatch.setattr(dialogs, 'confirm_danger', lambda *a, **k: True)
-        page._roi_strip.delete_buttons[1].click()
-        assert rid not in w._disabled_region_ids
-        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
-        w._sync_step0_roi_blocks()
-        assert rid not in w._disabled_region_ids
     finally:
         w.close()
 
@@ -226,7 +178,7 @@ def test_full_wsi_handoff_keeps_full_slide_active(app, tmp_path, monkeypatch):
         assert w.step0_done
         assert w._active_roi is not None
         assert (w._active_roi.get('type') or w._active_roi.get('analysis_region_type')) == 'full_wsi'
-        assert page._roi_strip.isHidden() and w._roi_strip.isHidden()
+        assert not page._roi_strip.menu_button.isEnabled() and not w._roi_strip.menu_button.isEnabled()
     finally:
         w.close()
 
@@ -246,7 +198,7 @@ def test_dataset_commit_clears_stale_blocks_and_outlines(app, tmp_path, monkeypa
         page.ome_path = str(new_slide)
         page._roi_model.adopt(rois=[], patches=[], full_wsi_mode=False)
         w._on_step0_dataset_committed({'gen': w._dataset_gen_seen + 1, 'ome_path': str(new_slide)})
-        assert page._roi_strip.isHidden()
+        assert not page._roi_strip.menu_button.isEnabled()
         assert not page.overview._v2_roi_outline.items
         assert w._step0_active_roi_id is None
     finally:
@@ -308,7 +260,7 @@ def test_first_save_transfers_switches_and_current_roi(app, tmp_path, monkeypatc
         page._roi_context_sig = None
         page._roi_model.adopt(rois=[], patches=[], full_wsi_mode=False)
         w._sync_step0_roi_blocks()
-        assert page._roi_strip.isHidden() and not w._disabled_region_ids
+        assert not page._roi_strip.menu_button.isEnabled() and not w._disabled_region_ids
         page.overview.set_rois_and_patches(rois, patches, False)
         page._roi_model.adopt(rois=rois, patches=patches, full_wsi_mode=False)
         w._sync_step0_roi_blocks()

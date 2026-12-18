@@ -935,7 +935,7 @@ class MainWindow(QMainWindow):
         # Step0's name and Step0's look (user ruling, 2026-09-23).
         self._btn_step1_tissue_nav = QPushButton("Tissue Navigator")
         self._btn_step1_tissue_nav.setToolTip(
-            "Open the shared Tissue Preview. One window for the whole "
+            "Open the shared Tissue Navigator. One window for the whole "
             "session: the same ROI and patches, and the picture follows "
             "whichever step you are in.")
         theme.adopt(self._btn_step1_tissue_nav, self._step0._btn_tissue_nav)
@@ -1212,7 +1212,6 @@ class MainWindow(QMainWindow):
         # The frame's tool row (block A1b S1): a fixed height, the same in
         # every step, so the viewer under it starts on the same line.
         self._step1_tool_row = page1_w.tool_row(pl, sel_row)
-        pl.insertWidget(1, self._roi_strip)
         # The session/handoff buttons join THIS row, at its right end (user
         # ruling, 2026-09-23); they are added below, where they are built.
         self._step1_patch_row = sel_row
@@ -1263,6 +1262,7 @@ class MainWindow(QMainWindow):
         )
         btn_update.clicked.connect(self._force_update_all)
         status_row.addWidget(btn_update)
+        status_row.addWidget(self._roi_strip, 1)
         self.prev_gv = pg.GraphicsLayoutWidget()
         self.prev_gv.setBackground("#111")
         self.prev_gv.setMinimumSize(300, 280)

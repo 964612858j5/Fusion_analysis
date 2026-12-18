@@ -727,7 +727,7 @@ def test_save_reports_only_channels_in_real_correction_result(app, tmp_path, mon
         monkeypatch.setattr(sp.QMessageBox, 'information', lambda parent, title, text: messages.append((title, text)))
         monkeypatch.setattr(sp.QMessageBox, 'question', lambda *a, **k: pytest.fail('unexpected confirmation'))
         page._save_and_continue()
-        expected = 'Saved!\ntophat: CD20, CD3' if all_corrected else 'Saved!\ntophat: CD3'
+        expected = 'Saved!\nFull slide\ntophat: CD20, CD3' if all_corrected else 'Saved!\nFull slide\ntophat: CD3'
         assert messages[-1] == ('Step0', expected)
     finally:
         page.close()

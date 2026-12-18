@@ -1644,6 +1644,7 @@ class OverviewPanel(QWidget):
         self._mid_pan_steps = 0
 
         self.gview.viewport().installEventFilter(self)
+        self.gview.installEventFilter(self)
         self.gview.scene().sigMouseClicked.connect(self._on_overview_click)
 
         # Temp rect for patch drag
@@ -1668,30 +1669,6 @@ class OverviewPanel(QWidget):
         rc = QVBoxLayout(self._roi_ctrl)
         rc.setContentsMargins(0, 0, 0, 0)
         rc.setSpacing(2)
-
-        roi_row = QHBoxLayout()
-        roi_row.addWidget(QLabel("ROI name:"))
-        self._roi_name_edit = QtWidgets.QLineEdit("ROI_1")
-        self._roi_name_edit.setFixedWidth(72)
-        self._roi_name_edit.setStyleSheet("font-size:11px;")
-        roi_row.addWidget(self._roi_name_edit)
-
-        btn_close = QPushButton("✓ Close (Enter)")
-        theme_widgets.button(btn_close, "panel", "font-size:10px;padding:2px 5px;")
-        btn_close.clicked.connect(self._finish_roi)
-        roi_row.addWidget(btn_close)
-
-        btn_undo = QPushButton("Z Undo")
-        theme_widgets.button(btn_undo, "panel", "font-size:10px;padding:2px 5px;")
-        btn_undo.clicked.connect(self._undo_vertex)
-        roi_row.addWidget(btn_undo)
-
-        btn_del_roi = QPushButton("D Del ROI")
-        theme_widgets.button(btn_del_roi, "danger", "font-size:10px;padding:2px 5px;")
-        btn_del_roi.clicked.connect(self._delete_last_roi)
-        roi_row.addWidget(btn_del_roi)
-        roi_row.addStretch()
-        rc.addLayout(roi_row)
 
         sl_row = QHBoxLayout()
         for label, slot, role in [
@@ -2403,11 +2380,16 @@ class OverviewPanel(QWidget):
         self.vb.addItem(self._cur_preview)
 
     def _finish_roi(self):
+        def refuse(message):
+            self._cur_pts.clear()
+            self._redraw_cur_polygon()
+            self._show_notice(f"{message} The drawing was cleared.")
+
         if not self._roi_create_allowed:
-            self._show_notice("Drawing a new ROI is not available in this step.")
+            refuse("Drawing a new ROI is not available in this step.")
             return
         if len(self._cur_pts) < 3:
-            self._show_notice("⚠ ROI needs at least 3 vertices")
+            refuse("⚠ ROI needs at least 3 vertices.")
             return
         poly_fullres = [(int(c * self.ds), int(r * self.ds))
                         for c, r in self._cur_pts]
@@ -2415,19 +2397,17 @@ class OverviewPanel(QWidget):
         ys_fr = [p[1] for p in poly_fullres]
         if (max(0, min(xs_fr)) >= min(self.full_w, max(xs_fr)) or
                 max(0, min(ys_fr)) >= min(self.full_h, max(ys_fr))):
-            self._show_notice("⚠ ROI needs a non-empty bounding box")
+            refuse("⚠ ROI needs a non-empty bounding box.")
             return
         if roi_group_overlaps([*self._rois, {"polygon_fullres": poly_fullres}]):
-            self._show_notice("ROIs cannot overlap. Draw it beside the other ROI.")
+            refuse("ROIs cannot overlap.")
             return
         # 自动生成默认名，保证不重名
-        base = self._roi_name_edit.text().strip() or f"ROI_{len(self._rois)+1}"
         existing = {r["name"] for r in self._rois}
-        name = base
-        suffix = 2
-        while name in existing:
-            name = f"{base}_{suffix}"
-            suffix += 1
+        number = len(self._rois) + 1
+        while f"ROI_{number}" in existing:
+            number += 1
+        name = f"ROI_{number}"
         idx   = len(self._rois)
         color = ROI_COLORS[idx % len(ROI_COLORS)]
 
@@ -2468,10 +2448,6 @@ class OverviewPanel(QWidget):
 
         self._cur_pts.clear()
         self._redraw_cur_polygon()
-
-        # Advance default name
-        next_n = len(self._rois) + 1
-        self._roi_name_edit.setText(f"ROI_{next_n}")
 
         self._update_info()
         self._refresh_hint()
@@ -4092,10 +4068,10 @@ class OverviewPanel(QWidget):
             return None
 
     def eventFilter(self, obj, event):
-        if obj is not self._mid_pan_viewport():
-            return super().eventFilter(obj, event)
-
         t = event.type()
+        if obj is not self._mid_pan_viewport() and not (
+                obj is self.gview and t == QtCore.QEvent.KeyPress):
+            return super().eventFilter(obj, event)
 
         # A held middle drag must not survive the viewport going away from
         # under it: an application that keeps a mouse grab on a hidden or
@@ -4298,7 +4274,7 @@ class OverviewPanel(QWidget):
                     self._redraw_cur_polygon()
                     return True
                 elif event.button() == Qt.RightButton:
-                    if len(self._cur_pts) >= 3:
+                    if self._cur_pts:
                         self._finish_roi()
                     return True
 

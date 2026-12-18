@@ -533,7 +533,7 @@ def test_no_patch_without_correction_gives_a_correction_message_not_patch_error(
     page._save_and_continue()
 
     assert messages
-    assert messages[-1] == ("Step0", "Saved!")
+    assert messages[-1] == ("Step0", "Saved!\nFull slide")
 
 
 def _prepare_no_patch_intensity_save(page, monkeypatch):

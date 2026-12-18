@@ -29,15 +29,13 @@ def test_strip_controls_and_style(app, rois):
     assert seen == [1]
     strip.buttons[2].click()
     assert seen == [1, 2]
-    assert all(not b.isCheckable() for b in strip.buttons)
-    assert strip.height() == STEP1_PATCH_BTN_H
-    assert strip.row.spacing() == STEP1_PATCH_BTN_SPACING
+    assert all(b.isCheckable() for b in strip.buttons)
+    assert strip.layout().spacing() == STEP1_PATCH_BTN_SPACING
     assert all(b.height() == STEP1_PATCH_BTN_H for b in strip.buttons)
-    assert not strip.isHidden()
     strip.rebuild(rois[:1], [True], 0)
-    assert not strip.isHidden()
+    assert strip.menu_button.isEnabled()
     strip.rebuild([], [], -1)
-    assert strip.isHidden()
+    assert not strip.menu_button.isEnabled()
 
 
 def test_switches_persist_and_follow_order(app, tmp_path, rois):

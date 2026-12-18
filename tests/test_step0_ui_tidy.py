@@ -62,10 +62,10 @@ def test_save_messages_and_groups(app, monkeypatch):
         assert messages[-1] == ('No changes', 'No changes. Nothing saved.')
         monkeypatch.setattr(page, '_records', lambda *args: {'user_adjusted': {'CD3', 'CD8'}})
         page._show_step0_saved({'CD3': 'tophat', 'CD20': 'cucim', 'CD8': 'original'})
-        assert messages[-1] == ('Step0', 'Saved!\nremap: CD3, CD8\ntophat: CD3\ncucim: CD20')
+        assert messages[-1] == ('Step0', 'Saved!\nFull slide\nremap: CD3, CD8\ntophat: CD3\ncucim: CD20')
         monkeypatch.setattr(page, '_records', lambda *args: {'user_adjusted': set()})
         page._show_step0_saved({})
-        assert messages[-1] == ('Step0', 'Saved!')
+        assert messages[-1] == ('Step0', 'Saved!\nFull slide')
     finally:
         page.close()
 
@@ -138,7 +138,8 @@ def test_notice_clears_after_successful_roi_and_patch(app):
         panel._cur_pts = [(10, 10), (100, 10)]
         panel._finish_roi()
         assert 'at least 3' in panel.hint.text()
-        panel._cur_pts.append((100, 100))
+        assert panel._cur_pts == []
+        panel._cur_pts = [(10, 10), (100, 10), (100, 100)]
         panel._finish_roi()
         assert 'at least 3' not in panel.hint.text()
         panel._set_mode('patch')

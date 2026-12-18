@@ -60,7 +60,7 @@ class TissueNavigatorPopup(QtWidgets.QWidget):
             | Qt.WindowCloseButtonHint
             | floating_on_top_hint(),
         )
-        self.setWindowTitle("Tissue Preview / ROI Navigator")
+        self.setWindowTitle("Tissue Navigator")
         self.setMinimumWidth(280)
         self.resize(360, 420)
 
@@ -85,7 +85,7 @@ class TissueNavigatorPopup(QtWidgets.QWidget):
         bar_lay = QtWidgets.QHBoxLayout(self._bar)
         bar_lay.setContentsMargins(4, 2, 4, 2)
         bar_lay.setSpacing(6)
-        self._bar_label = QtWidgets.QLabel("Tissue Preview")
+        self._bar_label = QtWidgets.QLabel("Tissue Navigator")
         self._bar_label.setStyleSheet("color:#cdd;font-size:10px;")
         bar_lay.addWidget(self._bar_label, stretch=1)
         outer.addWidget(self._bar)
@@ -390,7 +390,7 @@ class TissueNavigatorPopup(QtWidgets.QWidget):
         mode = "Full WSI (no ROI drawn)" if self.is_full_wsi_mode() else "ROI"
         view = "Current View" if self._viewport_rect is not None else "—"
         self._bar_label.setText(
-            f"Tissue Preview | {mode} | ROI: {self.roi_count()} | {view}")
+            f"Tissue Navigator | {mode} | ROI: {self.roi_count()} | {view}")
 
     # ── viewport rectangle API (viewer-compatible; image-local pixels) ───
     def set_viewport_rect(self, rect):

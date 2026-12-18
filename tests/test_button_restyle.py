@@ -113,8 +113,7 @@ def test_tissue_navigator_buttons_take_their_roles_and_keep_their_size(app, them
     panel = ovp.OverviewPanel(_Loader(), "DAPI", lazy=True)
     try:
         by_text = {b.text(): b for b in panel.findChildren(QtWidgets.QPushButton)}
-        want = {"✓ Close (Enter)": ("panel", "#6bcb77"), "Z Undo": ("panel", "#ffd93d"),
-                "📂 Load ROIs": ("panel", "#4d96ff"), "D Del ROI": ("danger", "#c44"),
+        want = {"📂 Load ROIs": ("panel", "#4d96ff"),
                 "✕ Clear ROIs": ("danger", "#c44")}
         for text, (role, old) in want.items():
             _is(by_text[text], role, "font-size:10px;padding:2px 5px;")

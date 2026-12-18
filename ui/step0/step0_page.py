@@ -693,7 +693,7 @@ class Step0Page(QWidget):
         # 2026-09-23): `Tissue Navigator`, no icon; Step1 copies this style.
         self._btn_tissue_nav = QPushButton("Tissue Navigator")
         self._btn_tissue_nav.setToolTip(
-            "Show/hide the floating Tissue Preview / ROI Navigator popup.")
+            "Show/hide the floating Tissue Navigator popup.")
         theme.role(self._btn_tissue_nav, "outline")
         self._btn_tissue_nav.setStyleSheet(
             "QPushButton{font-size:10px;padding:2px 8px;border-width:1px;border-style:solid;}")
@@ -1560,11 +1560,10 @@ class Step0Page(QWidget):
         frame.right_tabs.addTab(self._view_box, "Viewer")
         row = QHBoxLayout()
         row.addWidget(self._view_toolbar)
-        frame.tool_row(self._view_box.layout(), row)
         from ..roi_strip import RoiStrip
-        self._roi_strip = RoiStrip(self, deletable=True)
-        self._view_box.layout().insertWidget(1, self._roi_strip)
-        self._roi_strip.deleted.connect(self._delete_roi_from_strip)
+        self._roi_strip = RoiStrip(self)
+        row.addWidget(self._roi_strip, 1)
+        frame.tool_row(self._view_box.layout(), row)
         frame.bottom_layout.addWidget(self._decision_box)
         frame.bottom_layout.addStretch(1)
         save_pair = QHBoxLayout()
@@ -1841,6 +1840,9 @@ class Step0Page(QWidget):
         # What the label says about the SOURCE, kept apart from the hidden-
         # layer hint that `_update_full_source_label` may append to it.
         self._full_source_base_text = "—"
+        # The caption gives way first when the row is short (it is cut, not
+        # the patch blocks pushed into each other); the full text is its tooltip.
+        self._full_source_lbl.setMinimumWidth(1)
         bar.addWidget(self._full_source_lbl)
         bar.addStretch(1)
         self._view_toolbar = bar_widget
@@ -2019,6 +2021,7 @@ class Step0Page(QWidget):
         elif hidden:
             base += f"   ({hidden[0]} hidden)"
         lbl.setText(base)
+        lbl.setToolTip(base)
 
     def _full_image_nucleus_args(self):
         """The nucleus overlay's construction arguments, or `{}` when this
@@ -5753,8 +5756,7 @@ class Step0Page(QWidget):
             elif reason in ("superseded", "stale_revision_confirmed"):
                 pass          # a newer revision is already being written
             else:
-                self._set_geometry_status(
-                    "Patch geometry staged for the next Step0 Save.")
+                self._clear_geometry_status()
             return
         self._geometry_persist_state = "failed"
         if reason == "roi_changed":
@@ -6940,14 +6942,6 @@ class Step0Page(QWidget):
             ov._set_mode(None)
             return
         if mode == "roi":
-            # 自动生成下一个不重名的默认ROI名，写入输入框，不弹对话框
-            existing = {r["name"] for r in ov._rois}
-            n = len(ov._rois) + 1
-            next_name = f"ROI_{n}"
-            while next_name in existing:
-                n += 1
-                next_name = f"ROI_{n}"
-            ov._roi_name_edit.setText(next_name)
             ov._set_mode("roi")
         else:
             ov._set_mode("patch")
@@ -6982,20 +6976,6 @@ class Step0Page(QWidget):
             return
         idxs = sorted(getattr(self, '_roi_selected_indices', []), reverse=True)
         self._delete_rois_by_index(idxs)
-
-    def _delete_roi_from_strip(self, index):
-        blocker = getattr(self, "deletion_blocker", None)
-        reason = blocker() if callable(blocker) else None
-        if reason:
-            self._set_geometry_status("⚠ " + str(reason))
-            return
-        if not self.overview._roi_delete_allowed or not 0 <= index < len(self.overview._rois):
-            return
-        roi = self.overview._rois[index]
-        count = sum(p.get("roi_idx") == index for p in self.overview._patches)
-        from ..theme.dialogs import confirm_danger
-        if confirm_danger(self, "Delete ROI", f"Delete {roi.get('name', 'ROI')} and its {count} patches?"):
-            self._delete_rois_by_index([index])
 
     def _delete_rois_by_index(self, idxs):
         callback = getattr(self, "roi_blocks_deleting", None)
@@ -7051,13 +7031,6 @@ class Step0Page(QWidget):
         self._drawing_overview()._refresh_hint()
 
     def _begin_add_roi(self):
-        existing = {r["name"] for r in self.overview._rois}
-        n = len(self.overview._rois) + 1
-        next_name = f"ROI_{n}"
-        while next_name in existing:
-            n += 1
-            next_name = f"ROI_{n}"
-        self.overview._roi_name_edit.setText(next_name)
         self.overview._set_mode("roi")
 
     def _delete_selected_roi(self):
@@ -12662,7 +12635,8 @@ class Step0Page(QWidget):
 
     def _show_step0_saved(self, decisions):
         adjusted = self._records(STEP0_TABLE)["user_adjusted"]
-        lines = ["Saved!"]
+        region = "Full slide" if self._is_full_wsi_mode() else f"ROIs: {len(self.rois)}"
+        lines = ["Saved!", region]
         for label, channels in (("remap", sorted(adjusted)),
                                 ("tophat", sorted(ch for ch, method in (decisions or {}).items() if method == "tophat")),
                                 ("cucim", sorted(ch for ch, method in (decisions or {}).items() if method == "cucim"))):

@@ -307,7 +307,8 @@ def test_a_refused_save_writes_nothing(app, tmp_path, monkeypatch):
         _preseg_selection_valid=lambda: (True, ""),
         _preseg_step1_dir=lambda: str(tmp_path / "step1"),
         _preseg_runs_root=lambda: str(tmp_path / "step1"),     # block RM
-        search=types.SimpleNamespace(_method_combo=types.SimpleNamespace(currentData=lambda: None)))
+        search=types.SimpleNamespace(_method_combo=types.SimpleNamespace(currentData=lambda: None)),
+        _rois=[], _enabled_rois=lambda: [])          # M2a: Generate first checks the enabled ROIs
     w._preseg_segmentation_config = lambda: mw.MainWindow._preseg_segmentation_config(w)
     w._save_allowed = lambda: mw.MainWindow._save_allowed(w)
     mw.MainWindow._save(w)

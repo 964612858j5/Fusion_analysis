@@ -478,9 +478,10 @@ def test_enter_regions_reports_first_of_multiple_rois():
         _regions_context=lambda: {"handoff_path": "handoff", "handoff_sha256": "hash"},
         _stack=types.SimpleNamespace(setCurrentWidget=lambda widget: None),
         _set_step_active=lambda step: None, _regions=page,
-        _rois=[{"name": "A"}, {"name": "B"}])
+        _rois=[{"name": "A"}, {"name": "B"}], _active_roi={"name": "B"})
     MainWindow._go_to_regions(window)
-    assert messages == ["This workspace has 2 ROIs; Regions works on the first one (A) for now."]
+    # M2a: Regions follows the ROI being edited (the strip's choice), not the first
+    assert messages == ["This workspace has 2 ROIs; Regions works on the editing ROI (B) for now."]
 
 
 def test_fuse_item_preserves_full_named_roi_in_multiple_inputs(monkeypatch, tmp_path):

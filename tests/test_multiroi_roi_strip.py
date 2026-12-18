@@ -1,0 +1,375 @@
+"""M2a ROI switches, editing selection and workspace persistence."""
+from types import SimpleNamespace
+import json
+import pytest
+from block01.qt import QtWidgets
+from block01.ui.roi_strip import RoiStrip
+from block01.ui.patch_strip import STEP1_PATCH_BTN_H, STEP1_PATCH_BTN_SPACING
+from block01.ui.main_window import MainWindow
+from block01.core.project_identity import region_id_of_roi
+
+
+@pytest.fixture(scope='module')
+def app():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def rois():
+    return [dict(name=name, bbox_fullres=[i*20, i*20+10, 0, 10])
+            for i, name in enumerate('ABC')]
+
+
+def test_strip_controls_and_style(app, rois):
+    strip = RoiStrip()
+    strip.rebuild(rois, [True, False, True], 0)
+    seen = []
+    strip.chosen.connect(seen.append)
+    strip.buttons[1].click()
+    assert seen == []
+    strip.buttons[2].click()
+    assert seen == [2]
+    assert strip.height() == STEP1_PATCH_BTN_H
+    assert strip.row.spacing() == STEP1_PATCH_BTN_SPACING
+    assert all(b.height() == STEP1_PATCH_BTN_H for b in strip.buttons)
+    assert not strip.isHidden()
+    strip.rebuild(rois[:1], [True], 0)
+    assert strip.isHidden()
+    strip.rebuild([], [], -1)
+    assert strip.isHidden()
+
+
+def test_switches_persist_and_follow_order(app, tmp_path, rois):
+    (tmp_path / 'roi_manifest.json').write_text('{}')
+    window = SimpleNamespace(_rois=rois, _active_roi=rois[0], _roi_slide_id='slide',
+                             _disabled_region_ids=set(), step0_output={'roi_dir': str(tmp_path)},
+                             _busy_reason=lambda: None, _refresh_roi_strip=lambda: None)
+    window._roi_id = lambda roi: MainWindow._roi_id(window, roi)
+    window._enabled_rois = lambda: MainWindow._enabled_rois(window)
+    window._rm_roi_dir = lambda: MainWindow._rm_roi_dir(window)
+    window._set_edit_roi = lambda roi: setattr(window, '_active_roi', roi)
+    MainWindow._choose_roi(window, 1)
+    assert window._active_roi is rois[1]
+    MainWindow._toggle_roi(window, 1, False)
+    assert window._active_roi is rois[2]
+    data = json.loads((tmp_path / 'session.json').read_text())
+    assert data['roi_view'] == {'disabled_region_ids': [region_id_of_roi('slide', rois[1])]}
+    window._disabled_region_ids = set(data['roi_view']['disabled_region_ids'] + ['obsolete'])
+    assert window._enabled_rois() == [rois[0], rois[2]]
+    window._rois.append(dict(name='D', bbox_fullres=[80, 90, 0, 10]))
+    assert window._enabled_rois()[-1]['name'] == 'D'
+    MainWindow._choose_roi(window, 1)
+    assert window._active_roi is rois[2]
+    window._busy_reason = lambda: 'running'
+    MainWindow._toggle_roi(window, 0, False)
+    assert window._enabled_rois()[0] is rois[0]
+
+
+def test_patch_filter_follows_edit_roi(rois):
+    from block01.ui.step0.roi_context_model import Patch
+    patches = [Patch((i*20+1, i*20+3, 1, 3), i+1, f'patch {i}') for i in range(3)]
+    window = SimpleNamespace(_rois=rois, _patch_inside_roi_bbox=MainWindow._patch_inside_roi_bbox)
+    assert [p.id for p in MainWindow._filter_patches_to_roi(window, patches, rois[1])] == [2]
+
+
+def test_single_roi_ignores_saved_disabled_id(rois):
+    w = SimpleNamespace(_rois=rois[:1], _roi_slide_id='slide',
+                        _disabled_region_ids={region_id_of_roi('slide', rois[0])})
+    w._roi_id = lambda roi: MainWindow._roi_id(w, roi)
+    assert MainWindow._enabled_rois(w) == rois[:1]
+
+
+def test_all_off_refuses_regions_and_preseg(rois):
+    notices = []
+    w = SimpleNamespace(_current_step=1, REGIONS_STEP=5, _rois=rois, _active_roi=None,
+                        _handoff_ready=lambda *args: 'ready', _go_to_regions=lambda: None,
+                        _regions_refused=notices.append)
+    MainWindow._go_to_regions(w)
+    assert 'Enable at least one ROI' in notices[0]
+    assert MainWindow._preseg_source(w) == (None, None, None)
+
+
+def test_regions_notice_names_editing_roi(rois):
+    notices, contexts = [], []
+    w = SimpleNamespace(_current_step=0, REGIONS_STEP=5, _rois=rois, _active_roi=rois[1],
+                        _handoff_ready=lambda *args: 'ready', _go_to_regions=lambda: None,
+                        _regions_refused=lambda text: pytest.fail(text),
+                        _regions_context=lambda: {'handoff_path': 'synthetic', 'handoff_sha256': 'hash'},
+                        _regions=SimpleNamespace(set_context=contexts.append, say=notices.append),
+                        _stack=SimpleNamespace(setCurrentWidget=lambda widget: None),
+                        _set_step_active=lambda step: None)
+    MainWindow._go_to_regions(w)
+    assert '(B)' in notices[0] and contexts[0]['regions_roi_notice'] == notices[0]
+
+
+def test_random_job_locks_roi_controls():
+    w = SimpleNamespace(_random_patch_job=SimpleNamespace(is_running=lambda: True))
+    assert MainWindow._busy_reason(w)
+
+
+def test_load_plan_rejects_other_roi_without_replacing_patches(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _window, _quiet
+    from block01.ui import main_window as mw
+    w = _window(app, tmp_path, monkeypatch)
+    notices = _quiet(monkeypatch)
+    try:
+        w._rois, w._active_roi = rois, rois[1]
+        before = list(w._step0.overview._patches)
+        monkeypatch.setattr(mw.plan_store, 'list_plans', lambda *_: [{'file': 'plan.json'}])
+        monkeypatch.setattr(mw.plan_store, 'load_plan', lambda *_: {'patches': [{'id': 42, 'bbox': [1, 3, 1, 3]}]})
+        w._choose_preseg_plan = lambda entries, runs: entries[0]
+        w._choose_patch_restore_mode = lambda count: 'replace'
+        assert w._on_load_preseg_plan() is False
+        assert w._step0.overview._patches == before
+        assert any('editing ROI' in s for s in notices)
+    finally:
+        w.close()
+
+
+def test_load_plan_replace_preserves_other_roi_patches(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _window, _quiet
+    from test_step0_geometry_commit import _roi
+    from block01.ui import main_window as mw
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    _quiet(monkeypatch)
+    try:
+        w._rois, w._active_roi = rois, rois[1]
+        panel = w._step0.overview
+        panel.ds, panel.full_wsi_mode = 1, False
+        panel._rois = [dict(_roi(tuple(r['bbox_fullres'])), name=r['name'], polygon_display=[]) for r in rois]
+        panel._patches = [{'coords': (1, 3, 1, 3), 'id': 1, 'name': 'A', 'roi_idx': 0}]
+        monkeypatch.setattr(mw.plan_store, 'list_plans', lambda *_: [{'file': 'plan.json'}])
+        monkeypatch.setattr(mw.plan_store, 'load_plan', lambda *_: {'patches': [{'id': 2, 'bbox': [21, 23, 1, 3]}]})
+        w._choose_preseg_plan = lambda entries, runs: entries[0]
+        assert w._on_load_preseg_plan()
+        assert {p['id'] for p in panel._patches} == {1, 2}
+    finally:
+        w.close()
+
+
+def test_load_plan_refuses_an_id_now_held_by_another_roi(app, tmp_path, monkeypatch, rois):
+    """(Astra, M2a r2) the plan's P1 was dragged into A since: Replace in B
+    would drop B's P2 and then skip P1 -- refused, nothing changes."""
+    from test_step1_preseg_run_ui import _window, _quiet
+    from test_step0_geometry_commit import _roi
+    from block01.ui import main_window as mw
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    notices = _quiet(monkeypatch)
+    try:
+        w._rois, w._active_roi = rois, rois[1]
+        panel = w._step0.overview
+        panel.ds, panel.full_wsi_mode = 1, False
+        panel._rois = [dict(_roi(tuple(r['bbox_fullres'])), name=r['name'], polygon_display=[]) for r in rois]
+        panel._patches = [{'coords': (1, 3, 1, 3), 'id': 1, 'name': 'P1', 'roi_idx': 0},
+                          {'coords': (21, 23, 1, 3), 'id': 2, 'name': 'P2', 'roi_idx': 1}]
+        before = [dict(p) for p in panel._patches]
+        monkeypatch.setattr(mw.plan_store, 'list_plans', lambda *_: [{'file': 'plan.json'}])
+        monkeypatch.setattr(mw.plan_store, 'load_plan', lambda *_: {'patches': [{'id': 1, 'bbox': [22, 24, 2, 4]}]})
+        w._choose_preseg_plan = lambda entries, runs: entries[0]
+        w._choose_patch_restore_mode = lambda count: 'replace'
+        assert w._on_load_preseg_plan() is False
+        assert [(p['id'], p['coords']) for p in panel._patches] == [(p['id'], p['coords']) for p in before]
+        assert any('another ROI' in s for s in notices)
+    finally:
+        w.close()
+
+
+def test_clicking_the_editing_roi_keeps_it_highlighted(app, rois):
+    from block01.ui.roi_strip import RoiStrip
+    strip = RoiStrip()
+    strip.rebuild(rois, [True, True, True], 1)
+    window = SimpleNamespace(_rois=rois, _active_roi=rois[1], _busy_reason=lambda: None,
+                             _refresh_roi_strip=lambda: strip.rebuild(rois, [True, True, True], 1))
+    strip.chosen.connect(lambda i: MainWindow._choose_roi(window, i))
+    strip.buttons[1].click()
+    assert strip.buttons[1].isChecked() and window._active_roi is rois[1]
+
+
+def test_workspace_draft_does_not_save_editing_roi(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _window
+    from block01.utils import run_store
+    w = _window(app, tmp_path, monkeypatch)
+    try:
+        workspace = tmp_path / 'workspace'
+        workspace.mkdir()
+        (workspace / 'roi_manifest.json').write_text('{}')
+        w._rois, w._active_roi = rois, rois[1]
+        w._rm_roi_dir = lambda: str(workspace)
+        w._step1_session_payload = lambda: {'active_roi': 'B', 'roi_bbox': rois[1]['bbox_fullres'], 'version': 1}
+        w._save_step1_session()
+        draft = run_store.load_session(str(workspace))['drafts']['step1']
+        assert 'active_roi' not in draft and 'roi_bbox' not in draft
+    finally:
+        w.close()
+
+
+def test_random_late_result_for_previous_roi_is_discarded(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _window
+    w = _window(app, tmp_path, monkeypatch)
+    try:
+        w._rois, w._active_roi, w._roi_slide_id = rois, rois[1], 'slide'
+        w._random_patch_roi_id = region_id_of_roi('slide', rois[0])
+        added = []
+        w._step0.add_patches = lambda patches: added.extend(patches)
+        generation = SimpleNamespace(patches=[(1, 3, 1, 3)], record=lambda: {}, shortfall=0)
+        w._on_random_patches_done({'dataset_gen': w._dataset_gen_seen, 'loader': w.loader,
+                                   'generation': generation})
+        assert not added
+    finally:
+        w.close()
+
+
+def test_roi_enable_uses_first_viewer_mount(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _window
+    w = _window(app, tmp_path, monkeypatch)
+    try:
+        w._rois, w._active_roi, w._roi_slide_id = rois, None, 'slide'
+        w._step1_mount = None
+        calls = []
+        w._step1_follow_step = lambda step: calls.append(step)
+        w._set_edit_roi(rois[1])
+        assert w._active_roi is rois[1]
+        assert calls == [1]
+    finally:
+        w.close()
+
+
+def test_generate_reuse_key_tracks_normalized_polygon(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _window
+    w = _window(app, tmp_path, monkeypatch)
+    try:
+        rois[0]['polygon_fullres'] = [[0, 0], [10, 0], [10, 10], [0, 10]]
+        w._rois, w._roi_slide_id = rois, 'slide'
+        a = w._rm_fuse_reuse_key({})
+        rois[0]['polygon_fullres'].reverse()
+        assert w._rm_fuse_reuse_key({}) == a
+        rois[0]['polygon_fullres'][0] = [1, 10]
+        assert w._rm_fuse_reuse_key({}) != a
+    finally:
+        w.close()
+
+
+def test_generate_filters_worker_and_refuses_all_off(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _quiet, _window
+    from block01.ui import main_window as mw
+    w = _window(app, tmp_path, monkeypatch)
+    _quiet(monkeypatch)
+    workers, warnings = [], []
+    class Worker:
+        def __init__(self, **kwargs):
+            workers.append(kwargs)
+    monkeypatch.setattr(mw, 'FullFusionWorker', Worker)
+    monkeypatch.setattr(mw.QMessageBox, 'warning', lambda *args: warnings.append(args[2]))
+    monkeypatch.setattr(type(w), '_start_fusion_worker', lambda *args, **kwargs: None)
+    w._fusion_settings_dirty = lambda: False
+    try:
+        w._rois, w._active_roi, w._roi_slide_id = rois, rois[0], 'slide'
+        w._disabled_region_ids = {region_id_of_roi('slide', rois[1])}
+        w._save()
+        assert workers and workers[-1]['rois'] == [rois[0], rois[2]]
+        assert [r['roi_name'] for r in w._pending_dapi_input_meta['regions']] == ['A', 'C']
+        w._disabled_region_ids = {region_id_of_roi('slide', r) for r in rois}
+        w._save()
+        assert len(workers) == 1
+        assert any('Enable at least one ROI' in text for text in warnings)
+    finally:
+        w.close()
+
+
+def test_step2_refuses_all_off_before_input_or_worker(app, monkeypatch, rois):
+    from block01.ui.step2_page import Step2Page
+    page = Step2Page()
+    warnings = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'warning', lambda *args: warnings.append(args[2]))
+    page.set_rois(rois)
+    page.enabled_rois = lambda rois: []
+    page._run()
+    assert page._worker is None
+    assert any('Enable at least one ROI' in text for text in warnings)
+    page.set_rois([])  # an empty input list must not become a whole-slide run
+    page.enabled_rois = lambda rois: None
+    warnings.clear()
+    page._run()
+    assert any('Enable at least one ROI' in text for text in warnings)
+    page.deleteLater()
+
+
+def test_step2_passes_only_enabled_input_rois(app, tmp_path, monkeypatch, rois):
+    from block01.ui import step2_page as module
+    page = module.Step2Page()
+    page.set_rois(rois)
+    page.enabled_rois = lambda source: [r for r in source if r['name'] != 'B']
+    page._zarr_path = str(tmp_path)
+    page.get_seg_config = lambda: {'method': 'cellpose_wholecell_fusion'}
+    page._stardist_grid_ok_for_run = lambda: True
+    page._is_stardist = lambda: False
+    page._auto_tile_strategy.setChecked(False)
+    captured = []
+    regions = []
+    page.manual_regions = lambda method, fused, selected, ask: (regions.append(list(selected)) or None, '')
+    class Captured(Exception):
+        pass
+    def worker(**kwargs):
+        captured.append(kwargs)
+        raise Captured()
+    monkeypatch.setattr(module, 'SegmentMergeWorker', worker)
+    try:
+        with pytest.raises(Captured):
+            page._run()
+        assert captured[0]['rois'] == [rois[0], rois[2]]
+        assert regions == [[rois[0], rois[2]]]
+    finally:
+        page.deleteLater()
+
+
+def test_step2_filters_its_input_list_by_geometry(rois):
+    w = SimpleNamespace(_rois=rois, _enabled_rois=lambda: [rois[0], rois[2]],
+                        _roi_id=lambda roi: region_id_of_roi('slide', roi))
+    source = [dict(name='renamed', bbox_fullres=rois[0]['bbox_fullres']), rois[1]]
+    assert MainWindow._enabled_step2_rois(w, source) == source[:1]
+    w._enabled_rois = lambda: []
+    assert MainWindow._enabled_step2_rois(w, []) is None
+
+
+def test_step2_inputs_match_enabled_geometry(app, tmp_path, monkeypatch, rois):
+    from block01.utils import run_store as rs
+    from test_v16_rm1_run_store import _correct_run, _fuse_run, _rm_window
+    w, ws = _rm_window(app, tmp_path)
+    try:
+        correct = _correct_run(ws)
+        run = _fuse_run(ws, correct)
+        w._corrected_zarr_path = str(correct) + '/corrected_channels.zarr'
+        rois[0]['polygon_fullres'] = [[0, 0], [10, 0], [10, 10], [0, 10]]
+        w._rois, w._roi_slide_id = rois, 'slide'
+        w._disabled_region_ids = {region_id_of_roi('slide', rois[1])}
+        records = [dict(roi_name=r['name'], type='roi', bbox_fullres=r['bbox_fullres'],
+                        polygon_fullres=r.get('polygon_fullres')) for r in (rois[2], rois[0])]
+        records[1]['polygon_fullres'] = list(reversed(rois[0]['polygon_fullres']))
+        rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records}))
+        notices = []
+        monkeypatch.setattr(QtWidgets.QMessageBox, 'information', lambda *args: notices.append(args[2]))
+        monkeypatch.setattr(w._step2, '_load_zarr_info', lambda: None)
+        w._rm_bind_step2()
+        assert [i['run'] for i in w._step2._fuse_items] == [run]
+        rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records[:1]}))
+        w._rm_bind_step2()
+        assert not w._step2._fuse_items
+        rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records + [dict(records[0])]}))
+        w._rm_bind_step2()
+        assert not w._step2._fuse_items
+        rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records}))
+        w._disabled_region_ids.clear()
+        w._rm_bind_step2()
+        assert not w._step2._fuse_items and notices
+        w._disabled_region_ids.add(region_id_of_roi('slide', rois[1]))
+        records[0]['bbox_fullres'] = [40, 51, 0, 10]
+        rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records}))
+        w._rm_bind_step2()
+        assert not w._step2._fuse_items
+        records[0]['bbox_fullres'] = rois[2]['bbox_fullres']
+        records[1]['polygon_fullres'] = [[0, 0], [9, 0], [10, 10], [0, 10]]
+        rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records}))
+        w._rm_bind_step2()
+        assert not w._step2._fuse_items
+    finally:
+        w.close()

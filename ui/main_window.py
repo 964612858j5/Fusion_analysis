@@ -120,6 +120,7 @@ STEP1_PATCH_PREVIEW_MAX_PX = 1024
 
 # The patch strip's sizes and its menu width rule live with the strip
 # (`ui/patch_strip.py`, plan step 3); the names stay importable from here.
+from .roi_strip import RoiStrip
 from .patch_strip import (  # noqa: E402
     STEP1_INLINE_PATCH_BUTTONS, STEP1_PATCH_BTN_H, STEP1_PATCH_BTN_SPACING,
     STEP1_PATCH_BTN_W, PatchStrip, step1_patch_menu_width,
@@ -675,6 +676,8 @@ class MainWindow(QMainWindow):
         self._fused_zarr_path    = None
         self._rois               = []
         self._active_roi         = None
+        self._disabled_region_ids = set()
+        self._roi_slide_id = ""
         self._selected_step1_patch_idx = -1
         self._corrected_zarr_path = ""
         self._corrected_zarr_mode = ""
@@ -1186,6 +1189,13 @@ class MainWindow(QMainWindow):
         #: One action per patch, in patch order. Derived from
         #: `_all_patches` on every rebuild -- never a second patch model.
         self._patch_menu_actions = self._patch_strip.menu_actions
+        self._roi_strip = RoiStrip(self)
+        self._roi_strip.toggled.connect(self._toggle_roi)
+        self._roi_strip.chosen.connect(self._choose_roi)
+        self._roi_lock_timer = QTimer(self)
+        self._roi_lock_timer.timeout.connect(self._refresh_roi_lock)
+        self._roi_lock_timer.start(150)
+        sel_row.addWidget(self._roi_strip)
         sel_row.addWidget(self._patch_strip.holder())
         self._patch_sel_btns = self._patch_strip.buttons
         self._patch_sel_container = self._patch_strip.container
@@ -1513,6 +1523,7 @@ class MainWindow(QMainWindow):
         self._step2.go_back.connect(self._go_to_step1)
         self._step2.saved_core_items = self._saved_core_items   # the TMA cores, as Step1's
         self._step2.saved_exclusion_items = self._saved_exclusion_items   # backlog 21
+        self._step2.enabled_rois = self._enabled_step2_rois
         self._step2.manual_regions = self._step2_manual_regions    # 9.2: every Step2 run follows them
         # docs/f5_tma_display_plan.md part 3: Step2's zoomable DAPI picture
         self._step2_viewer = Step2DapiViewer(self, self._step2)
@@ -3028,6 +3039,11 @@ class MainWindow(QMainWindow):
             return False
         if not getattr(self, "loader", None):
             return False
+        if self._rois and self._active_roi is None:
+            if mount is not None:
+                mount.pause_requests()
+                mount.host.hide()
+            return False
         path = str(getattr(self.loader, "filepath", "") or "")
         if getattr(self, "_step1_mount_refused_for", None) == path:
             # ALREADY TRIED AND FAILED for this slide. Retrying on every step
@@ -3035,6 +3051,8 @@ class MainWindow(QMainWindow):
             # time the user walks back into Step1.
             return False
         mount = self._step1_whole_slide()
+        if hasattr(mount.host, "show"):
+            mount.host.show()
         if mount.host.stack is not None:
             # A HANDOFF MAY HAVE LANDED while Step1 was away -- another ROI,
             # a regenerated corrected product, a republished manifest. The
@@ -3845,10 +3863,20 @@ class MainWindow(QMainWindow):
         patches = self._patches_from_records(payload.get("patches") or [])
 
         self._rois = rois
-        self._active_roi = rois[0] if rois else None
+        old_active = getattr(self, "_active_roi", None)
+        enabled = getattr(self, "_enabled_rois", None)
+        if enabled is None:
+            self._active_roi = rois[0] if rois else None
+        else:
+            available = enabled()
+            self._active_roi = next((r for r in available if old_active and
+                                     self._roi_id(r) == self._roi_id(old_active)),
+                                    next(iter(available), None))
         self.step0_output["patches"] = list(patches)
         if self._active_roi:
             patches = self._filter_patches_to_roi(patches, self._active_roi)
+        elif rois:
+            patches = []
         self.step0_output["rois"] = list(self._rois)
         self._on_rois_changed(self._rois)
         # `_on_patches` is the single sink: it drops every cache, result and
@@ -4027,6 +4055,9 @@ class MainWindow(QMainWindow):
         # 3. Geometry (authoritative copy lives in the new dataset's manifest).
         self._rois = []
         self._active_roi = None
+        self._disabled_region_ids = set()
+        self._roi_slide_id = ""
+        self._refresh_roi_strip()
         self._all_patches = []
 
         # 4. Everything keyed by a patch index.
@@ -4372,6 +4403,9 @@ class MainWindow(QMainWindow):
             print(f"[Step1] loader correction handoff failed: {e}")
             return False
 
+        previous_active = self._active_roi
+        previous_slide_id = getattr(self, "_roi_slide_id", "")   # first load: none yet
+        previous_workspace = (self.step0_output or {}).get("roi_dir") or ""
         self._rois = list(rois or [])
         self._active_roi = self._rois[0] if self._rois else None
         if corrected_mode == "roi_only" and not self._active_roi:
@@ -4520,6 +4554,24 @@ class MainWindow(QMainWindow):
         if not roi_dir:
             roi_dir = (ctx or {}).get("roi_dir", "")
         project_dir = manifest.get("project_output_dir") or (ctx or {}).get("project_dir", "")
+        from ..utils import workspace_session
+        self._roi_slide_id = ((ctx or {}).get("slide_id") or
+                              workspace_session.slide_id_of(raw_ome) or "")
+        self._disabled_region_ids = set()
+        if self._roi_slide_id and roi_dir:
+            saved = run_store.load_session(roi_dir).get("roi_view") or {}
+            if isinstance(saved, dict):
+                self._disabled_region_ids = set(saved.get("disabled_region_ids") or [])
+        available = self._enabled_rois()
+        self._active_roi = next(iter(available), None)
+        if (previous_active and previous_slide_id == self._roi_slide_id
+                and previous_workspace and os.path.abspath(previous_workspace) == os.path.abspath(roi_dir)):
+            previous_id = self._roi_id(previous_active)
+            self._active_roi = next((r for r in available if self._roi_id(r) == previous_id), self._active_roi)
+        patches = (self._filter_patches_to_roi(workspace_patches, self._active_roi)
+                   if self._active_roi else ([] if self._rois else workspace_patches))
+        self._on_rois_changed(self._rois)
+        self._on_patches(patches)
         # Block RM (§2.5): the manifest's records are project-relative and
         # were resolved against the project the manifest file lives in, so
         # every folder below is this workspace's own.
@@ -4580,7 +4632,13 @@ class MainWindow(QMainWindow):
         # picture of something else.
         whole_slide_before = self._step1_whole_slide_active()
         with perf_trace.span("step1.handoff.sync_viewer"):
-            self._step1_sync_whole_slide_source("handoff")
+            if self._rois and self._active_roi is None:
+                mount = self.__dict__.get("_step1_mount")
+                if mount is not None:
+                    mount.pause_requests()
+                    mount.host.hide()
+            else:
+                self._step1_sync_whole_slide_source("handoff")
         # A FAILED rebind put the patch view back after `_on_patches` skipped
         # its preload (the whole-slide viewer was showing then): the selected
         # patch is asked at once, or the view stays empty until a click. In
@@ -4998,6 +5056,8 @@ class MainWindow(QMainWindow):
                 sess = run_store.load_session(roi)
                 draft = dict(run_store.to_records(payload, run_store.project_dir_of(roi)),
                              edited_against=sess.get("editing"))
+                draft.pop("active_roi", None)
+                draft.pop("roi_bbox", None)
                 old = (sess.get("drafts") or {}).get("step1")
                 if isinstance(old, dict) and "saved_at" in old and \
                         {k: v for k, v in old.items() if k != "saved_at"} == \
@@ -5842,14 +5902,30 @@ class MainWindow(QMainWindow):
         # rewrites the correct run in place) is not an input any more.
         current = self._rm_region_key(
             (run_store.read_params(upstream).get("geometry") or {}).get("rois")) if upstream else None
-        stale = [r for r in runs if current is not None and self._rm_region_key(
-            (run_store.read_params(r).get("geometry") or {}).get("regions")) not in (None, current)]
+        if len(self._rois) > 1:
+            expected = sorted(self._roi_id(r) for r in self._enabled_rois())
+            def matches(run):
+                if not self._roi_slide_id:
+                    return False
+                regions = (run_store.read_params(run).get("geometry") or {}).get("regions")
+                if not isinstance(regions, list) or not regions or not expected:
+                    return False
+                try:
+                    return sorted(self._roi_id(r) for r in regions) == expected
+                except (TypeError, ValueError, AttributeError, IndexError):
+                    return False
+            stale = [r for r in runs if not matches(r)]
+        else:
+            stale = [r for r in runs if current is not None and self._rm_region_key(
+                (run_store.read_params(r).get("geometry") or {}).get("regions")) not in (None, current)]
         runs = [r for r in runs if r not in stale]
         if stale:
             print(f"[Step2] {len(stale)} Step1 result(s) left out: made for another region "
                   f"than Step0's current one")
         items = [self._rm_fuse_item(r) for r in runs]
         items = [i for i in items if i is not None]
+        if stale and len(self._rois) > 1 and not items:
+            QMessageBox.information(self, "Step2 input", "Some Generate results do not match the enabled ROIs or their geometry. Generate again to use the current selection.")
         chosen = next((r for r in chain if run_store.kind_of(r) == "fuse"), "")
         if hasattr(step2, "set_fuse_runs"):
             step2.set_fuse_runs(items, chosen if chosen in runs else (runs[0] if runs else ""))
@@ -5944,7 +6020,8 @@ class MainWindow(QMainWindow):
         label = run_store.display_name(run_dir)
         geometry_rois = (params.get("geometry") or {}).get("regions") or []
         rois = [{"name": r.get("roi_name"), "bbox_fullres": r.get("bbox_fullres"),
-                 "polygon_fullres": r.get("polygon_fullres")}
+                 "polygon_fullres": r.get("polygon_fullres"),
+                 **({"type": r["type"]} if "type" in r else {})}
                 for r in geometry_rois
                 if r.get("roi_name") and not (len(geometry_rois) == 1 and r.get("roi_name") == "full"
                                               and not r.get("polygon_fullres"))]
@@ -6051,6 +6128,9 @@ class MainWindow(QMainWindow):
         state = self._handoff_ready(self._go_to_regions, self._regions_refused)
         if state != "ready":
             return
+        if self._rois and self._active_roi is None:
+            self._regions_refused("Enable at least one ROI before opening Regions.")
+            return
         # The handoff is checked BEFORE the page changes: Regions records
         # every edit against its hash, and an empty one would register an
         # input nobody can verify (docs/v17_small_review_items_plan.md §4.1).
@@ -6067,8 +6147,8 @@ class MainWindow(QMainWindow):
         self._set_step_active(self.REGIONS_STEP)
         rois = self.__dict__.get("_rois") or []
         if len(rois) > 1:
-            name = rois[0].get("name") or "ROI_1"
-            message = f"This workspace has {len(rois)} ROIs; Regions works on the first one ({name}) for now."
+            name = self._active_roi.get("name") or "ROI_1"
+            message = f"This workspace has {len(rois)} ROIs; Regions works on the editing ROI ({name}) for now."
             context["regions_roi_notice"] = message
         self._regions.set_context(context)
         if len(rois) > 1:
@@ -6888,6 +6968,8 @@ class MainWindow(QMainWindow):
     def _preseg_source(self):
         """(pixel_key, source dict, manifest) for what Step1 holds now, or
         (None, None, None) when there is no handoff to be bound to."""
+        if len(self._rois) > 1 and self._active_roi is None:
+            return None, None, None
         ident = self._settings_binding()
         if not ident:
             return None, None, None
@@ -6913,6 +6995,9 @@ class MainWindow(QMainWindow):
         return key, source, manifest
 
     def _on_preseg_run(self):
+        if len(self._rois) > 1 and self._active_roi is None:
+            QMessageBox.information(self, "Run", "Enable at least one ROI before running pre-segmentation.")
+            return False
         job = self._preseg_job
         if job is not None and job.is_running():
             return
@@ -7831,10 +7916,20 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Load plan", f"The plan could not be read:\n{exc}")
             return False
+        records = list(plan.get("patches") or [])
+        if len(self._rois) > 1 and records:
+            active_index = next((i for i, r in enumerate(self._rois) if r is self._active_roi), None)
+            try:
+                owners = [Step0Page._patch_roi_index(r.get("bbox") or r.get("bbox_fullres"), self._rois)
+                          for r in records]
+            except (TypeError, ValueError):
+                owners = []
+            if active_index is None or len(owners) != len(records) or any(i != active_index for i in owners):
+                QMessageBox.warning(self, "Load plan", "Every plan patch must belong uniquely to the editing ROI; no patches were changed.")
+                return False
         skipped = self._preseg_methods.set_methods(plan.get("methods"))
         notes = []
 
-        records = list(plan.get("patches") or [])
         restored, renamed = [], {}
         if records:
             answer = QMessageBox.question(
@@ -7845,7 +7940,25 @@ class MainWindow(QMainWindow):
                     self._choose_patch_restore_mode(len(records))
                 page = self.__dict__.get("_step0")
                 if mode and page is not None:
-                    restored, renamed = page.restore_patches(records, replace=(mode == "replace"))
+                    if len(self._rois) > 1:
+                        overview = page.overview
+                        if overview is not None and getattr(overview, "_patch_edit_allowed", True):
+                            existing = list(overview._patches)
+                            owners = [Step0Page._patch_roi_index(p.get("coords"), self._rois) for p in existing]
+                            if any(i is None for i in owners):
+                                QMessageBox.warning(self, "Load plan", "Existing patches must belong uniquely to an ROI; no patches were changed.")
+                                return False
+                            ids = {int(r["id"]) for r in records if r.get("id") is not None}
+                            if any(p.get("id") in ids and o != active_index for p, o in zip(existing, owners)):
+                                # a plan patch now lives in another ROI (moved since): restoring
+                                # would skip it after the editing ROI's patches were dropped
+                                QMessageBox.warning(self, "Load plan", "A plan patch is now in another ROI; no patches were changed.")
+                                return False
+                            for patch, owner in zip(existing, owners):
+                                patch["roi_idx"] = owner
+                            restored, renamed = overview.restore_patch_records(records, replace=(mode == "replace"), active_roi_idx=active_index)
+                    else:
+                        restored, renamed = page.restore_patches(records, replace=(mode == "replace"))
                     if not restored and mode == "both":
                         notes.append("Every patch of the plan is already here.")
         ticks = list(plan.get("selected_ids") or [])
@@ -7876,6 +7989,8 @@ class MainWindow(QMainWindow):
 
     def _random_patches_request(self, count, height, width):
         """What a `Random…` run needs, gathered on the GUI thread."""
+        if self._rois and self._active_roi is None:
+            return None, "Enable at least one ROI before making patches."
         loader = getattr(self, "loader", None)
         if loader is None or not hasattr(loader, "read_region_lowres"):
             return None, "No slide is loaded."
@@ -7913,9 +8028,11 @@ class MainWindow(QMainWindow):
             self._random_patches_notice(why)
             return
         if self._random_patch_job.start(request):
+            self._random_patch_roi_id = self._roi_id(self._active_roi) if self._active_roi else ""
             self._random_patch_in_roi = bool(request["region"])
             self._random_patch_in_cores = request.get("cores") is not None
             self._preseg_patches.set_random_busy(True)
+            self._refresh_roi_lock()
             print(f"[Step1] random patches: {count} x {height}x{width}px requested "
                   f"({'selected TMA cores' if request.get('cores') is not None else 'ROI polygon' if request['polygon'] else 'ROI bbox' if request['region'] else 'whole slide'})")
 
@@ -7935,6 +8052,7 @@ class MainWindow(QMainWindow):
 
     def _on_random_patches_done(self, answer):
         self._preseg_patches.set_random_busy(False)
+        self._refresh_roi_lock()
         # Block A6 G3: patches drawn on another slide's tissue never reach
         # this one's Step0 page.
         if (answer.get("dataset_gen") != int(self._dataset_gen_seen)
@@ -7948,6 +8066,14 @@ class MainWindow(QMainWindow):
                                         warning=True)
             return
         gen = answer["generation"]
+        current_id = self._roi_id(self._active_roi) if self._active_roi else ""
+        if (getattr(self, "_random_patch_roi_id", "") != current_id
+                or (self._rois and self._active_roi is None)
+                or (len(self._rois) > 1 and any(
+                    Step0Page._patch_roi_index(p, self._rois) != self._rois.index(self._active_roi)
+                    for p in gen.patches))):
+            print("[Step1] dropped late random patches: editing ROI changed or patch ownership differs")
+            return
         # The generation record goes to the terminal (user ruling, 2026-09-24).
         print(f"[Step1] random patches record: {json.dumps(gen.record())}")
         page = self.__dict__.get("_step0")
@@ -8131,10 +8257,109 @@ class MainWindow(QMainWindow):
                 pass
         self._schedule_step1_session_save()
 
+    def _roi_id(self, roi):
+        from ..core.project_identity import region_id_of_roi
+        return region_id_of_roi(self._roi_slide_id, roi) if self._roi_slide_id else ""
+
+    def _enabled_rois(self):
+        if len(self._rois) <= 1:
+            return list(self._rois)
+        return [r for r in self._rois if self._roi_id(r) not in self._disabled_region_ids]
+
+    def _enabled_step2_rois(self, rois):
+        enabled = {self._roi_id(roi) for roi in self._enabled_rois()}
+        if self._rois and not enabled:
+            return None
+        return [roi for roi in rois if self._roi_id(roi) in enabled]
+
+    def _refresh_roi_strip(self):
+        strip = self.__dict__.get("_roi_strip")
+        if strip is None:
+            return
+        rois = self._rois
+        enabled = [self._roi_id(r) not in self._disabled_region_ids for r in rois]
+        active = next((i for i, r in enumerate(rois) if r is self._active_roi), -1)
+        strip.rebuild(rois, enabled, active)
+        self._refresh_roi_lock()
+
+    def _refresh_roi_lock(self):
+        strip = self.__dict__.get("_roi_strip")
+        if strip is not None:
+            strip.setEnabled(not bool(self._busy_reason()))
+
+    def _choose_roi(self, index):
+        if self._busy_reason() or not 0 <= index < len(self._rois):
+            return
+        roi = self._rois[index]
+        if roi is self._active_roi:
+            self._refresh_roi_strip()                  # a checkable button un-checks on a second click
+            return
+        if self._roi_id(roi) in self._disabled_region_ids:
+            return
+        self._set_edit_roi(roi)
+
+    def _set_edit_roi(self, roi):
+        self._active_roi = roi
+        patches = (self.step0_output or {}).get("patches") or []
+        patches = self._filter_patches_to_roi(patches, roi) if roi else []
+        self._stop_all_loaders()
+        self._patch_channel_cache.clear()
+        self._overlay_display_cache.clear()
+        self._signal_cache.clear()
+        self._patch_load_ready.clear()
+        self._preview_patch_idx = -1
+        self._on_patches(patches)
+        self._refresh_roi_strip()
+        mount = self.__dict__.get("_step1_mount")
+        if roi is not None and self._current_step == 1 and (mount is None or mount.host.stack is None):
+            self._step1_follow_step(1)
+            return
+        if mount is not None:
+            if roi is None:
+                mount.pause_requests()
+                mount.host.hide()
+            else:
+                mount.host.show()
+                mount.sync_source("editing ROI")
+                if self._current_step == 1:
+                    mount.resume_requests()
+                    QTimer.singleShot(0, lambda: self._refresh_core_outlines("step1"))
+
+    def _toggle_roi(self, index, enabled):
+        if self._busy_reason() or not 0 <= index < len(self._rois):
+            self._refresh_roi_strip()
+            return
+        roi = self._rois[index]
+        rid = self._roi_id(roi)
+        if enabled:
+            self._disabled_region_ids.discard(rid)
+        else:
+            self._disabled_region_ids.add(rid)
+        workspace = self._rm_roi_dir()
+        if workspace:
+            try:
+                run_store.update_session(workspace, roi_view={"disabled_region_ids": sorted(self._disabled_region_ids)})
+            except Exception as exc:
+                error_hook.report(exc, "ROI switches not saved")
+                QMessageBox.warning(self, "ROI", "Could not save ROI switches to the workspace session.")
+        active = self._active_roi
+        if not enabled and roi is active:
+            active = next((self._rois[(index + offset) % len(self._rois)]
+                           for offset in range(1, len(self._rois) + 1)
+                           if self._roi_id(self._rois[(index + offset) % len(self._rois)])
+                           not in self._disabled_region_ids), None)
+        elif enabled and active is None:
+            active = roi
+        if active is not self._active_roi:
+            self._set_edit_roi(active)
+        else:
+            self._refresh_roi_strip()
+
     # ── ROI changes ─────────────────────────────────────────────────
 
     def _on_rois_changed(self, rois):
         self._rois = rois
+        self._refresh_roi_strip()
         # Pass ROIs to Step 2 if already there
         if hasattr(self, '_step2'):
             self._step2.set_rois(rois)
@@ -11362,6 +11587,10 @@ class MainWindow(QMainWindow):
         pre-segmentation needed. With a result chosen (Use) its parameters
         are saved too, as Step2's; without one only the image is written and
         Step2 starts from its manual default."""
+        enabled_rois = self._enabled_rois()
+        if self._rois and not enabled_rois:
+            QMessageBox.warning(self, "Generate", "Enable at least one ROI before running.")
+            return
         preseg_cfg = None
         if self._params_source == PRESEG_SOURCE:     # a result chosen with Use
             ok, why = self._preseg_selection_valid()
@@ -11476,6 +11705,13 @@ class MainWindow(QMainWindow):
         worker_fcfg = dict(fcfg)
         worker_fcfg["nucleus"] = {"channel": nuc_ch, "weight": 1.0}
         self._pending_dapi_input_meta = self._expected_dapi_input_meta(worker_fcfg)
+        if self._rois and len(enabled_rois) != len(self._rois):
+            meta = self._pending_dapi_input_meta
+            names = {str(r.get("name") or r.get("display_name") or "") for r in enabled_rois}
+            meta["regions"] = [r for r in meta["regions"] if r["roi_name"] in names]
+            shapes = [r["shape"] for r in meta["regions"]]
+            meta["shape"] = shapes[0] if len(shapes) == 1 else shapes
+            meta["config_hash"] = self._step1_config_hash(meta)
         # Block DV (§3.3, §3.12): inside a workspace, a Generate either
         # returns to an existing version with the same content (its fused
         # products are reused) or makes a new one in its own folder.
@@ -11524,7 +11760,7 @@ class MainWindow(QMainWindow):
             fusion_cfg = worker_fcfg,
             n_rows     = n_rows,
             n_cols     = n_cols,
-            rois       = self._rois if self._rois else None,
+            rois       = enabled_rois if self._rois else None,
             # Block A2c 3/3: the pixels through PixelSource, from sources the
             # worker builds itself (raw slide + Step0's saved correction).
             corrected_zarr_path = self._corrected_zarr_path,
@@ -11574,15 +11810,18 @@ class MainWindow(QMainWindow):
                       or {}).get("components")
         if components:
             key["components"] = components
+        from ..core.project_identity import region_id_of_roi
+        key["region_geometry"] = sorted(region_id_of_roi("geometry", r) for r in self._enabled_rois())
         return key
 
     def _rm_regions(self):
         """The analysis regions this Generate fuses, frozen (§7)."""
         if self._rois:
             return [{"roi_name": str(r.get("name") or ""),
+                     "type": r.get("type") or r.get("analysis_region_type") or "roi",
                      "bbox_fullres": [int(v) for v in r.get("bbox_fullres") or []],
                      "polygon_fullres": r.get("polygon_fullres") or None}
-                    for r in self._rois]
+                    for r in (self._enabled_rois() if hasattr(self, "_enabled_rois") else self._rois)]
         h, w = (int(v) for v in self.loader.shape[:2])
         return [{"roi_name": "full", "bbox_fullres": [0, h, 0, w], "polygon_fullres": None}]
 
@@ -11857,6 +12096,9 @@ class MainWindow(QMainWindow):
         job = self.__dict__.get("_preseg_job")
         if job is not None and job.is_running():
             return "a pre-segmentation run is running"
+        job = self.__dict__.get("_random_patch_job")
+        if job is not None and job.is_running():
+            return "random patches are being generated"
         return None
 
 

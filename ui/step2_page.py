@@ -366,6 +366,7 @@ class Step2Page(QWidget):
         self.btn_exclusions.toggled.connect(lambda _on: self.refresh_core_outlines())
         self.saved_core_items = None          # () -> overlay items of the last Regions Save
         self.saved_exclusion_items = None     # () -> the last Regions Save's exclusions (items)
+        self.enabled_rois = None
         self.manual_regions = None            # (method, fused, rois, ask) -> (request, refusal), 9.2
         self._run_core_snapshot = None        # the snapshot the run on screen froze
         #: how many cores a run started now would follow (0: a grid run);
@@ -3168,6 +3169,10 @@ class Step2Page(QWidget):
             print(line, flush=True)
             lines.append(line)
             laps.append(now)
+        run_rois = (self.enabled_rois(self._rois) if callable(self.enabled_rois) else self._rois)
+        if run_rois is None or (self._rois and not run_rois):
+            QMessageBox.warning(self, "Step2", "Enable at least one ROI before running.")
+            return
         self._box_cancel()                      # a box still being dragged changes nothing
         if not self._zarr_path or not os.path.exists(self._zarr_path):
             QMessageBox.warning(self, 'No data',
@@ -3226,7 +3231,7 @@ class Step2Page(QWidget):
                 return QMessageBox.question(self, "TMA cores", text, QMessageBox.Yes | QMessageBox.No,
                                             QMessageBox.No) == QMessageBox.Yes
             regions_request, why = self.manual_regions(seg_config.get("method"), self._zarr_path,
-                                                       self._rois, ask)
+                                                       run_rois, ask)
             if why is None:
                 return                                    # the user said No
             if why:
@@ -3314,7 +3319,7 @@ class Step2Page(QWidget):
             overlap_px       = self._overlap_spin.value(),
             output_dir       = self._step2_dir or self._out_edit.text().strip() or OUTPUT_DIR,
             recovery_npy_dir = recovery_dir,
-            rois             = self._rois if self._rois else None,
+            rois             = run_rois if self._rois else None,
             param_file        = param_file,
             parameter_source  = "index" if param_file else "manual",
             identity_confirmation = identity_confirmation,

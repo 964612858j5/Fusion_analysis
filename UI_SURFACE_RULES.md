@@ -42,6 +42,14 @@ row, and the duplicate Tissue Preview button in the step bar.
 
 ## 4. What the current product surface is
 
+* **Step1 ROI strip** (M2a, user ruling 2026-12-18) -- on the existing
+  Viewer patch tool row only for multiple ROIs: one compact enabled checkbox
+  and one editing-selection name button per ROI, using the patch strip's
+  height, spacing and theme. The strip scrolls horizontally within the row.
+  Disabled names cannot be selected; closing the editing ROI selects the next
+  enabled one. The workspace session remembers disabled region IDs; the editing
+  selection is not persisted. Single ROI and full-slide workspaces add no UI.
+
 * **Step1 row** -- `tick | swatch | name | weight slider + spin`. The tick is
   ONE command: show the channel **and** put it into the fusion; a channel with
   no weight answer enters at 1.0. There is no second participation control.
@@ -643,7 +651,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   Step2's core or grid layout follow that same parent. The earlier wording
   above about ROI pieces being read-only refers to their geometry, not these
   explicitly permitted numbering, Run and Delete operations. With multiple
-  ROIs, Regions reports that it uses the first. Step2 refuses a multi-ROI
+  ROIs, Regions reports that it uses the ROI being edited (chosen in Step1's ROI strip). Step2 refuses a multi-ROI
   input when the latest formal Regions Save has any core or classified
   exclusion, suggesting separate workspaces; without such content the
   ordinary multi-ROI run remains available.

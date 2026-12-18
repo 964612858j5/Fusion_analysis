@@ -39,7 +39,7 @@ pub struct ComposeKey {
 /// blitted). `pc` times the segments (R7a, `phase_time`; inert when off).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i32, h: i32,
-                   view: [f64; 4], base_overflow: bool, pc: &mut PhaseClock)
+                   view: [f64; 4], base_overflow: bool, keep_colour: bool, pc: &mut PhaseClock)
                    -> Option<(Vec<(Ch, Vec<TileAt>)>, bool)> {
     // R7c step 3: the candidates, less the channels the gate keeps back
     let rows = if base_overflow { Vec::new() } else { let r = drawn_rows(core); shown_rows(core, r, view) };
@@ -130,8 +130,17 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
             core.lab.split_ms[2] += ms;
         }
         pc.begin(gl, timers, pt::BLIT);
-        render.blit(gl, fbo, w, h, core.labels.shown);
+        let result = if keep_colour {
+            render.blit_region(gl, fbo, w, h, core.labels.shown, v32, &clip)
+        } else {
+            render.blit(gl, fbo, w, h, core.labels.shown);
+            Ok(())
+        };
         pc.end(gl, timers, pt::BLIT);
+        if let Err(e) = result {
+            rep.error = e;
+            return None;
+        }
     }
     rep.composed = composed;
     Some((rows, made))

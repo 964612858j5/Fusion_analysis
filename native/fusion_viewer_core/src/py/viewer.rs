@@ -130,11 +130,11 @@ impl ViewerCore {
     /// tiles of that level or of this frame's admission level, the finer
     /// (255: no picture on screen, the admission level alone), and
     /// `trial_admitted` only tiles of the admission level or finer.
-    #[pyo3(signature = (fbo, w, h, view, trial=None, trial_level=None))]
+    #[pyo3(signature = (fbo, w, h, view, trial=None, trial_level=None, keep_colour=false))]
     fn paint<'py>(&self, py: Python<'py>, fbo: u32, w: i32, h: i32, view: [f64; 4],
-                  trial: Option<(Vec<u16>, Vec<u16>)>, trial_level: Option<u8>) -> PyResult<Bound<'py, PyDict>> {
+                  trial: Option<(Vec<u16>, Vec<u16>)>, trial_level: Option<u8>, keep_colour: bool) -> PyResult<Bound<'py, PyDict>> {
         let trial = trial.map(|(promote, yield_)| crate::frame::Trial { promote, yield_, max_level: trial_level });
-        let r = crate::frame::paint(&mut self.inner.borrow_mut(), fbo, w, h, view, trial);
+        let r = crate::frame::paint(&mut self.inner.borrow_mut(), fbo, w, h, view, trial, keep_colour);
         let d = PyDict::new(py);
         for (k, v) in [("frame", r.frame as f64), ("channels", r.channels as f64), ("planes", r.planes as f64),
                        ("received", r.received as f64), ("uploads", r.uploads as f64),

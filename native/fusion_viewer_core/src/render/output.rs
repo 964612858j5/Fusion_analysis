@@ -1,10 +1,61 @@
 //! What leaves the composition: `final` blitted to Qt's framebuffer, and
 //! read back for tests.
 
-use super::Render;
+use super::{Clip, Render};
 use glow::HasContext;
 
 impl Render {
+    /// Spike: draw this session's cached image through its clip on the shared
+    /// destination. The destination must have a stencil attachment.
+    pub unsafe fn blit_region(&mut self, gl: &glow::Context, fbo: u32, w: i32, h: i32,
+                              shown: bool, view: [f32; 4], clip: &Clip) -> Result<(), String> {
+        let source = if shown { self.labels.as_ref().and_then(|l| l.shown.as_ref()).map(|t| t.tex) }
+                     else { None }.or_else(|| self.fin.as_ref().map(|t| t.tex));
+        let Some(source) = source else { return Ok(()) };
+        unsafe {
+            let mut scissor = [0; 4];
+            gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut scissor);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, std::num::NonZeroU32::new(fbo).map(glow::NativeFramebuffer));
+            if clip.polygon.is_some() {
+                let attachment = if fbo == 0 { glow::STENCIL } else { glow::STENCIL_ATTACHMENT };
+                let kind = gl.get_framebuffer_attachment_parameter_i32(glow::FRAMEBUFFER, attachment, glow::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+                if kind == glow::NONE as i32 || gl.get_framebuffer_attachment_parameter_i32(glow::FRAMEBUFFER, attachment, glow::FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE) < 1 {
+                    return Err("shared framebuffer needs a stencil attachment".into());
+                }
+            }
+            gl.viewport(0, 0, w, h);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::STENCIL_TEST);
+            gl.stencil_mask(0xff);
+            gl.clear_stencil(0);
+            gl.clear(glow::STENCIL_BUFFER_BIT);
+            if clip.scissor.is_some_and(|s| s[2] <= 0 || s[3] <= 0) {
+                crate::stencil::restore(gl, scissor);
+                return Ok(());
+            }
+            if let Some(points) = &clip.polygon {
+                crate::stencil::write_polygon(gl, self.progs.mask, self.progs.mask_vao, self.progs.mask_vbo, points, view);
+            }
+            if let Some(s) = clip.scissor {
+                gl.enable(glow::SCISSOR_TEST);
+                gl.scissor(s[0], s[1], s[2].max(0), s[3].max(0));
+            }
+            gl.disable(glow::BLEND);
+            let p = self.progs.final_overlay;
+            gl.use_program(Some(p));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(source));
+            let l = self.uloc(gl, p, "u_input");
+            gl.uniform_1_i32(l.as_ref(), 0);
+            gl.bind_vertex_array(Some(self.vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.bind_vertex_array(None);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.use_program(None);
+            crate::stencil::restore(gl, scissor);
+        }
+        Ok(())
+    }
     /// `final` -- or `shown` when masks were drawn over it -- to Qt's
     /// framebuffer at device size (NEAREST), leaving the draw and read
     /// framebuffers bound to `fbo`.

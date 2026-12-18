@@ -167,11 +167,11 @@ fn top_up(core: &mut ViewerCore, w: i32, h: i32, hot: bool, base_overflow: bool)
 /// `view`: the world rect on screen now (x0, x1, y0, y1); `fbo`, `w`, `h`:
 /// Qt's framebuffer and its device size.
 pub fn paint(core: &mut ViewerCore, fbo: u32, w: i32, h: i32, view: [f64; 4],
-             trial: Option<Trial>) -> FrameReport {
+             trial: Option<Trial>, keep_colour: bool) -> FrameReport {
     let is_trial = trial.is_some();
     let max_level = trial.as_ref().and_then(|t| t.max_level);
     core.trial = trial;
-    let mut rep = paint_now(core, fbo, w, h, view);
+    let mut rep = paint_now(core, fbo, w, h, view, keep_colour);
     if is_trial && rep.error.is_empty() && rep.read_failure.is_empty() {
         rep.trial_covered = Some(view_covered(core, view));
         let admitted = admitted_level(core.pyr.coarsest(), rep.level);
@@ -188,7 +188,7 @@ fn admitted_level(coarsest: u8, level: i64) -> u8 {
     u8::try_from(level).map_or(coarsest, |l| l.min(coarsest))
 }
 
-fn paint_now(core: &mut ViewerCore, fbo: u32, w: i32, h: i32, view: [f64; 4]) -> FrameReport {
+fn paint_now(core: &mut ViewerCore, fbo: u32, w: i32, h: i32, view: [f64; 4], keep_colour: bool) -> FrameReport {
     let started = Instant::now();
     let mut rep = FrameReport { frame: core.frames + 1, ..Default::default() };
     core.frames += 1;
@@ -290,7 +290,7 @@ fn paint_now(core: &mut ViewerCore, fbo: u32, w: i32, h: i32, view: [f64; 4]) ->
     let t_draw = Instant::now();
     rep.base_overflow = base_overflow;
     let mut pc = phase_time::PhaseClock::new(core.cfg.draw_log && core.trace.on(), rep.frame);
-    let Some((rows, made)) = compose::draw(core, &mut rep, fbo, w, h, view, base_overflow, &mut pc) else { return rep };
+    let Some((rows, made)) = compose::draw(core, &mut rep, fbo, w, h, view, base_overflow, keep_colour, &mut pc) else { return rep };
     let gpu = core.gpu.as_ref().unwrap();
     rep.draw_ms = t_draw.elapsed().as_secs_f64() * 1000.0;
     phase_time::record(&core.trace, &pc, rep.draw_ms, rep.composed, made, rows.len(), core.attaches,

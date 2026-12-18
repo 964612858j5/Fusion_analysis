@@ -62,3 +62,6 @@ pub mod vt;
 pub mod zarr_v2;
 
 mod py;
+
+#[cfg(test)]
+mod multiroi_spike_tests;

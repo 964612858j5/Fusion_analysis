@@ -368,7 +368,7 @@ def test_with_no_drawing_mode_the_middle_button_pans(app):
 def test_no_drawing_mode_hides_both_tool_panels_and_says_so(app):
     panel = _panel(None)
     assert panel._roi_ctrl.isHidden() and panel._patch_ctrl.isHidden()
-    assert "Jump" in panel.hint.text() and "Left-drag" not in panel.hint.text()
+    assert panel.hint.isHidden()
 
 
 def test_in_roi_mode_a_click_inside_an_existing_roi_navigates(app):
@@ -401,14 +401,10 @@ def test_the_mode_buttons_toggle_off_to_no_drawing_mode(app):
     assert page._btn_mode_roi.isChecked() and not page._btn_mode_patch.isChecked()
     assert ov._mode == "roi"
 
-    status_before = ov.status.text()
     page._btn_mode_roi.click()                    # the active one: off
     assert not page._btn_mode_roi.isChecked() and not page._btn_mode_patch.isChecked()
     assert ov._mode is None
-    # No mode sentence in the status line any more (it took a row a click
-    # meant for the tissue landed on); the hint line carries the mouse help.
-    assert ov.status.text() == status_before
-    assert "Jump" in ov.hint.text()
+    assert ov.hint.isHidden()
 
     page._btn_mode_patch.click()                  # on
     assert page._btn_mode_patch.isChecked() and ov._mode == "patch"

@@ -692,94 +692,45 @@ def test_a_computed_channel_can_be_hidden_without_losing_its_correction(
     assert "CD3" in page._raw_save_channels()
 
 
-# ── 5. Save names the channels it writes raw ─────────────────────────────
+# ── 5. Untouched channels retain their raw classification ────────────────
 
-def _confirm_recorder(monkeypatch):
-    asked = []
-
-    class _Msg:
-        Ok = 0x00000400
-        Cancel = 0x00400000
-
-        @staticmethod
-        def question(*a, **k):
-            asked.append(a[2] if len(a) > 2 else "")
-            return _Msg.Ok
-
-        @staticmethod
-        def information(*a, **k):
-            pass
-
-        @staticmethod
-        def warning(*a, **k):
-            pass
-
-    monkeypatch.setattr(sp, "QMessageBox", _Msg)
-    return asked, _Msg
-
-
-def test_save_lists_the_raw_channels_once(app, monkeypatch):
+def test_an_untouched_channel_counts_as_raw(app):
     page = _page(app)
-    page._explore_tab = _RecordingExploreTab()
-    _finish_run(page, ["CD3"], method="tophat")
-    page._channel_rows["CD3"]["method_cb"].setCurrentText("TopHat")
-    _decide(page, "CD3", "tophat")
-    page._channel_rows["CD3"]["checkbox"].setChecked(True)
-    _finish_run(page, ["CD3"], method="tophat")
-    # CD20 is DECIDED but was never computed -> raw. CD3 is computed -> not.
-    page._channel_rows["CD20"]["method_cb"].setCurrentText("cucim")
-    _decide(page, "CD20", "cucim")
-    page._channel_rows["CD20"]["checkbox"].setChecked(True)
-    asked, _ = _confirm_recorder(monkeypatch)
-
-    assert page._raw_save_channels() == ["CD20"]
-    assert page._confirm_raw_channels() is True
-    assert len(asked) == 1, "the confirmation was shown more than once"
-    assert "CD20" in asked[0]
-    assert "CD3" not in asked[0].replace("CD20", "")
-
-
-def test_an_untouched_channel_counts_as_raw(app, monkeypatch):
-    page = _page(app)
-    _confirm_recorder(monkeypatch)
-
     assert page._raw_save_channels() == ["CD3", "CD20"]
-    # ...and the reference channel is not one of them.
     assert "DAPI" not in page._raw_save_channels()
 
 
-def test_cancelling_the_confirmation_stops_the_save(app, monkeypatch):
-    page = _page(app)
-    page.output_dir = "/nonexistent-should-never-be-written"
-    page._analysis_region_mode = "full_wsi"
-    asked, msg = _confirm_recorder(monkeypatch)
-    monkeypatch.setattr(msg, "question",
-                        staticmethod(lambda *a, **k: msg.Cancel))
-    made = []
-    monkeypatch.setattr(sp, "create_full_wsi_context",
-                        lambda *a, **k: made.append(a))
-
-    page._save_and_continue()
-
-    assert made == [], "Save went ahead after the confirmation was cancelled"
-
-
-def test_no_confirmation_when_everything_is_corrected(app, monkeypatch):
-    page = _page(app)
-    page._explore_tab = _RecordingExploreTab()
-    for ch in ("CD3", "CD20"):
-        page._channel_rows[ch]["method_cb"].setCurrentText("TopHat")
-        _decide(page, ch, "tophat")
-        page._channel_rows[ch]["checkbox"].setChecked(True)
-    _finish_run(page, ["CD3", "CD20"], method="tophat")
-    asked, _ = _confirm_recorder(monkeypatch)
-
-    assert page._raw_save_channels() == []
-    assert page._confirm_raw_channels() is True
-    assert asked == []
-
-
 # ── 8. the landing channel is DAPI ───────────────────────────────────────
+
+@pytest.mark.parametrize('all_corrected', [False, True])
+def test_save_reports_only_channels_in_real_correction_result(app, tmp_path, monkeypatch, all_corrected):
+    from test_step0_correction_param_inheritance import (
+        _page as correction_page, _set_global, _write_real_corrected_zarr,
+        _prepare_no_patch_intensity_save)
+    page = correction_page(app)
+    try:
+        page.patches = []
+        page.output_dir = str(tmp_path / 'project')
+        page._channel_order = ['DAPI', 'CD3', 'CD20']
+        page._channel_decisions = {'CD3': 'tophat', 'CD20': 'tophat' if all_corrected else 'original'}
+        _set_global(page, 35, 61)
+        rois = [page._full_wsi_roi()]
+        step0_dir = tmp_path / 'stable_roi' / 'step0'
+        step0_dir.mkdir(parents=True)
+        page._roi_context = {'roi_id': 'stable_roi', 'step_dirs': {'step0': str(step0_dir)}}
+        page._roi_context_sig = page._roi_context_signature(rois)
+        channels = ('CD3', 'CD20') if all_corrected else ('CD3',)
+        _write_real_corrected_zarr(step0_dir, page.loader, page._build_config(), rois,
+                                   process_channels=channels)
+        _prepare_no_patch_intensity_save(page, monkeypatch)
+        messages = []
+        monkeypatch.setattr(sp.QMessageBox, 'information', lambda parent, title, text: messages.append((title, text)))
+        monkeypatch.setattr(sp.QMessageBox, 'question', lambda *a, **k: pytest.fail('unexpected confirmation'))
+        page._save_and_continue()
+        expected = 'Saved!\ntophat: CD20, CD3' if all_corrected else 'Saved!\ntophat: CD3'
+        assert messages[-1] == ('Step0', expected)
+    finally:
+        page.close()
 #
 # A slide opens on the channel that shows where the tissue IS, not on
 # whichever marker happens to be first in the panel file. DAPI is a

@@ -771,19 +771,19 @@ def test_a_failed_read_of_the_previous_slide_does_not_touch_the_new_one(
 
         good = _Loader(99.0)
         panel.bind_dataset((2, "/B.tif"), loader=good, full_shape=(64, 64))
-        panel.status.setText("Loading overview, please wait...")
+        panel._refresh_hint()
 
         gate.set()                       # A fails, after the switch
         _pump(app, 2.0,
               until=lambda: not (op.live_overview_workers() - before))
 
-        assert "failed" not in panel.status.text().lower(), panel.status.text()
+        assert "failed" not in panel.hint.text().lower(), panel.hint.text()
         assert _blank(panel)
 
         # B's own failure IS reported.
         panel._on_overview_failed("B is unreadable", panel._ov_gen,
                                   panel.loader, panel.dataset_token())
-        assert "failed" in panel.status.text().lower()
+        assert "failed" in panel.hint.text().lower()
     finally:
         gate.set()
         _pump(app, 5.0,

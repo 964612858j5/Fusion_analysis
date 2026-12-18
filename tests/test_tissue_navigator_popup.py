@@ -205,17 +205,18 @@ def test_no_loader_does_not_trigger_load(app, monkeypatch):
 
 
 # A: completion clears the "Loading..." state and sets the thumbnail image.
-def test_overview_completion_clears_loading(app):
+def test_overview_completion_installs_thumbnail(app):
     import numpy as np
     from block01.ui.widgets.tissue_navigator_popup import TissueNavigatorPopup
-    p = TissueNavigatorPopup(loader=_FakeLoader(), nuc_ch="DAPI")
-    ov = p.overview
-    assert "Loading" in ov.status.text()            # starts in loading state
-    ov.full_h, ov.full_w = 2000, 2200
-    ov._t0 = 0
-    ov._on_overview_loaded(np.ones((50, 55), dtype=np.float32))
-    assert ov.img_item.image is not None            # thumbnail set
-    assert "Loading" not in ov.status.text()         # loading cleared
+    popup = TissueNavigatorPopup(loader=_FakeLoader(), nuc_ch="DAPI")
+    try:
+        panel = popup.overview
+        panel.full_h, panel.full_w = 2000, 2200
+        panel._t0 = 0
+        panel._on_overview_loaded(np.ones((50, 55), dtype=np.float32))
+        assert panel.img_item.image is not None
+    finally:
+        popup.close()
 
 
 # B: native window controls — windowType is a real Window (not Tool) with min/max/close.
@@ -283,151 +284,16 @@ def _band_in_popup(popup, widget):
     return QtCore.QRect(top_left, rect.size())
 
 
-def test_the_overview_success_line_is_hidden_inside_the_popup(app):
-    """Gate 1: the metadata line is not on screen in the Tissue Preview."""
-    popup = _shown_popup(app)
-    try:
-        panel = popup.overview
-        assert panel.status.isVisible(), "the Loading line must start visible"
-        _load_overview(app, panel)
-        text = " ".join(panel.status.text().split())
-        assert text.startswith("Full image ") and "| Overview " in text, text
-        assert not panel.status.isVisible(), \
-            f"the success line is still on screen: {text!r}"
-    finally:
-        popup.close()
 
 
-def test_hiding_the_success_line_gives_the_canvas_its_room_back(app):
-    """Gate 2: the row is RELEASED, not merely blanked."""
-    popup = _shown_popup(app)
-    try:
-        panel = popup.overview
-        before_status = _band_in_popup(popup, panel.status)
-        before_view = _band_in_popup(popup, panel.gview)
-        assert before_status.height() > 0, "the status line had no height"
-
-        _load_overview(app, panel)
-
-        after_view = _band_in_popup(popup, panel.gview)
-        assert after_view.height() > before_view.height(), (
-            f"the canvas did not grow: {before_view.height()} -> "
-            f"{after_view.height()}")
-        # The band the status line used to own is now canvas.
-        viewport = panel.gview.viewport()
-        band_centre = before_status.center()
-        local = viewport.mapFrom(popup, band_centre)
-        assert viewport.rect().contains(local), (
-            f"the old status band {before_status} is still not inside the "
-            f"canvas viewport {_band_in_popup(popup, viewport)}")
-    finally:
-        popup.close()
 
 
-def test_a_real_click_on_the_old_status_band_asks_to_navigate(app):
-    """Gate 3: a real Qt click there, through the product's own event path."""
-    from block01.qt import QtCore, QtTest
-
-    popup = _shown_popup(app)
-    try:
-        panel = popup.overview
-        panel._set_mode("patch")
-        before_status = _band_in_popup(popup, panel.status)
-        _load_overview(app, panel)
-
-        seen = []
-        panel.navigate_requested.connect(lambda y, x: seen.append((y, x)))
-        viewport = panel.gview.viewport()
-        local = viewport.mapFrom(popup, before_status.center())
-        assert viewport.rect().contains(local)
-
-        QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton,
-                                QtCore.Qt.NoModifier, local)
-        for _ in range(4):
-            app.processEvents()
-
-        assert len(seen) == 1, f"one click, {len(seen)} navigation requests"
-        y, x = seen[0]
-        assert 0 <= y < panel.full_h and 0 <= x < panel.full_w, (y, x)
-    finally:
-        popup.close()
 
 
-@pytest.mark.parametrize("message", [
-    "Loading...",
-    "Loading overview, please wait...",
-    "Overview load failed: no such file",
-    "⚠ Patch centre is outside all ROIs",
-    "Patch editing is not available in this step.",
-])
-def test_everything_the_user_has_to_read_stays_visible(app, message):
-    """Gate 4: only the pure metadata line is hidden."""
-    popup = _shown_popup(app)
-    try:
-        panel = popup.overview
-        _load_overview(app, panel)
-        assert not panel.status.isVisible()
-
-        panel.status.setText(message)
-        for _ in range(4):
-            app.processEvents()
-        assert panel.status.isVisible(), f"{message!r} was hidden"
-        assert panel.status.text() == message
-    finally:
-        popup.close()
 
 
-def test_the_status_line_comes_and_goes_with_the_message(app):
-    """Gate 5: a round trip, with the canvas following it each way."""
-    from block01.qt import QtCore
-
-    popup = _shown_popup(app)
-    try:
-        panel = popup.overview
-        viewport = panel.gview.viewport()
-        band = _band_in_popup(popup, panel.status)
-        assert panel.status.isVisible()          # Loading...
-
-        _load_overview(app, panel)               # success -> hidden
-        assert not panel.status.isVisible()
-        grown = panel.gview.height()
-        assert viewport.rect().contains(viewport.mapFrom(popup, band.center()))
-
-        panel.status.setText("Overview load failed: disk went away")
-        for _ in range(6):
-            app.processEvents()
-        assert panel.status.isVisible(), "a failure must come back on screen"
-        assert panel.gview.height() < grown, "the canvas kept the room"
-
-        panel.status.setText("Full image 59040×42000 px  |  "
-                             "Overview 48×34 px  (0.3s)")
-        for _ in range(6):
-            app.processEvents()
-        assert not panel.status.isVisible()
-        assert panel.gview.height() == grown
-        assert viewport.rect().contains(viewport.mapFrom(popup, band.center()))
-        del QtCore
-    finally:
-        popup.close()
 
 
-def test_step0_s_own_overview_panel_still_shows_the_line(app):
-    """Gate 6: the policy belongs to this popup, not to the shared class."""
-    from block01.ui.step0.overview_panel import OverviewPanel
-
-    panel = OverviewPanel(_JumpLoader(), "DAPI", lazy=True)
-    panel.resize(420, 420)
-    panel.show()
-    for _ in range(6):
-        app.processEvents()
-    try:
-        _load_overview(app, panel)
-        text = " ".join(panel.status.text().split())
-        assert text.startswith("Full image ") and "| Overview " in text
-        assert panel.status.isVisible(), \
-            "Step0's own panel lost its status line: the class was changed"
-    finally:
-        panel.close()
 
 
 # ── G3.2b.3.1: the row UNDER the status line must not take its place ───────
@@ -529,7 +395,6 @@ def test_the_popup_drops_the_info_row_the_lists_already_show(app):
         for _ in range(8):
             app.processEvents()
         window_h = popup.height()
-        assert not panel.status.isVisible()
         assert not panel._info_lbl.isVisible(), \
             "the duplicated info row is still between canvas and click"
 
@@ -554,18 +419,12 @@ def test_the_popup_drops_the_info_row_the_lists_already_show(app):
             "a text row is still sitting between the canvas and the lists: "
             f"{[type(c).__name__ for c in below]}")
         tall = viewport.height()
-
-        # Put the row back the way it was and the canvas loses that height
-        # again -- the same popup, so this compares like with like.
-        popup._roi_lists = None
-        popup._apply_overview_status_policy()
-        for _ in range(6):
+        panel._info_lbl.show()
+        for _ in range(8):
             app.processEvents()
-        assert panel._info_lbl.isVisible()
-        assert popup.height() == window_h, "the window changed size: not like with like"
-        assert panel.gview.viewport().height() < tall, (
-            f"the row was costing the canvas nothing: "
-            f"{panel.gview.viewport().height()} vs {tall}")
+        assert popup.height() == window_h
+        assert viewport.height() < tall
+
     finally:
         popup.close()
 
@@ -607,22 +466,6 @@ def test_the_bottom_edge_of_the_canvas_navigates_in_the_real_hierarchy(app):
         popup.close()
 
 
-def test_step0_s_own_panel_keeps_both_its_status_and_info_rows(app):
-    """The policy is this popup's. Step0's page shows both rows as before."""
-    from block01.ui.step0.overview_panel import OverviewPanel
-
-    panel = OverviewPanel(_JumpLoader(), "DAPI", lazy=True)
-    panel.resize(420, 520)
-    panel.show()
-    for _ in range(6):
-        app.processEvents()
-    try:
-        _with_real_roi_and_patches(app, panel)
-        assert panel.status.isVisible(), "Step0 lost its status line"
-        assert panel._info_lbl.isVisible(), "Step0 lost its info row"
-        assert panel._info_lbl.text(), "the info row should have content here"
-    finally:
-        panel.close()
 
 
 # ── G3.2b.3.2: the hidden success line must not come back as a TOOLTIP ──
@@ -641,59 +484,44 @@ def _tooltips(panel):
             "" if viewport is None else viewport.toolTip())
 
 
-def test_the_hidden_success_line_leaves_no_tooltip_behind(app):
-    """Gate 1: hidden means hidden -- not moved into a hover."""
-    popup = _shown_popup(app)
+def test_standalone_panel_keeps_info_and_tooltips(app):
+    from block01.ui.step0.overview_panel import OverviewPanel
+    panel = OverviewPanel(_JumpLoader(), "DAPI", lazy=True)
+    panel.resize(420, 520)
+    panel.show()
     try:
-        panel = popup.overview
-        _load_overview(app, panel)
-        text = " ".join(panel.status.text().split())
-        # the line really was written, and really is hidden...
-        assert text.startswith("Full image ") and "| Overview " in text, text
-        assert not panel.status.isVisible()
-        # ...and it is nowhere in a tooltip.
-        view_tip, viewport_tip = _tooltips(panel)
-        assert view_tip == "", f"the canvas kept a tooltip: {view_tip!r}"
-        assert viewport_tip == "", (
-            f"the canvas's viewport kept a tooltip: {viewport_tip!r}")
-        for tip in (view_tip, viewport_tip):
-            assert "Full image" not in tip and "Overview" not in tip
+        before = _tooltips(panel)
+        _with_real_roi_and_patches(app, panel)
+        assert panel._info_lbl.isVisible() and panel._info_lbl.text()
+        assert _tooltips(panel) == before
     finally:
-        popup.close()
+        panel.close()
 
 
-def test_no_state_round_trip_ever_restores_the_tooltip(app):
-    """Gate 2: Loading -> success -> failed -> success, tooltip empty at
-    every step, and the VISIBLE behaviour unchanged at every step."""
+def test_failures_and_recovery_keep_canvas_tooltips_empty(app):
     popup = _shown_popup(app)
     try:
         panel = popup.overview
-
-        # 1. Loading -- visible, no tooltip.
-        assert panel.status.isVisible()
         assert _tooltips(panel) == ("", "")
-
-        # 2. the success metadata -- hidden, no tooltip.
         _load_overview(app, panel)
-        assert not panel.status.isVisible()
-        assert _tooltips(panel) == ("", ""), _tooltips(panel)
-
-        # 3. a failure -- visible again, still no tooltip.
-        panel.status.setText("Overview load failed: disk went away")
-        for _ in range(6):
-            app.processEvents()
-        assert panel.status.isVisible()
-        assert _tooltips(panel) == ("", ""), _tooltips(panel)
-
-        # 4. success again -- hidden again, and still no tooltip.
-        panel.status.setText("Full image 59040×42000 px  |  "
-                             "Overview 48×34 px  (0.3s)")
-        for _ in range(6):
-            app.processEvents()
-        assert not panel.status.isVisible()
-        assert _tooltips(panel) == ("", ""), _tooltips(panel)
+        assert _tooltips(panel) == ("", "")
+        panel._on_overview_failed("disk went away")
+        assert panel.hint.isVisible() and "disk went away" in panel.hint.text()
+        assert _tooltips(panel) == ("", "")
+        _load_overview(app, panel)
+        assert "disk went away" not in panel.hint.text()
+        panel.set_edit_policy(roi_create=False, roi_delete=True, patch_edit=True)
+        panel._set_mode('roi')
+        assert panel.hint.isVisible() and 'not available' in panel.hint.text()
+        panel._set_mode('patch')
+        assert 'not available' not in panel.hint.text()
+        assert _tooltips(panel) == ("", "")
     finally:
         popup.close()
+
+
+
+
 
 
 def test_the_popup_module_writes_no_metadata_tooltip_at_all(app):
@@ -715,27 +543,3 @@ def test_the_popup_module_writes_no_metadata_tooltip_at_all(app):
         if "setToolTip(" in stripped and not stripped.startswith("#"):
             assert 'setToolTip("")' in stripped, (
                 f"a non-empty tooltip is set in the popup: {stripped!r}")
-
-
-def test_step0_s_own_panel_is_untouched_by_the_tooltip_policy(app):
-    """Gate 4: the policy is this popup's, not the shared class's."""
-    from block01.ui.step0.overview_panel import OverviewPanel
-
-    panel = OverviewPanel(_JumpLoader(), "DAPI", lazy=True)
-    panel.resize(420, 420)
-    panel.show()
-    for _ in range(6):
-        app.processEvents()
-    try:
-        before = _tooltips(panel)
-        _load_overview(app, panel)
-        # its status line is still the visible one it always was...
-        text = " ".join(panel.status.text().split())
-        assert text.startswith("Full image ") and "| Overview " in text
-        assert panel.status.isVisible(), (
-            "Step0's own panel lost its status line: the class was changed")
-        # ...and the popup's local policy did not reach in and change its
-        # tooltips either way.
-        assert _tooltips(panel) == before
-    finally:
-        panel.close()

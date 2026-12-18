@@ -78,14 +78,6 @@ def test_the_region_question_leaves_a_child_window_usable(app, window):
     nav.deleteLater()
 
 
-@pytest.mark.parametrize("button, want", [(QtWidgets.QMessageBox.Ok, True),
-                                          (QtWidgets.QMessageBox.Cancel, False)])
-def test_the_raw_channels_question_answers_the_same_way(app, window, monkeypatch, button, want):
-    page = window._step0
-    monkeypatch.setattr(page, "_raw_save_channels", lambda: ["CD3", "CD8"])
-    _answer_after(app, lambda box: None, lambda box: box.button(button).click())
-    assert page._confirm_raw_channels() is want
-    assert window.centralWidget().isEnabled()
 
 
 def test_a_question_closed_unanswered_is_a_cancel(app, window):

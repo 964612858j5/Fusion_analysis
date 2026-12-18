@@ -607,11 +607,9 @@ def test_the_real_save_path_resumes_only_after_the_thread_exits(
     page, timeline = _drive_real_save(app, monkeypatch, tmp_path, tab)
     worker = page._wsi_worker
 
-    # Save asks first -- the raw-channel confirmation happens before Save
-    # does anything at all -- and the Explore release is still the first
-    # step of the run itself, ahead of the dialog and the worker.
-    assert timeline[0] == "dialog:question", timeline
-    assert timeline.index("release") == 1
+    # Save begins the viewer release without a raw-channel question.
+    assert "dialog:question" not in timeline
+    assert timeline[0] == "release", timeline
     assert watched and watched[0] is worker
 
     assert _wait_until(lambda: worker.emitted.is_set())

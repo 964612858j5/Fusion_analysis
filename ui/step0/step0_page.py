@@ -795,15 +795,9 @@ class Step0Page(QWidget):
             "QPushButton:hover{background:#222;}"
             "QPushButton:checked{background:#e06c75;color:#111;font-weight:bold;}")
 
-        self._btn_rename_roi = QPushButton("✎")
-        self._btn_rename_roi.setToolTip("Rename selected ROI")
-        theme_widgets.button(self._btn_rename_roi, "panel",
-                             "padding:3px 7px;font-size:10px;")
-
         tool_row.addWidget(self._btn_mode_roi)
         tool_row.addWidget(self._btn_mode_patch)
         tool_row.addSpacing(6)
-        tool_row.addWidget(self._btn_rename_roi)
         tool_row.addStretch()
 
         # Each button toggles its own mode; clicking the active one turns
@@ -812,7 +806,6 @@ class Step0Page(QWidget):
         self._btn_mode_roi.clicked.connect(lambda: self._on_mode_button("roi"))
         self._btn_mode_patch.clicked.connect(lambda: self._on_mode_button("patch"))
         self._btn_delete_sel.clicked.connect(self._delete_selected_item)
-        self._btn_rename_roi.clicked.connect(self._rename_selected_roi)
         tb_lay.addLayout(tool_row)
 
         # Overview（DAPI thumbnail + patch 绘制）
@@ -872,6 +865,11 @@ class Step0Page(QWidget):
             "QListWidget::item:selected{background:#1f3a2a;}"
         )
         self._roi_list.itemSelectionChanged.connect(self._on_roi_selection_changed)
+        self._roi_list.itemDoubleClicked.connect(
+            lambda item: self._rename_roi_item(item))
+        self._roi_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._roi_list.customContextMenuRequested.connect(
+            lambda pos: self._rename_list_menu(self._roi_list, pos, self._rename_roi_item))
         ll_lay.addWidget(self._roi_list, stretch=1)   # ROI list ~1/5 of popup
 
         # Patch 列表区（标题行 + Del按钮 + 列表）
@@ -909,6 +907,11 @@ class Step0Page(QWidget):
         # ruling, 2026-09-24).
         self._patch_list.itemDoubleClicked.connect(
             lambda item: self._rename_patch_at(self._patch_list.row(item)))
+        self._patch_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._patch_list.customContextMenuRequested.connect(
+            lambda pos: self._rename_list_menu(
+                self._patch_list, pos,
+                lambda item: self._rename_patch_at(self._patch_list.row(item))))
         ll_lay.addWidget(self._patch_list, stretch=1)   # Patch list ~1/5 of popup
 
         self._patch_warning = QLabel("")
@@ -5053,8 +5056,7 @@ class Step0Page(QWidget):
                         config, saved_rois, manifest.get("corrected_decisions") or {}, manifest, zarr_path))
         QMessageBox.information(
             self, "No changes",
-            "No background-correction or Intensity parameters have changed.\n\n"
-            "The existing saved results will be reused; nothing was saved.")
+            "No changes. Nothing saved.")
 
     def _save_step0_remap_config(self):
         """Private compatibility entry; the visible Save uses `_emit_complete`."""
@@ -5797,7 +5799,6 @@ class Step0Page(QWidget):
         saving = not self._btn_continue.isEnabled()
         roi_create = not saving and (self._navigator_roi_policy == "full")
         roi_delete = not saving and (self._navigator_roi_policy in ("full", "delete_only"))
-        self._btn_rename_roi.setEnabled(not saving)
         for panel in self._registered_roi_overviews():
             panel.set_edit_policy(
                 roi_create=roi_create,
@@ -6959,7 +6960,7 @@ class Step0Page(QWidget):
         delete an ROI could still do it from the list.
         """
         if not self.overview._roi_delete_allowed:
-            self.overview.status.setText(
+            self._drawing_overview()._show_notice(
                 "Deleting an ROI is not available in this step.")
             return
         idxs = sorted(
@@ -6992,12 +6993,13 @@ class Step0Page(QWidget):
         self.overview._update_info()
         self.overview.rois_changed.emit(list(self.overview._rois))
         self.overview.patches_changed.emit(self.overview._patch_coords())
+        self._drawing_overview()._refresh_hint()
         self._patch_warning.setVisible(False)
 
     def _delete_selected_patches(self):
         """批量删除所有选中的patch，从大到小索引顺序删除避免偏移"""
         if not self.overview._patch_edit_allowed:
-            self.overview.status.setText(
+            self._drawing_overview()._show_notice(
                 "Patch editing is not available in this step.")
             return
         idxs = sorted(
@@ -7013,6 +7015,7 @@ class Step0Page(QWidget):
         self.overview._update_info()
         self.overview.patches_changed.emit(self.overview._patch_coords())
         self.overview.rois_changed.emit(list(self.overview._rois))
+        self._drawing_overview()._refresh_hint()
 
     def _begin_add_roi(self):
         existing = {r["name"] for r in self.overview._rois}
@@ -7023,8 +7026,6 @@ class Step0Page(QWidget):
             next_name = f"ROI_{n}"
         self.overview._roi_name_edit.setText(next_name)
         self.overview._set_mode("roi")
-        self.overview.status.setText(
-            "Draw ROI vertices on the overview, then press Enter or right-click to close.")
 
     def _delete_selected_roi(self):
         idx = self._roi_selected_idx
@@ -7052,11 +7053,30 @@ class Step0Page(QWidget):
         self.overview._update_info()
         self.overview.rois_changed.emit(list(self.overview._rois))
         self.overview.patches_changed.emit(self.overview._patch_coords())
+        self._drawing_overview()._refresh_hint()
         if dead_patch_indices:
             self._patch_warning.setVisible(False)
 
+    def _rename_list_menu(self, widget, pos, rename):
+        item = widget.itemAt(pos)
+        if item is None:
+            return
+        menu = QtWidgets.QMenu(widget)
+        action = menu.addAction("Rename")
+        if widget is self._roi_list:
+            action.setEnabled(self._btn_continue.isEnabled())
+        chosen = menu.exec_(widget.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+        if action.isEnabled() and chosen == action:
+            rename(item)
+
+    def _rename_roi_item(self, item):
+        self._roi_list.setCurrentItem(item)
+        self._rename_selected_roi()
+
     def _rename_selected_roi(self):
         if not self._btn_continue.isEnabled():
+            self._drawing_overview()._show_notice("ROI rename is unavailable while Save is running.")
             return
         idx = self._roi_selected_idx
         if idx < 0 or idx >= len(self.overview._rois):
@@ -7082,6 +7102,7 @@ class Step0Page(QWidget):
             pass
         self.overview._update_info()
         self.overview.rois_changed.emit(list(self.overview._rois))
+        self._drawing_overview()._refresh_hint()
 
     def _current_patch_label(self):
         idx = self.current_patch_idx
@@ -7181,7 +7202,10 @@ class Step0Page(QWidget):
             QMessageBox.warning(self, "Duplicate name",
                                 f'Patch name "{new}" already exists.\nPlease choose a different name.')
             return False
-        return panel.rename_patch(idx, new)
+        renamed = panel.rename_patch(idx, new)
+        if renamed:
+            self._drawing_overview()._refresh_hint()
+        return renamed
 
     def _delete_selected_patch(self):
         idx = self._patch_selected_idx
@@ -12092,9 +12116,12 @@ class Step0Page(QWidget):
         menu = self.__dict__.get("_btn_save_menu")
         if menu is not None:
             menu.setEnabled(bool(on))
-        if not hasattr(self, "_btn_rename_roi"):
-            return
-        self._apply_navigator_edit_policy()
+        if "_roi_list" in self.__dict__:
+            self._apply_navigator_edit_policy()
+            if on:
+                panel = self._drawing_overview()
+                if panel.hint.text() == "ROI rename is unavailable while Save is running.":
+                    panel._refresh_hint()
 
     def _save_as_new_workspace(self):
         """Save into a new workspace whatever the current one is."""
@@ -12597,39 +12624,15 @@ class Step0Page(QWidget):
                 "open this correction as the one being edited.")
         return changed
 
-    def _confirm_raw_channels(self):
-        """Name the channels Save will write as RAW, once, and ask.
-
-        Save is the moment the decision becomes an artifact, and the set it
-        writes raw is not visible anywhere else in one place: it is the
-        union of "never ticked", "assigned Original" and "ticked but never
-        actually computed" -- three different reasons, three different
-        corners of the UI. A run that silently writes half the panel raw is
-        the kind of thing found weeks later in Step 2.
-
-        Once: one dialog per Save press, listing channels, not one prompt
-        per channel. Returns True to go ahead.
-        """
-        raw = self._raw_save_channels()
-        if not raw:
-            return True
-        shown = ", ".join(raw[:12])
-        if len(raw) > 12:
-            shown += f", … (+{len(raw) - 12} more)"
-        text = (f"{len(raw)} channel{'s' if len(raw) != 1 else ''} will be saved "
-                f"WITHOUT background correction:\n\n{shown}\n\n"
-                "A channel is saved raw when it is assigned Original or has no "
-                "current computed result. Continue?")
-        if self._main_window_holding_this_page() is None:   # a page on its own
-            answer = QMessageBox.question(
-                self, "Channels saved as raw", text,
-                QMessageBox.Ok | QMessageBox.Cancel, QMessageBox.Ok)
-            return answer == QMessageBox.Ok
-        box = QMessageBox(QMessageBox.Question, "Channels saved as raw", text,
-                          QMessageBox.Ok | QMessageBox.Cancel, self)
-        box.setDefaultButton(QMessageBox.Ok)
-        clicked = self._ask_holding_the_main_window(box)
-        return clicked is not None and box.standardButton(clicked) == QMessageBox.Ok
+    def _show_step0_saved(self, decisions):
+        adjusted = self._records(STEP0_TABLE)["user_adjusted"]
+        lines = ["Saved!"]
+        for label, channels in (("remap", sorted(adjusted)),
+                                ("tophat", sorted(ch for ch, method in (decisions or {}).items() if method == "tophat")),
+                                ("cucim", sorted(ch for ch, method in (decisions or {}).items() if method == "cucim"))):
+            if channels:
+                lines.append(f"{label}: {', '.join(channels)}")
+        QMessageBox.information(self, "Step0", "\n".join(lines))
 
     def _save_and_continue(self):
         if self.loader is None:
@@ -12703,7 +12706,6 @@ class Step0Page(QWidget):
         context_reused = (
             has_context and not self._save_as_requested
             and getattr(self, "_roi_context_sig", None) == sig)
-        raw_confirmed = False
         region_rewritten = False     # an overwrite with a new region is a change
         if (has_context and not self._save_as_requested
                 and getattr(self, "_roi_context_sig", None) != sig):
@@ -12711,10 +12713,6 @@ class Step0Page(QWidget):
             if choice == "cancel":
                 return
             if choice == "overwrite":
-                # Asked before the workspace is touched, like a new one.
-                if not self._confirm_raw_channels():
-                    return
-                raw_confirmed = True
                 workspace_session.rewrite_geometry(
                     self._roi_context, rois[0], full_wsi=self._is_full_wsi_mode())
                 self._roi_context_sig = sig
@@ -12726,13 +12724,6 @@ class Step0Page(QWidget):
             print(f"[Step0] reusing roi_context roi_id={self._roi_context['roi_id']} "
                   f"(analysis region unchanged)")
         else:
-            # A first Save may create a new output tree.  Preserve the existing
-            # contract that canceling the raw-channel warning happens before
-            # that side effect.  Repeated Saves defer this confirmation until
-            # after no-change detection, so a no-op has only one dialog.
-            if not self._confirm_raw_channels():
-                return
-            raw_confirmed = True
             if self._is_full_wsi_mode():
                 self._roi_context = create_full_wsi_context(
                     self._project_output_dir, self.loader.shape, self.ome_path)
@@ -12760,9 +12751,6 @@ class Step0Page(QWidget):
             self._rm_keep_settings(config_path)
             write_json_atomic(config_path, config)
             self.loader.set_correction_config(config)
-
-        def _confirm_actual_save():
-            return raw_confirmed or self._confirm_raw_channels()
 
         corrected = {
             ch: method
@@ -12796,10 +12784,6 @@ class Step0Page(QWidget):
                     and not region_rewritten and not product_geometry_changed
                     and os.path.exists(zarr_path)):
                 self._show_save_no_changes()
-                return
-            # What will NOT be corrected, said once and only for a Save that
-            # will really write.  A no-op Save must show only "No changes".
-            if not _confirm_actual_save():
                 return
             _write_current_correction_config()
             # Block RM (§16.3-3): the first Save makes a correct run even
@@ -12836,12 +12820,7 @@ class Step0Page(QWidget):
                 self._settle_product(emptied, completed)
             if not completed:
                 return
-            QMessageBox.information(
-                self, "No background correction",
-                "No channel is assigned TopHat or cuCIM, so there is no "
-                "background correction to save.\n\n"
-                "That's fine — use Intensity in Background Correction to "
-                "adjust channel display mapping, or continue to Step1.")
+            self._show_step0_saved({})
             return
 
         # Incremental save: skip channels already in the corrected zarr with the
@@ -12869,8 +12848,6 @@ class Step0Page(QWidget):
             if not correction_changed and not intensity_changed and not region_rewritten:
                 self._show_save_no_changes()
                 return
-            if not _confirm_actual_save():
-                return
             _write_current_correction_config()
             self._rm_save_sigs = current_sigs
             # The same correct run, whatever changed: a withdrawn channel
@@ -12893,20 +12870,14 @@ class Step0Page(QWidget):
                     except Exception as exc:                # noqa: BLE001
                         product_swap.recover(run_dir)
                         error_hook.report(exc, "Step0 Save: removing withdrawn channels")
-                if completed and intensity_changed and not correction_changed:
-                    QMessageBox.information(
-                        self, "Intensity saved",
-                        "Intensity/remap parameters were saved.\n\n"
-                        "Background-correction parameters did not change, so the "
-                        "existing corrected results were reused.")
+                if completed:
+                    self._show_step0_saved(corrected)
             if not base_path:
                 zarr_path = self._rm_new_correct_run()    # a workspace's first run
             _finish(zarr_path)
             return
 
         # Hot-swap after the worker should touch ONLY the channels we reprocess.
-        if not _confirm_actual_save():
-            return
         _write_current_correction_config()
         self._rm_save_sigs = current_sigs
         # In place: same ROI and source -> only the changed channels are
@@ -12986,6 +12957,8 @@ class Step0Page(QWidget):
         if plan and run_dir:
             moved = {ch for _g, ch in plan[1]} if plan[0] == "in" else set(decisions or {})
             self._settle_product(run_dir, completed, moved)
+        if completed:
+            self._show_step0_saved(decisions)
 
     def _move_into_product(self, run_dir, plan):
         """`core.product_swap.apply_plan`, after the window has let every

@@ -142,7 +142,6 @@ def test_raw_only_rename_rebuilds_empty_product(app, tmp_path, monkeypatch):
     monkeypatch.setattr(page, "_rm_base_sigs", lambda _: {})
     monkeypatch.setattr(page, "_correction_settings_changed", lambda *_: False)
     monkeypatch.setattr(page, "_intensity_settings_changed", lambda: False)
-    monkeypatch.setattr(page, "_confirm_raw_channels", lambda: True)
     monkeypatch.setattr(page.loader, "set_correction_config", lambda _: None, raising=False)
     monkeypatch.setattr(page, "_emit_complete", lambda *_: True)
     monkeypatch.setattr(page, "_apply_corrected_store", lambda *_: None)
@@ -168,14 +167,41 @@ def test_save_rejects_conflicting_region_folder_names(app, tmp_path, monkeypatch
     page.deleteLater()
 
 
-def test_save_disables_roi_identity_edits(app, tmp_path):
+def test_save_disables_roi_identity_edits(app, tmp_path, monkeypatch):
     from test_step0_geometry_commit import _page
+    from block01.qt import QtWidgets
+    from block01.ui.step0 import step0_page as sp
     page, _, _ = _page(app, tmp_path, patches=())
+    page.overview._rois = []
+    page.overview._cur_pts = [(1, 1), (20, 1), (20, 20)]
+    page.overview._finish_roi()
+    page._roi_list.resize(200, 100)
+    page._roi_list.show()
+    app.processEvents()
+    item = page._roi_list.item(0)
+    assert item is not None
+    calls = []
+    monkeypatch.setattr(sp.QInputDialog, 'getText', lambda *a, **k: calls.append(True) or ('Renamed', True))
+    menu_enabled = []
+    def choose(menu, pos):
+        action = menu.actions()[0]
+        menu_enabled.append(action.isEnabled())
+        return action
+    monkeypatch.setattr(QtWidgets.QMenu, 'exec_', choose)
+    pos = page._roi_list.visualItemRect(item).center()
     page._set_save_enabled(False)
-    assert not page._btn_rename_roi.isEnabled()
+    assert not page._btn_continue.isEnabled()
     assert not page.overview.edit_policy()["roi_create"]
+    page._roi_list.customContextMenuRequested.emit(pos)
+    page._roi_list.itemDoubleClicked.emit(item)
+    assert menu_enabled == [False] and not calls
+    assert page.overview._rois[0]['name'] == 'ROI_1'
     page._set_save_enabled(True)
-    assert page._btn_rename_roi.isEnabled()
+    assert page._btn_continue.isEnabled()
+    page._roi_list.customContextMenuRequested.emit(pos)
+    assert menu_enabled == [False, True] and calls == [True]
+    assert page.overview._rois[0]['name'] == 'Renamed'
+    assert 'Save is running' not in page._drawing_overview().hint.text()
     page.deleteLater()
 
 
@@ -216,7 +242,6 @@ def test_workspace_continuous_multiroi_save_and_reopen(app, tmp_path, monkeypatc
     a = {"name": "A", "bbox_fullres": [0, 100, 0, 100], "polygon_fullres": [[0, 0], [100, 0], [100, 100], [0, 100]]}
     b = {"name": "B", "bbox_fullres": [200, 300, 200, 300], "polygon_fullres": [[200, 200], [300, 200], [300, 300], [200, 300]]}
     page.overview.set_rois_and_patches([a, b], [], False)
-    monkeypatch.setattr(page, "_confirm_raw_channels", lambda: True)
     monkeypatch.setattr(page, "_ask_region_changed", lambda: "overwrite")
     monkeypatch.setattr(page, "_persist_step0_remap_config", lambda: True)
     monkeypatch.setattr(page, "_restore_workspace_windows", lambda *a: None)

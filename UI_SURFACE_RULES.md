@@ -209,7 +209,10 @@ row, and the duplicate Tissue Preview button in the step bar.
 * **Patch names** (user ruling, 2026-09-24; plan block P) -- a patch keeps
   its id for life and every view shows its NAME: `P<id>` until the user
   renames it (double-click its row in the Tissue Navigator's patch list, or
-  its tile in the Patches strip). Deleting a patch renumbers nobody, and an
+  its tile in the Patches strip). In the Tissue Navigator, ROI and patch rows
+  also rename via right-click → `Rename`; ROI rows rename on double-click.
+  There is no pencil button, navigation-mode instruction line or bottom status
+  line; edit refusals and load errors use the existing hint area. Deleting a patch renumbers nobody, and an
   id is never reused. The navigator's patch list shows the name alone.
 * **Step0 row** -- tick, correction state slot, swatch, name, preview-method
   combo. THE TICK IS THE PICTURE (user ruling, 2026-09-17): a new slide shows
@@ -513,7 +516,10 @@ row, and the duplicate Tissue Preview button in the step bar.
   RM is not opened (`Not a project of this version`) and not written. The
   chooser is shown even for a single workspace (ruling 2026-10-03), the
   newest preselected so Enter opens it. Its region, patches, channel decisions, parameters and Intensity
-  come back, so an unchanged Save says `No changes`. `Save` writes the open
+  come back, so an unchanged Save says `No changes. Nothing saved.` under
+  `No changes`. A successful Save says `Saved!` and lists nonempty remap,
+  tophat and cucim channel groups; it does not ask about raw channels.
+  `Save` writes the open
   workspace; the `▾` joined to its right holds one item, `Save as new
   workspace`. A Save whose analysis region differs from the open workspace's
   asks first: `Save as new workspace` (default) / `Overwrite this workspace`

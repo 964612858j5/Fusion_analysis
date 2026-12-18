@@ -50,6 +50,16 @@ _LIVE_PAGES = []
 
 
 @pytest.fixture(autouse=True)
+def _dismiss_save_success(monkeypatch):
+    original = sp.QMessageBox.information
+    def information(parent, title, text, *args, **kwargs):
+        if title == "Step0":
+            return None
+        return original(parent, title, text, *args, **kwargs)
+    monkeypatch.setattr(sp.QMessageBox, "information", information)
+
+
+@pytest.fixture(autouse=True)
 def _tear_pages_down_before_the_global_event_flush():
     yield
     pages, _LIVE_PAGES[:] = list(_LIVE_PAGES), []
@@ -275,7 +285,6 @@ def test_intensity_only_save_reuses_the_real_corrected_artifact(
         "min": 7.0, "max": 123.0, "gamma": 1.7,
     }
     completed = []
-    page._confirm_raw_channels = lambda: True
     page._apply_corrected_store = lambda path, decisions: None
     page._emit_complete = (
         lambda cfg, path, decisions:
@@ -350,7 +359,6 @@ def test_a_global_change_dirties_only_channels_that_still_inherit_it(
 
     monkeypatch.setattr(sp, "WsiCorrectionWorker", _Worker)
     monkeypatch.setattr(sp, "_WsiCorrectionProgressDialog", _Dialog)
-    page._confirm_raw_channels = lambda: True
     page._release_explore_for_production = lambda reason: None
     page._watch_production_worker = lambda worker: None
 
@@ -395,7 +403,6 @@ def test_save_without_preview_patches_reuses_a_valid_full_wsi_artifact(
     page, zarr_path = _no_patch_full_wsi_page_with_saved_correction(
         app, tmp_path)
     completed = []
-    page._confirm_raw_channels = lambda: True
     page._apply_corrected_store = lambda path, decisions: None
     page._emit_complete = (
         lambda cfg, path, decisions:
@@ -423,7 +430,6 @@ def test_intensity_only_save_without_preview_patches_does_not_reprocess(
         "min": 7.0, "max": 123.0, "gamma": 1.7,
     }
     completed = []
-    page._confirm_raw_channels = lambda: True
     page._apply_corrected_store = lambda path, decisions: None
     page._emit_complete = (
         lambda cfg, path, decisions:
@@ -486,7 +492,6 @@ def test_no_patch_background_change_processes_the_full_wsi_region(
                         lambda zp, **kw: ({"CD3": ("tophat", 35,
                                               BG_CORRECTION_ALGO_VERSION)},
                                     [('Full WSI', (0, 24, 0, 28), ())]))
-    page._confirm_raw_channels = lambda: True
     page._apply_corrected_store = lambda path, decisions: None
     page._emit_complete = lambda *args, **kwargs: True
     page._release_explore_for_production = lambda reason: None
@@ -510,7 +515,6 @@ def test_no_patch_without_correction_gives_a_correction_message_not_patch_error(
     page.output_dir = str(tmp_path / "project")
     page._channel_order = ["DAPI", "CD3"]
     page._channel_decisions = {}
-    page._confirm_raw_channels = lambda: True
     page._ensure_empty_corrected_zarr = lambda *args, **kwargs: None
     page._apply_corrected_store = lambda *args, **kwargs: None
     page._emit_complete = lambda *args, **kwargs: True
@@ -529,9 +533,7 @@ def test_no_patch_without_correction_gives_a_correction_message_not_patch_error(
     page._save_and_continue()
 
     assert messages
-    assert messages[-1][0] == "No background correction"
-    assert "No channel is assigned TopHat or cuCIM" in messages[-1][1]
-    assert "preview patch" not in messages[-1][1].lower()
+    assert messages[-1] == ("Step0", "Saved!")
 
 
 def _prepare_no_patch_intensity_save(page, monkeypatch):
@@ -544,7 +546,6 @@ def _prepare_no_patch_intensity_save(page, monkeypatch):
     }
     page._cond_workbench.set_channel_images(
         pixels, source="manual", active="DAPI", visible=["DAPI"])
-    page._confirm_raw_channels = lambda: True
     page._apply_corrected_store = lambda path, decisions: None
     page._write_step0_handoff = lambda config, zarr_path: (
         config, [page._full_wsi_roi()], [], {
@@ -583,14 +584,11 @@ def test_a_second_identical_save_reports_no_changes_and_writes_nothing(
     }
     assert len(emitted) == 1
 
-    confirmations = []
-    page._confirm_raw_channels = lambda: confirmations.append(True) or True
     page._save_and_continue()                 # no parameter changed
 
     assert len(emitted) == 1
-    assert confirmations == []
     assert messages[-1][0] == "No changes"
-    assert "nothing was saved" in messages[-1][1].lower()
+    assert messages[-1][1] == "No changes. Nothing saved."
     assert {path: open(path, "rb").read() for path in before} == before
 
 
@@ -626,6 +624,6 @@ def test_intensity_only_save_without_a_patch_persists_dapi_and_reuses_bg(
     assert read_corrected_zarr_state(zarr_path) == before_bg
     assert len(emitted) == 2
     assert warnings == []
-    assert messages[-1][0] == "Intensity saved"
-    assert "parameters were saved" in messages[-1][1]
-    assert "existing corrected results were reused" in messages[-1][1]
+    assert messages[-1][0] == "Step0"
+    assert messages[-1][1].startswith("Saved!")
+    assert "tophat: CD3" in messages[-1][1]

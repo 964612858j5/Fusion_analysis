@@ -391,7 +391,6 @@ def test_roi_patch_toolbar_in_navigator_popup(app):
     assert _under(pop, s._roi_patch_toolbar)
     assert _under(pop, s._btn_mode_roi)
     assert _under(pop, s._btn_mode_patch)
-    assert _under(pop, s._btn_rename_roi)
     assert _under(pop, s._roi_list)
     assert _under(pop, s._patch_list)
     assert s._roi_patch_toolbar.isVisible()

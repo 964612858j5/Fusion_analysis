@@ -467,7 +467,6 @@ def test_real_save_entry_mints_new_roi_and_clears_worker_authority(
     page.overview._rois = [_roi((0, 32, 0, 32), "ROI_1")]
     page.overview._patches = [{"roi_idx": 0, "coords": (0, 16, 0, 16)}]
     page.patches = [(0, 16, 0, 16)]
-    monkeypatch.setattr(page, "_confirm_raw_channels", lambda: True)
     monkeypatch.setattr(page, "_persist_step0_remap_config", lambda: True)
     # Block A6 W2: a redrawn region now asks; Save as is today's answer.
     monkeypatch.setattr(page, "_ask_region_changed", lambda: "save_as")
@@ -526,7 +525,6 @@ def test_same_window_full_save_rebinds_mainwindow_and_reenters_step1(
     page.overview._rois = [_roi((0, 32, 0, 32), "ROI_1")]
     page.overview._patches = [{"roi_idx": 0, "coords": (0, 16, 0, 16)}]
     page.patches = [(0, 16, 0, 16)]
-    monkeypatch.setattr(page, "_confirm_raw_channels", lambda: True)
     monkeypatch.setattr(page, "_persist_step0_remap_config", lambda: True)
     # Block A6 W2: a redrawn region now asks; Save as is today's answer.
     monkeypatch.setattr(page, "_ask_region_changed", lambda: "save_as")

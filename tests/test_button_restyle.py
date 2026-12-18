@@ -63,10 +63,8 @@ def test_step0_buttons_take_their_roles_and_keep_their_size(app, theme):
             _is(b, "danger", "padding:1px 6px;font-size:10px;")
             _same_size(b, "QPushButton{color:#e06c75;border:1px solid #e06c75;border-radius:3px;"
                           "padding:1px 6px;font-size:10px;background:#161616;}")
-        _is(page._btn_rename_roi, "panel", "padding:3px 7px;font-size:10px;")
         old_ts = ("QPushButton{{color:{c};border:1px solid {c};border-radius:3px;"
                   "padding:3px 7px;font-size:10px;background:#161616;}}")
-        _same_size(page._btn_rename_roi, old_ts.format(c="#e5c07b"))
         # ROI / Patch modes: their colours are data and stay; hover is the theme's
         for b, c in ((page._btn_mode_roi, "#6bcb77"), (page._btn_mode_patch, "#4d96ff")):
             qss = b.styleSheet()

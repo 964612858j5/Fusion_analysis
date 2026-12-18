@@ -181,7 +181,6 @@ def test_a_roi_takes_as_many_patches_as_the_user_draws(app):
 
     assert len(panel._patches) == 6
     assert len(panel.get_patches()) == 6
-    assert "Maximum" not in panel.status.text()
 
 
 def test_the_cap_is_gone_from_the_panel_altogether(app):

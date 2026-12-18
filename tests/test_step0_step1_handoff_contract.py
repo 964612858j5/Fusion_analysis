@@ -2161,7 +2161,6 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
         assert page._announce_opened_workspace()
         assert not w2._step1_context_ready
         if failure in ("save_after_rejection", "save_session_failure"):
-            page._confirm_raw_channels = lambda: True
             from block01.ui.step0 import step0_page as step0_module
             monkeypatch.setattr(step0_module.QMessageBox, "information", lambda *_a, **_k: None)
             failures = []
@@ -2216,7 +2215,6 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
         assert w3._step1_context_ready
         assert page.display.state.mapping("CD3") == (4., 30., .9)
         assert not page._cond_workbench.has_channel_data()
-        page._confirm_raw_channels = lambda: True
         from block01.ui.step0 import step0_page as step0_module
         monkeypatch.setattr(step0_module.QMessageBox, "information", lambda *_a, **_k: None)
         page._save_and_continue()

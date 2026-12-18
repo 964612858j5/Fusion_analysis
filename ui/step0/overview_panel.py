@@ -1530,7 +1530,10 @@ class OverviewPanel(QWidget):
         # dataset is the panel's camera again) and by the double-click
         # reset (the user handing it back).
         self._thumbnail_camera_touched = False
-        self._mode_hint = ("", "")   # the hint the current mode wants shown
+        self._mode_hint = (
+            "Left-drag = Draw ROI/Patch  |  Scroll-wheel/Middle-drag = Pan  "
+            "|  Scroll = Zoom  |  Double-click = Reset",
+            "color:#777;font-size:10px;")
 
         self._setup_ui()
         if not lazy:
@@ -1541,6 +1544,12 @@ class OverviewPanel(QWidget):
 
     def minimumSizeHint(self):
         return QtCore.QSize(260, 300)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # The navigator lists already show this summary; release its row.
+        if getattr(self.window(), "_roi_lists", None) is not None:
+            self._info_lbl.hide()
 
     # ── UI construction ───────────────────────────────────────────────
 
@@ -1647,10 +1656,6 @@ class OverviewPanel(QWidget):
         lay.addWidget(self.gview)
 
         # ── Status + info ─────────────────────────────────────────────
-        self.status = QLabel("Loading...")
-        self.status.setAlignment(Qt.AlignCenter)
-        self.status.setStyleSheet("color:#888;font-size:10px;")
-        lay.addWidget(self.status)
 
         self._info_lbl = QLabel("")
         self._info_lbl.setStyleSheet("color:#bbb;font-size:10px;padding:2px;")
@@ -1868,7 +1873,6 @@ class OverviewPanel(QWidget):
                                    panel=dataset_trace.ident(self),
                                    token=self._dataset_token,
                                    loader=dataset_trace.ident(self.loader))
-                self.status.setText("Loading overview, please wait...")
             except Exception:                               # noqa: BLE001
                 pass
         return True
@@ -1929,9 +1933,7 @@ class OverviewPanel(QWidget):
 
     def _load_overview(self):
         if self.loader is None or self.full_h == 0:
-            self.status.setText("Please select an OME-TIFF and click Load.")
             return
-        self.status.setText("Loading overview, please wait...")
         # A load is a new slide: whatever is on screen is about to be
         # replaced, and the view is re-fitted to what arrives. The camera
         # goes back to the panel with it -- a zoom the user made into the
@@ -2195,7 +2197,7 @@ class OverviewPanel(QWidget):
         dataset_trace.note("read.error.accepted",
                            panel=dataset_trace.ident(self),
                            token=self._dataset_token, ov_gen=gen)
-        self.status.setText(f"Overview load failed: {message}")
+        self._show_notice(f"Overview load failed: {message}")
 
     def _on_overview_loaded(self, arr, gen=None, loader=None, token=_UNSET):
         """Install a finished overview read — if it is still this panel's.
@@ -2214,11 +2216,7 @@ class OverviewPanel(QWidget):
         self._overview_arr_token = (self._dataset_token if token is _UNSET
                                     else token)
         self._apply_thumbnail()
-        self.status.setText(
-            f"Full image {self.full_h}×{self.full_w} px  |  "
-            f"Overview {self.ov_h}×{self.ov_w} px  "
-            f"({time.time()-getattr(self, '_t0', time.time()):.1f}s)"
-        )
+        self._refresh_hint()
 
     # ── Coordinate helpers ────────────────────────────────────────────
 
@@ -2286,11 +2284,10 @@ class OverviewPanel(QWidget):
         """'roi', 'patch', or None -- None is navigate/pan: no drawing tool,
         a click emits `navigate_requested`, a left-drag pans."""
         if mode == 'roi' and not self._roi_create_allowed:
-            self.status.setText(
-                "Drawing a new ROI is not available in this step.")
+            self._show_notice("Drawing a new ROI is not available in this step.")
             return
         if mode == 'patch' and not self._patch_edit_allowed:
-            self.status.setText("Patch editing is not available in this step.")
+            self._show_notice("Patch editing is not available in this step.")
             return
         self._mode = mode
         # _btn_roi / _btn_patch 已从 OverviewPanel 移除，
@@ -2304,11 +2301,7 @@ class OverviewPanel(QWidget):
                 "|  Scroll = Zoom  |  Middle-drag = Pan  |  Double-click = Reset",
                 "color:#6bcb77;font-size:10px;")
         elif mode is None:
-            self._mode_hint = (
-                "Click = Jump the full image there  |  Click a patch's edge or "
-                "label = Adjust it  |  Scroll = Zoom  "
-                "|  Middle-drag = Pan  |  Double-click = Reset",
-                "color:#19e0e0;font-size:10px;")
+            self._mode_hint = ("", "")
         else:
             self._mode_hint = (
                 "Left-drag = Add Patch  |  Right-click = Delete last  |  Click a "
@@ -2410,11 +2403,10 @@ class OverviewPanel(QWidget):
 
     def _finish_roi(self):
         if not self._roi_create_allowed:
-            self.status.setText(
-                "Drawing a new ROI is not available in this step.")
+            self._show_notice("Drawing a new ROI is not available in this step.")
             return
         if len(self._cur_pts) < 3:
-            self.status.setText("⚠ ROI needs at least 3 vertices")
+            self._show_notice("⚠ ROI needs at least 3 vertices")
             return
         # 自动生成默认名，保证不重名
         base = self._roi_name_edit.text().strip() or f"ROI_{len(self._rois)+1}"
@@ -2474,22 +2466,17 @@ class OverviewPanel(QWidget):
         self._roi_name_edit.setText(f"ROI_{next_n}")
 
         self._update_info()
+        self._refresh_hint()
         self.rois_changed.emit(list(self._rois))
-        self.status.setText(
-            f"✓ ROI '{name}' added  ({len(self._rois)} total)"
-        )
 
     def _undo_vertex(self):
         if self._cur_pts:
             self._cur_pts.pop()
             self._redraw_cur_polygon()
-            self.status.setText(
-                f"Vertex removed  ({len(self._cur_pts)} pts remaining)"
-            )
 
     def _delete_last_roi(self):
         if not self._roi_delete_allowed:
-            self.status.setText("Deleting an ROI is not available in this step.")
+            self._show_notice("Deleting an ROI is not available in this step.")
             return
         if not self._rois:
             return
@@ -2504,15 +2491,13 @@ class OverviewPanel(QWidget):
         ]
         self._rebuild_patch_artists()
         self._update_info()
+        self._refresh_hint()
         self.rois_changed.emit(list(self._rois))
         self.patches_changed.emit(self._patch_coords())
-        self.status.setText(
-            f"ROI '{roi['name']}' deleted (and its patches)"
-        )
 
     def clear_rois(self):
         if not self._roi_delete_allowed:
-            self.status.setText("Deleting an ROI is not available in this step.")
+            self._show_notice("Deleting an ROI is not available in this step.")
             return
         for arts in self._roi_artists:
             for a in arts:
@@ -2525,6 +2510,7 @@ class OverviewPanel(QWidget):
         self._patches = [p for p in self._patches if p["roi_idx"] is None]
         self._rebuild_patch_artists()
         self._update_info()
+        self._refresh_hint()
         self.rois_changed.emit([])
         self.patches_changed.emit(self._patch_coords())
 
@@ -2657,7 +2643,7 @@ class OverviewPanel(QWidget):
             roi_idx = self._find_roi_for_patch(
                 (fy0 + fy1) / (2.0 * self.ds), (fx0 + fx1) / (2.0 * self.ds))
             if roi_idx is None:
-                self.status.setText("⚠ Patch centre must be inside exactly one ROI")
+                self._show_notice("⚠ Patch centre must be inside exactly one ROI")
                 return
         self._patches.append(self._new_patch_entry((fy0, fy1, fx0, fx1), roi_idx))
         if roi_idx is not None:
@@ -2667,6 +2653,7 @@ class OverviewPanel(QWidget):
 
         self._rebuild_patch_artists()
         self._update_info()
+        self._refresh_hint()
         # The gesture ends here and everything the host does about it happens
         # inside this emit, on this thread. That is the span the "drawing a
         # second patch freezes the window" complaint has to be measured
@@ -2692,13 +2679,14 @@ class OverviewPanel(QWidget):
                 (coords[0] + coords[1]) / (2.0 * self.ds),
                 (coords[2] + coords[3]) / (2.0 * self.ds))
             if roi_idx is None:
-                self.status.setText("⚠ Patch centre must be inside exactly one ROI")
+                self._show_notice("⚠ Patch centre must be inside exactly one ROI")
                 return None
         self._patches.append(self._new_patch_entry(coords, roi_idx))
         if roi_idx is not None and 0 <= roi_idx < len(self._rois):
             self._rois[roi_idx]["patch_indices"].append(len(self._patches) - 1)
         self._rebuild_patch_artists()
         self._update_info()
+        self._refresh_hint()
         self.patches_changed.emit(self._patch_coords())
         return coords
 
@@ -2719,7 +2707,7 @@ class OverviewPanel(QWidget):
                 cx = ((coords[2] + coords[3]) / 2.0) / float(self.ds)
                 roi_idx = self._find_roi_for_patch(cy, cx)
                 if roi_idx is None:
-                    self.status.setText("⚠ Patch centre must be inside exactly one ROI")
+                    self._show_notice("⚠ Patch centre must be inside exactly one ROI")
                     continue
             self._patches.append(self._new_patch_entry(coords, roi_idx))
             if roi_idx is not None and 0 <= roi_idx < len(self._rois):
@@ -2831,6 +2819,7 @@ class OverviewPanel(QWidget):
                 ]
         self._rebuild_patch_artists()
         self._update_info()
+        self._refresh_hint()
         self.patches_changed.emit(self._patch_coords())
 
     def _remove_patch(self, patch_idx):
@@ -3069,7 +3058,7 @@ class OverviewPanel(QWidget):
             roi_idx = self._find_roi_for_patch(
                 ((fy0 + fy1) / 2.0) / ds, ((fx0 + fx1) / 2.0) / ds)
             if roi_idx is None:
-                self.status.setText("⚠ Patch centre must be inside exactly one ROI")
+                self._show_notice("⚠ Patch centre must be inside exactly one ROI")
                 if revert_to is not None:
                     self._patches[patch_idx]["coords"] = tuple(revert_to)
                 self._rebuild_patch_artists()
@@ -3084,6 +3073,7 @@ class OverviewPanel(QWidget):
                 self._rois[ri].setdefault("patch_indices", []).append(i)
         self._rebuild_patch_artists()
         self._update_info()
+        self._refresh_hint()
         self.patches_changed.emit(self._patch_coords())
         return True
 
@@ -3162,6 +3152,7 @@ class OverviewPanel(QWidget):
         for roi in self._rois:
             roi["patch_indices"] = []
         self._update_info()
+        self._refresh_hint()
         self.patches_changed.emit([])
 
     def _patch_coords(self):
@@ -3170,6 +3161,11 @@ class OverviewPanel(QWidget):
         return [Patch(p["coords"], p.get("id"), p.get("name")) for p in self._patches]
 
     # ── Info label ────────────────────────────────────────────────────
+
+    def _show_notice(self, message):
+        self.hint.setText(message)
+        self.hint.setStyleSheet("color:#ffb86c;font-size:10px;")
+        self.hint.show()
 
     def _refresh_hint(self):
         """The hint says what the NEXT click will do -- so while a patch is
@@ -3183,10 +3179,12 @@ class OverviewPanel(QWidget):
                 f"Del = Remove  |  click elsewhere to finish"
             )
             self.hint.setStyleSheet("color:#ffd166;font-size:10px;")
+            self.hint.show()
             return
         text, style = getattr(self, "_mode_hint", ("", ""))
         self.hint.setText(text)
         self.hint.setStyleSheet(style)
+        self.hint.setVisible(bool(text))
 
     def _update_info(self):
         lines = []
@@ -4288,10 +4286,6 @@ class OverviewPanel(QWidget):
                 if event.button() == Qt.LeftButton:
                     self._cur_pts.append((c, r))
                     self._redraw_cur_polygon()
-                    self.status.setText(
-                        f"Vertex added ({len(self._cur_pts)} pts) "
-                        f"— Enter or right-click to close"
-                    )
                     return True
                 elif event.button() == Qt.RightButton:
                     if len(self._cur_pts) >= 3:
@@ -4407,9 +4401,7 @@ class OverviewPanel(QWidget):
                     if self._rois and not getattr(self, "full_wsi_mode", False):
                         roi_idx = self._find_roi_for_patch(cr, cc)
                         if roi_idx is None:
-                            self.status.setText(
-                                "⚠ Patch centre must be inside exactly one ROI"
-                            )
+                            self._show_notice("⚠ Patch centre must be inside exactly one ROI")
                             return True
                     else:
                         roi_idx = None

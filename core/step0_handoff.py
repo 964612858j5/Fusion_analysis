@@ -455,6 +455,26 @@ def geometry_bboxes(items):
     return out
 
 
+def roi_geometries(rois):
+    """Order-independent identity of every ROI, excluding display names."""
+    from .project_identity import normalize_polygon, region_type
+    result = []
+    for roi in rois or []:
+        bbox = tuple(int(v) for v in (roi.get("bbox_fullres") or []))
+        polygon = tuple(tuple(p) for p in
+                        (normalize_polygon(roi.get("polygon_fullres")) or []))
+        result.append((region_type(roi), bbox, polygon))
+    return tuple(sorted(result))
+
+
+def roi_records_match(left, right):
+    """Compare geometry and labels without depending on drawing order."""
+    def records(rois):
+        return sorted((roi_geometries([roi])[0], str(roi.get("name") or ""))
+                      for roi in rois or [])
+    return records(left) == records(right)
+
+
 def patch_identities(items):
     """`(id, name, bbox)` per patch record, in order.
 
@@ -564,13 +584,11 @@ def geometry_matches(step0_dir, rois, patches):
     a revision number: two revisions can describe the same rectangles, and a
     number can be stale in either direction.
     """
-    old_rois, old_patches = published_geometry(step0_dir)
-    if not (geometry_bboxes(rois) == old_rois
-            and geometry_bboxes(patches) == old_patches):
-        return False
     published = published_handoff(step0_dir)
     manifest = published[4] if published else {}
-    _roi_path, patch_path = manifest_geometry_paths(manifest, step0_dir)
+    roi_path, patch_path = manifest_geometry_paths(manifest, step0_dir)
+    if roi_geometries(rois) != roi_geometries(_read_json(roi_path)):
+        return False
     return patch_identities(patches) == patch_identities(_read_json(patch_path))
 
 
@@ -643,11 +661,11 @@ def commit_geometry_only(task, *, superseded=None, publication_lock=None):
     rois = task["rois"]
     patches = task["patches"]
     old_roi_path, old_patch_path = manifest_geometry_paths(manifest, step0_dir)
-    old_rois = geometry_bboxes(_read_json(old_roi_path))
+    old_rois = _read_json(old_roi_path)
     old_patch_records = _read_json(old_patch_path)
     old_patches = geometry_bboxes(old_patch_records)
     roi_changed = (bool(task.get("roi_context_changed"))
-                   or geometry_bboxes(rois) != old_rois)
+                   or not roi_records_match(rois, old_rois))
     # Identity as well as geometry: a rename moves nothing and still has to
     # be published.
     patch_changed = (geometry_bboxes(patches) != old_patches

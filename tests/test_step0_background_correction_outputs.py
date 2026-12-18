@@ -459,6 +459,7 @@ def test_roi_context_fresh_when_mode_changes(app, tmp_path, monkeypatch):
                "polygon_fullres": None}]
 
     class _OV:
+        _patches = []
         def get_rois(self):
             return [{"name": "R", "bbox_fullres": [0, 40, 0, 50],
                      "polygon_fullres": None}]
@@ -474,6 +475,7 @@ def test_roi_context_fresh_when_bbox_changes(app, tmp_path, monkeypatch):
     bbox = [[0, 40, 0, 50]]
 
     class _OV:
+        _patches = []
         def get_rois(self):
             return [{"name": "R", "bbox_fullres": list(bbox[0]),
                      "polygon_fullres": None}]

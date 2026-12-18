@@ -5033,6 +5033,24 @@ class Step0Page(QWidget):
         return self._clean_correction_config(config) != self._clean_correction_config(saved)
 
     def _show_save_no_changes(self):
+        host = self._main_window_holding_this_page()
+        if host is not None and not getattr(host, "step0_done", False):
+            published = self._published_handoff()
+            if published:
+                step0_dir, manifest_path, zarr_path, config, manifest = published
+                roi_path, patch_path = step0_handoff.manifest_geometry_paths(manifest, step0_dir)
+                saved_rois = workspace_session._load(roi_path) or []
+                saved_patches = workspace_session._load(patch_path) or []
+                current_rois = self._standard_rois()
+                current_patches = self._standard_patches(current_rois)
+                if (os.path.exists(zarr_path)
+                        and step0_handoff.roi_records_match(current_rois, saved_rois)
+                        and step0_handoff.geometry_bboxes(current_patches) == step0_handoff.geometry_bboxes(saved_patches)
+                        and step0_handoff.patch_identities(current_patches) == step0_handoff.patch_identities(saved_patches)):
+                    manifest = dict(manifest, step0_roi_result_path=manifest_path)
+                    self._geometry_persist_state = "staged"
+                    self.step0_complete.emit(self._handoff_payload(
+                        config, saved_rois, manifest.get("corrected_decisions") or {}, manifest, zarr_path))
         QMessageBox.information(
             self, "No changes",
             "No background-correction or Intensity parameters have changed.\n\n"
@@ -5776,8 +5794,10 @@ class Step0Page(QWidget):
         self._apply_navigator_edit_policy()
 
     def _apply_navigator_edit_policy(self):
-        roi_create = (self._navigator_roi_policy == "full")
-        roi_delete = (self._navigator_roi_policy in ("full", "delete_only"))
+        saving = not self._btn_continue.isEnabled()
+        roi_create = not saving and (self._navigator_roi_policy == "full")
+        roi_delete = not saving and (self._navigator_roi_policy in ("full", "delete_only"))
+        self._btn_rename_roi.setEnabled(not saving)
         for panel in self._registered_roi_overviews():
             panel.set_edit_policy(
                 roi_create=roi_create,
@@ -6696,15 +6716,15 @@ class Step0Page(QWidget):
         }
 
     def _roi_context_signature(self, rois):
-        """Identity of the current analysis region, used to decide whether the
-        existing roi_context can be reused across Saves (#1). Full-WSI is keyed by
-        the image shape; ROI mode by the first ROI's full-res bbox. A change here
-        (mode switch or a redrawn ROI) forces a fresh roi_context."""
+        """Geometry used to decide whether an existing workspace can be reused.
+
+        Full-WSI is keyed by image shape; ROI mode compares all regions without
+        depending on their order or names.
+        """
         if self._is_full_wsi_mode():
             shp = tuple(int(v) for v in (self.loader.shape if self.loader else (0, 0)))
             return ("full_wsi", shp)
-        bbox = tuple(int(v) for v in ((rois[0].get("bbox_fullres") if rois else None) or []))
-        return ("roi", bbox)
+        return ("roi", step0_handoff.roi_geometries(rois))
 
     def _reindex_roi_patch_links(self):
         for roi in self.overview._rois:
@@ -7036,6 +7056,8 @@ class Step0Page(QWidget):
             self._patch_warning.setVisible(False)
 
     def _rename_selected_roi(self):
+        if not self._btn_continue.isEnabled():
+            return
         idx = self._roi_selected_idx
         if idx < 0 or idx >= len(self.overview._rois):
             QMessageBox.information(self, "No ROI selected",
@@ -7109,6 +7131,23 @@ class Step0Page(QWidget):
         plan). See `OverviewPanel.restore_patch_records`."""
         if self.overview is None or not getattr(self.overview, "_patch_edit_allowed", True):
             return [], {}
+        if not self._is_full_wsi_mode():
+            rois = self._standard_rois()
+            existing = self.overview._patches
+            coords = [p.get("coords") for p in existing]
+            coords += [r.get("bbox") or r.get("bbox_fullres") for r in records or []]
+            owners = [self._patch_roi_index(c, rois) if c and len(c) == 4 else None
+                      for c in coords]
+            if any(owner is None for owner in owners):
+                QMessageBox.warning(self, "Load plan",
+                                    "Each patch centre must be inside exactly one ROI; no patches were changed.")
+                return [], {}
+            if len(rois) > 1 and any(owner != 0 for owner in owners[len(existing):]):
+                QMessageBox.warning(self, "Load plan",
+                                    "Every plan patch must belong to the current ROI; no patches were changed.")
+                return [], {}
+            for patch, owner in zip(existing, owners):
+                patch["roi_idx"] = owner
         return self.overview.restore_patch_records(records, replace=replace)
 
     def rename_patch(self, pid, name):
@@ -12053,6 +12092,9 @@ class Step0Page(QWidget):
         menu = self.__dict__.get("_btn_save_menu")
         if menu is not None:
             menu.setEnabled(bool(on))
+        if not hasattr(self, "_btn_rename_roi"):
+            return
+        self._apply_navigator_edit_policy()
 
     def _save_as_new_workspace(self):
         """Save into a new workspace whatever the current one is."""
@@ -12624,6 +12666,27 @@ class Step0Page(QWidget):
             QMessageBox.warning(self, "Validation", "No ROI found. Draw ROI first.")
             return
 
+        geometries = step0_handoff.roi_geometries(rois)
+        if len(set(geometries)) != len(geometries):
+            QMessageBox.warning(self, "Validation",
+                                "Two ROIs have identical geometry. Remove or change one before saving.")
+            return
+        from ...core.quant_sources import region_folder
+        from .search_ctrl import WsiCorrectionWorker
+        names = [str(r.get("name") or f"ROI_{i}") for i, r in enumerate(rois, 1)]
+        groups = [WsiCorrectionWorker._safe_group_name(name, i) for i, name in enumerate(names, 1)]
+        folders = [region_folder(name) for name in names]
+        if (len(set(groups)) != len(groups) or len(set(folders)) != len(folders)
+                or any(folders[i] == groups[j] for i in range(len(rois))
+                       for j in range(len(rois)) if i != j)):
+            QMessageBox.warning(self, "Validation",
+                                "ROI name conflict: choose names with distinct region folders before saving.")
+            return
+        if any(not p.get("roi_name") for p in self._standard_patches(rois)):
+            QMessageBox.warning(self, "Validation",
+                                "Each patch centre must be inside exactly one ROI before saving.")
+            return
+
         # (#1) REUSE the existing roi_context (-> same step0_dir / zarr_path)
         # when the analysis region is unchanged since the last Save. Otherwise
         # create_full_wsi_context / create_roi_context mint a fresh timestamped
@@ -12716,6 +12779,13 @@ class Step0Page(QWidget):
         base_sigs = self._rm_base_sigs(base_path)
         zarr_path = base_path
         self._rm_save_sigs = {}
+        existing_sigs, existing_bboxes = read_corrected_zarr_state(zarr_path, include_polygons=True)
+        from ...core.project_identity import normalize_polygon
+        current_bboxes = sorted(
+            (str(r.get("name") or ""), tuple(int(v) for v in (r.get("bbox_fullres") or [])),
+             tuple(tuple(p) for p in (normalize_polygon(r.get("polygon_fullres")) or [])))
+            for r in rois if len(r.get("bbox_fullres") or []) == 4)
+        product_geometry_changed = bool(existing_bboxes) and sorted(existing_bboxes) != current_bboxes
 
         if not corrected:
             # No channel assigned TopHat/cuCIM -> nothing to background-correct.
@@ -12723,7 +12793,8 @@ class Step0Page(QWidget):
             # decision + handoff so downstream still works, and tell the user
             # plainly there is nothing to save + where to go next.
             if (not correction_changed and not intensity_changed
-                    and not region_rewritten and os.path.exists(zarr_path)):
+                    and not region_rewritten and not product_geometry_changed
+                    and os.path.exists(zarr_path)):
                 self._show_save_no_changes()
                 return
             # What will NOT be corrected, said once and only for a Save that
@@ -12738,7 +12809,7 @@ class Step0Page(QWidget):
             try:
                 if not base_path:
                     zarr_path = self._rm_new_correct_run()
-                elif base_sigs or region_rewritten:
+                elif base_sigs or region_rewritten or product_geometry_changed:
                     # an empty product, staged, replaces the one there --
                     # kept only if the Save completes
                     emptied = os.path.dirname(zarr_path)
@@ -12779,32 +12850,9 @@ class Step0Page(QWidget):
         current_sigs = {ch: self._save_signature(config, ch, m)
                         for ch, m in corrected.items()}
 
-        existing_sigs, existing_bboxes = read_corrected_zarr_state(zarr_path, include_polygons=True)
-        from ...core.project_identity import normalize_polygon
-        current_bboxes = sorted(
-            (str(r.get("name") or ""), tuple(int(v) for v in (r.get("bbox_fullres") or [])),
-             tuple(tuple(p) for p in (normalize_polygon(r.get("polygon_fullres")) or [])))
-            for r in rois if len(r.get("bbox_fullres") or []) == 4)
-        # Match named groups first. Renamed ROIs keep v17 geometry-based
-        # reuse when their remaining geometry identifies one old group.
-        remaining = list(existing_bboxes)
-        rois_match = bool(existing_sigs) and len(remaining) == len(current_bboxes)
-        renamed = []
-        for name, bbox, poly in current_bboxes:
-            matches = [entry for entry in remaining if entry[0] == name]
-            if not matches:
-                renamed.append((bbox, poly))
-                continue
-            if len(matches) != 1 or matches[0][1:] != (bbox, poly):
-                rois_match = False
-                break
-            remaining.remove(matches[0])
-        for geometry in renamed:
-            matches = [entry for entry in remaining if entry[1:] == geometry]
-            if len(matches) != 1:
-                rois_match = False
-                break
-            remaining.remove(matches[0])
+        # A rename needs a newly published product: strict readers check both
+        # group and array ownership metadata. Order alone does not matter.
+        rois_match = bool(existing_sigs) and sorted(existing_bboxes) == current_bboxes
         if not rois_match:
             existing_sigs = {}           # no zarr / ROI set changed -> reprocess all
         to_process = {ch: m for ch, m in corrected.items()
@@ -13098,20 +13146,28 @@ class Step0Page(QWidget):
         return rois
 
     @staticmethod
-    def _patch_roi_name(patch, rois):
+    def _patch_roi_index(patch, rois):
         y0, y1, x0, x1 = [int(v) for v in patch]
         cy = (y0 + y1) / 2.0
         cx = (x0 + x1) / 2.0
-        for roi in rois:
+        hits = []
+        for index, roi in enumerate(rois):
             bbox = roi.get("bbox_fullres") or []
             if len(bbox) != 4:
                 continue
             ry0, ry1, rx0, rx1 = [int(v) for v in bbox]
-            if ry0 <= cy <= ry1 and rx0 <= cx <= rx1:
-                return roi.get("name", "ROI_1"), [ry0, ry1, rx0, rx1]
-        if rois:
-            bbox = rois[0].get("bbox_fullres") or [0, 0, 0, 0]
-            return rois[0].get("name", "ROI_1"), [int(v) for v in bbox]
+            polygon = roi.get("polygon_fullres") or []
+            if (ry0 <= cy <= ry1 and rx0 <= cx <= rx1
+                    and (not polygon or OverviewPanel._point_in_polygon(cx, cy, polygon))):
+                hits.append(index)
+        return hits[0] if len(hits) == 1 else None
+
+    @staticmethod
+    def _patch_roi_name(patch, rois):
+        index = Step0Page._patch_roi_index(patch, rois)
+        if index is not None:
+            roi = rois[index]
+            return roi.get("name", "ROI_1"), [int(v) for v in roi["bbox_fullres"]]
         return "", [0, 0, 0, 0]
 
     def _standard_patches(self, rois):
@@ -13306,13 +13362,13 @@ class Step0Page(QWidget):
             return applied
 
     def _emit_complete(self, config, zarr_path, decisions):
-        self._set_save_enabled(True)
-        self._btn_load.setEnabled(True)
         # Background Correction Save is the sole Step0 save boundary. Persist
         # and validate the remap before writing/emitting the downstream handoff.
         try:
             remap_accepted = self._persist_step0_remap_config()
         except Exception as e:
+            self._set_save_enabled(True)
+            self._btn_load.setEnabled(True)
             self._rm_discard_pending("the channel remap failed")
             print(f"[Step0] remap handoff failed; step0_complete not emitted: {e}")
             traceback.print_exc()
@@ -13322,12 +13378,16 @@ class Step0Page(QWidget):
                 f"Details: {e}")
             return False
         if remap_accepted is not True:
+            self._set_save_enabled(True)
+            self._btn_load.setEnabled(True)
             print("[Step0] handoff stopped: channel remap was not saved")
             self._rm_discard_pending("the channel remap was not saved")
             return False
         try:
             config, rois, patches, manifest = self._write_step0_handoff(config, zarr_path)
         except Exception as e:
+            self._set_save_enabled(True)
+            self._btn_load.setEnabled(True)
             self._rm_discard_pending("the handoff was not written")
             print(f"[Step0] handoff failed; step0_complete not emitted: {e}")
             traceback.print_exc()
@@ -13341,6 +13401,8 @@ class Step0Page(QWidget):
         self._show_decision_status(self.current_channel)
         self.step0_complete.emit(
             self._handoff_payload(config, rois, decisions, manifest, zarr_path))
+        self._set_save_enabled(True)
+        self._btn_load.setEnabled(True)
         return True
 
     def _handoff_payload(self, config, rois, decisions, manifest, zarr_path):

@@ -3846,10 +3846,10 @@ class MainWindow(QMainWindow):
 
         self._rois = rois
         self._active_roi = rois[0] if rois else None
+        self.step0_output["patches"] = list(patches)
         if self._active_roi:
             patches = self._filter_patches_to_roi(patches, self._active_roi)
         self.step0_output["rois"] = list(self._rois)
-        self.step0_output["patches"] = list(patches)
         self._on_rois_changed(self._rois)
         # `_on_patches` is the single sink: it drops every cache, result and
         # history that belonged to a patch whose identity or bbox moved.
@@ -4394,6 +4394,7 @@ class MainWindow(QMainWindow):
                 return False
         print(f"[Step1] rois={len(rois or [])}")
         print(f"[Step1] patches={len(patches or [])}")
+        workspace_patches = list(patches)
         if self._active_roi:
             patches = self._filter_patches_to_roi(patches, self._active_roi)
             print(f"[Step1] active_roi={self._active_roi.get('name', 'ROI_1')}")
@@ -4562,7 +4563,7 @@ class MainWindow(QMainWindow):
             "panel_groups": manifest.get("panel_groups") or {},
             "panel_nucleus": manifest.get("panel_nucleus", self.step0_output.get("panel_nucleus")),
             "rois": self._rois,
-            "patches": list(patches or []),
+            "patches": workspace_patches,
         })
         print("[Step1] preloading patches...")
         if not auto:
@@ -7986,8 +7987,13 @@ class MainWindow(QMainWindow):
         # Identity survives the filter: a patch dropped here must not make
         # the next one take its number (the old positional renumbering is
         # how Step0's P3 used to show as Step1's P2).
+        rois = getattr(self, "_rois", None) or [roi]
+        def belongs(p):
+            index = Step0Page._patch_roi_index(p, rois)
+            return index is not None and rois[index] == roi
         kept = [p if isinstance(p, Patch) else Patch(p, _patch_id_of(p), getattr(p, "name", ""))
-                for p in patches if self._patch_inside_roi_bbox(p, roi)]
+                for p in patches if self._patch_inside_roi_bbox(p, roi)
+                and belongs(p)]
         dropped = len(patches) - len(kept)
         if dropped:
             print(f"[Step1] dropped {dropped} patch(es) outside active ROI bbox")

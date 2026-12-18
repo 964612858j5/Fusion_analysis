@@ -2363,12 +2363,19 @@ class OverviewPanel(QWidget):
         return inside
 
     def _find_roi_for_patch(self, r, c):
-        """Return index of the first ROI whose polygon contains (col=c, row=r)."""
+        """Return the unique ROI containing the centre, if there is one."""
+        hits = []
         for i, roi in enumerate(self._rois):
             poly = roi.get("polygon_display", [])
             if poly and self._point_in_polygon(c, r, poly):
-                return i
-        return None
+                hits.append(i)
+            elif not poly:
+                bbox = roi.get("bbox_fullres") or []
+                if len(bbox) == 4:
+                    y0, y1, x0, x1 = bbox
+                    if y0 <= r * self.ds <= y1 and x0 <= c * self.ds <= x1:
+                        hits.append(i)
+        return hits[0] if len(hits) == 1 else None
 
     def _redraw_cur_polygon(self):
         if self._cur_line is not None:
@@ -2646,6 +2653,12 @@ class OverviewPanel(QWidget):
         """
         if not self._patch_edit_allowed:
             return
+        if self._rois and not self.full_wsi_mode:
+            roi_idx = self._find_roi_for_patch(
+                (fy0 + fy1) / (2.0 * self.ds), (fx0 + fx1) / (2.0 * self.ds))
+            if roi_idx is None:
+                self.status.setText("⚠ Patch centre must be inside exactly one ROI")
+                return
         self._patches.append(self._new_patch_entry((fy0, fy1, fx0, fx1), roi_idx))
         if roi_idx is not None:
             self._rois[roi_idx]["patch_indices"].append(
@@ -2674,6 +2687,13 @@ class OverviewPanel(QWidget):
 
         """
         coords = (int(fy0), int(fy1), int(fx0), int(fx1))
+        if self._rois and not self.full_wsi_mode:
+            roi_idx = self._find_roi_for_patch(
+                (coords[0] + coords[1]) / (2.0 * self.ds),
+                (coords[2] + coords[3]) / (2.0 * self.ds))
+            if roi_idx is None:
+                self.status.setText("⚠ Patch centre must be inside exactly one ROI")
+                return None
         self._patches.append(self._new_patch_entry(coords, roi_idx))
         if roi_idx is not None and 0 <= roi_idx < len(self._rois):
             self._rois[roi_idx]["patch_indices"].append(len(self._patches) - 1)
@@ -2698,6 +2718,9 @@ class OverviewPanel(QWidget):
                 cy = ((coords[0] + coords[1]) / 2.0) / float(self.ds)
                 cx = ((coords[2] + coords[3]) / 2.0) / float(self.ds)
                 roi_idx = self._find_roi_for_patch(cy, cx)
+                if roi_idx is None:
+                    self.status.setText("⚠ Patch centre must be inside exactly one ROI")
+                    continue
             self._patches.append(self._new_patch_entry(coords, roi_idx))
             if roi_idx is not None and 0 <= roi_idx < len(self._rois):
                 self._rois[roi_idx].setdefault("patch_indices", []).append(len(self._patches) - 1)
@@ -2708,22 +2731,28 @@ class OverviewPanel(QWidget):
             self.patches_changed.emit(self._patch_coords())
         return added
 
-    def restore_patch_records(self, records, replace=False):
+    def restore_patch_records(self, records, replace=False, active_roi_idx=0):
         """Bring saved patches back, WITH their ids and names, as ONE edit.
 
         For a loaded pre-segmentation plan (user ruling, 2026-09-24): a saved
         patch coming back is the same patch, so it keeps its id -- which is
-        not a new patch taking an old number. `replace` drops every current
-        patch first; otherwise a record whose id is already here is skipped
+        not a new patch taking an old number. `replace` drops current patches
+        in the active ROI; otherwise a record whose id is already here is skipped
         (never duplicated) and a name another patch holds is changed to stay
         unique. Returns (added_ids, renamed: {id: new_name}).
         """
         if not self._patch_edit_allowed:
             return [], {}
         if replace:
-            self._patches = []
+            self._patches = [p for p in self._patches
+                             if len(self._rois) > 1 and not self.full_wsi_mode
+                             and p.get("roi_idx") != active_roi_idx]
             for roi in self._rois:
                 roi["patch_indices"] = []
+            for index, patch in enumerate(self._patches):
+                ri = patch.get("roi_idx")
+                if ri is not None and 0 <= ri < len(self._rois):
+                    self._rois[ri]["patch_indices"].append(index)
         present = {p.get("id") for p in self._patches}
         taken = {self.patch_name(i) for i in range(len(self._patches))}
         added, renamed = [], {}
@@ -3040,7 +3069,7 @@ class OverviewPanel(QWidget):
             roi_idx = self._find_roi_for_patch(
                 ((fy0 + fy1) / 2.0) / ds, ((fx0 + fx1) / 2.0) / ds)
             if roi_idx is None:
-                self.status.setText("⚠ Patch centre is outside all ROIs")
+                self.status.setText("⚠ Patch centre must be inside exactly one ROI")
                 if revert_to is not None:
                     self._patches[patch_idx]["coords"] = tuple(revert_to)
                 self._rebuild_patch_artists()
@@ -4379,8 +4408,7 @@ class OverviewPanel(QWidget):
                         roi_idx = self._find_roi_for_patch(cr, cc)
                         if roi_idx is None:
                             self.status.setText(
-                                "⚠ Patch centre is outside all ROIs — "
-                                "draw the patch inside a ROI"
+                                "⚠ Patch centre must be inside exactly one ROI"
                             )
                             return True
                     else:

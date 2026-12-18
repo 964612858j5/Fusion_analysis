@@ -238,7 +238,7 @@ def test_a_channel_the_workspace_holds_corrected_counts_as_computed(page, tmp_pa
               "channel_params": {}}
     held = {"CD3": Step0Page._save_signature(config, "CD3", "tophat")}
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda path, **kw: (dict(held), [("", (0, SHAPE[0], 0, SHAPE[1]), ())] if kw.get("include_polygons") else [(0, SHAPE[0], 0, SHAPE[1])]))
+                        lambda path, **kw: (dict(held), [("Full WSI", (0, SHAPE[0], 0, SHAPE[1]), ())] if kw.get("include_polygons") else [(0, SHAPE[0], 0, SHAPE[1])]))
     page._open_existing_workspace()
     assert page._channel_final_decision("CD3") == "tophat"
     assert "CD3" not in page._raw_save_channels()     # not "will be saved raw"

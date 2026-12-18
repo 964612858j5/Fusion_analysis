@@ -56,7 +56,7 @@ def save(dv_page, tmp_path, slides, monkeypatch):
     dv_page._open_existing_workspace()
     dv_page.loader = _Loader(dv_page.loader.filepath)
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
-                        lambda path, **kw: (dict(held), [("", (0, 1001, 0, 999), ())] if kw.get("include_polygons") else [(0, 1001, 0, 999)]))
+                        lambda path, **kw: (dict(held), [("Full WSI", (0, 1001, 0, 999), ())] if kw.get("include_polygons") else [(0, 1001, 0, 999)]))
     monkeypatch.setattr(Step0Page, "_apply_corrected_store",
                         lambda self, p, d, only=None: self.loader.set_corrected_zarr_store(p, d))
     for name in ("information", "critical", "warning"):

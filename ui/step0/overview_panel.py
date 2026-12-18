@@ -42,6 +42,7 @@ from ...core.channel_remap import apply_channel_remap
 from ...core.provenance import write_json_atomic
 from ...core import bg_parallel
 from ...core import nucleus_overview
+from ...core.regions.geometry import roi_group_overlaps
 from ...utils import dataset_trace
 from ...utils import tissue_log
 from ...utils import perf_trace
@@ -2408,6 +2409,11 @@ class OverviewPanel(QWidget):
         if len(self._cur_pts) < 3:
             self._show_notice("⚠ ROI needs at least 3 vertices")
             return
+        poly_fullres = [(int(c * self.ds), int(r * self.ds))
+                        for c, r in self._cur_pts]
+        if roi_group_overlaps([*self._rois, {"polygon_fullres": poly_fullres}]):
+            self._show_notice("ROIs cannot overlap. Draw it beside the other ROI.")
+            return
         # 自动生成默认名，保证不重名
         base = self._roi_name_edit.text().strip() or f"ROI_{len(self._rois)+1}"
         existing = {r["name"] for r in self._rois}
@@ -2436,10 +2442,6 @@ class OverviewPanel(QWidget):
         self.vb.addItem(lbl_item)
         self._roi_artists.append([poly_item, lbl_item])
 
-        poly_fullres = [
-            (int(c * self.ds), int(r * self.ds))
-            for c, r in self._cur_pts
-        ]
         xs_fr = [p[0] for p in poly_fullres]
         ys_fr = [p[1] for p in poly_fullres]
         bbox  = [
@@ -2546,6 +2548,8 @@ class OverviewPanel(QWidget):
         try:
             with open(path, encoding='utf-8') as f:
                 rois = json.load(f)
+            if roi_group_overlaps(rois):
+                raise ValueError("ROIs cannot overlap. No ROIs were loaded.")
             self.clear_rois()
             for roi in rois:
                 roi["patch_indices"] = []

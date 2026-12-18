@@ -51,6 +51,7 @@ from ...core.bg_correction import (
     CREATED_FROM_STEP0_BACKGROUND_CORRECTION,
 )
 from ...core import product_swap, step0_handoff
+from ...core.regions.geometry import roi_group_overlaps
 from .. import theme
 from ..theme import widgets as theme_widgets
 from ...core.io_loader import OMETIFFLoader
@@ -11789,6 +11790,8 @@ class Step0Page(QWidget):
             self._restore_workspace(ws)
         except Exception as exc:                      # noqa: BLE001
             # A workspace that cannot be read back is not half-opened.
+            if str(exc) == "ROIs cannot overlap. This workspace was not opened.":
+                QMessageBox.warning(self, "Workspace", str(exc))
             print(f"[Workspace] {ws.workspace_id} could not be opened "
                   f"({type(exc).__name__}: {exc}); the first Save makes a new one")
             self._roi_context = None
@@ -11818,6 +11821,17 @@ class Step0Page(QWidget):
         return True
 
     def _restore_workspace(self, ws):
+        published = step0_handoff.published_handoff(ws.step0_dir)
+        if published is None:
+            raise ValueError("no committed Step0 result")
+        _dir, _manifest_path, zarr_path, config, manifest = published
+        roi_path, patch_path = step0_handoff.manifest_geometry_paths(manifest, ws.step0_dir)
+        saved_rois = workspace_session._load(roi_path) or []
+        saved_patches = workspace_session._load(patch_path) or []
+        full = (manifest.get("analysis_region_type") == "full_wsi"
+                or ws.region_type == "full_wsi")
+        if not full and roi_group_overlaps(saved_rois):
+            raise ValueError("ROIs cannot overlap. This workspace was not opened.")
         # Block RM (§4): a run folder without .done never finished (a Save or
         # Generate that was cancelled, failed or killed): it goes now -- but
         # not while a job of this program may be writing one.
@@ -11837,16 +11851,6 @@ class Step0Page(QWidget):
         reset = run_store.validate_session(ws.workspace_dir)
         if reset:
             print(f"[Workspace] session pointers reset (their runs are gone): {reset}")
-        published = step0_handoff.published_handoff(ws.step0_dir)
-        if published is None:
-            raise ValueError("no committed Step0 result")
-        _dir, _manifest_path, zarr_path, config, manifest = published
-        roi_path, patch_path = step0_handoff.manifest_geometry_paths(manifest, ws.step0_dir)
-        saved_rois = workspace_session._load(roi_path) or []
-        saved_patches = workspace_session._load(patch_path) or []
-        full = (manifest.get("analysis_region_type") == "full_wsi"
-                or ws.region_type == "full_wsi")
-
         # The region and the patches, on every overview and in the model --
         # never through the edit path, which would write them back.
         rois = [] if full else [{k: v for k, v in r.items() if k != "polygon_display"}

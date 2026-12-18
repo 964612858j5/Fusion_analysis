@@ -15,12 +15,115 @@ polygon ``[[x, y], ...]`` in whole level-0 pixels, clipped to the slide.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
 
 CIRCLE_VERTICES = 64
 Polygon = List[List[int]]
+
+
+def polygons_overlap_area(a, b):
+    """Whether two polygon interiors share positive area, exactly.
+
+    RoiMask uses OpenCV fillPoly's even-odd fill rule. Between consecutive
+    vertex and edge-intersection x coordinates, all edge ordering is fixed;
+    testing a vertical line in each open slab excludes boundary-only contact.
+    Floats are converted to their exact rational values, without a tolerance.
+    """
+    if len(a) < 3 or len(b) < 3:
+        return False
+    if (max(min(p[0] for p in a), min(p[0] for p in b))
+            >= min(max(p[0] for p in a), max(p[0] for p in b))
+            or max(min(p[1] for p in a), min(p[1] for p in b))
+            >= min(max(p[1] for p in a), max(p[1] for p in b))):
+        return False
+    points = [[(Fraction(x), Fraction(y)) for x, y in poly] for poly in (a, b)]
+    # A common integer scale keeps the quadratic edge-pair checks fast while
+    # preserving the exact values, including binary floating-point inputs.
+    scale = 1
+    for poly in points:
+        for x, y in poly:
+            scale = math.lcm(scale, x.denominator, y.denominator)
+    a, b = [[(int(x * scale), int(y * scale)) for x, y in poly]
+            for poly in points]
+    lo = max(min(x for x, y in a), min(x for x, y in b))
+    hi = min(max(x for x, y in a), max(x for x, y in b))
+    if (lo >= hi or max(min(y for x, y in a), min(y for x, y in b))
+            >= min(max(y for x, y in a), max(y for x, y in b))):
+        return False
+
+    def edges(poly):
+        result = []
+        for p, q in zip(poly, poly[1:] + poly[:1]):
+            if p[0] > q[0]:
+                p, q = q, p
+            result.append((p, q, min(p[1], q[1]), max(p[1], q[1])))
+        return result
+
+    edges_a, edges_b = edges(a), edges(b)
+    all_edges = edges_a + edges_b
+    cuts = {Fraction(lo), Fraction(hi)}
+    cuts.update(Fraction(x) for x, y in a + b if lo < x < hi)
+    for i, (p, q, ymin, ymax) in enumerate(all_edges):
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        if q[0] < lo or p[0] > hi:
+            continue
+        for r, s, other_min, other_max in all_edges[i + 1:]:
+            if (s[0] < p[0] or q[0] < r[0] or other_max < ymin
+                    or ymax < other_min):
+                continue
+            ex, ey = s[0] - r[0], s[1] - r[1]
+            det = dx * ey - dy * ex
+            if not det:
+                continue  # collinear endpoints are already cuts
+            rx, ry = r[0] - p[0], r[1] - p[1]
+            t, u = rx * ey - ry * ex, rx * dy - ry * dx
+            if det < 0:
+                det, t, u = -det, -t, -u
+            if 0 <= t <= det and 0 <= u <= det:
+                x = Fraction(p[0] * det + t * dx, det)
+                if lo < x < hi:
+                    cuts.add(x)
+
+    def intervals(edge_list, x):
+        ys = sorted(Fraction(p[1]) + (x - p[0]) * (q[1] - p[1]) / (q[0] - p[0])
+                    for p, q, _, _ in edge_list if p[0] < x < q[0])
+        return list(zip(ys[::2], ys[1::2]))
+
+    cuts = sorted(cuts)
+    for left, right in zip(cuts, cuts[1:]):
+        x = (left + right) / 2
+        ia, ib = intervals(edges_a, x), intervals(edges_b, x)
+        i = j = 0
+        while i < len(ia) and j < len(ib):
+            low_a, high_a = ia[i]
+            low_b, high_b = ib[j]
+            if max(low_a, low_b) < min(high_a, high_b):
+                return True
+            if high_a < high_b:
+                i += 1
+            else:
+                j += 1
+    return False
+
+
+def roi_group_overlaps(rois):
+    """Test saved ROI polygons, using a bounding rectangle if needed."""
+    polygons = []
+    for roi in rois:
+        poly = roi.get("polygon_fullres")
+        if not poly:
+            bbox = roi.get("bbox_fullres") or []
+            if len(bbox) != 4:
+                continue
+            y0, y1, x0, x1 = bbox
+            poly = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        if any(polygons_overlap_area(poly, other) for other in polygons):
+            return True
+        polygons.append(poly)
+    return False
 
 
 def _clip(x, y, shape) -> List[int]:

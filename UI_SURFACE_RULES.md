@@ -42,6 +42,8 @@ row, and the duplicate Tissue Preview button in the step bar.
 
 ## 4. What the current product surface is
 
+* **Step0 ROIs** (R12, 2026-12-18) -- ROIs in one workspace cannot overlap in area; shared edges and points are allowed, and a conflicting draw or load is refused.
+
 * **Step1 ROI strip** (M2a, user ruling 2026-12-18) -- on the existing
   Viewer patch tool row only for multiple ROIs: one compact enabled checkbox
   and one editing-selection name button per ROI, using the patch strip's

@@ -871,7 +871,7 @@ def test_invalid_remap_blocks_the_step0_handoff(app, tmp_path, monkeypatch):
         page.deleteLater()
 
 
-def test_no_intensity_edits_need_no_remap_file_but_handoff_continues(
+def test_no_intensity_samples_save_empty_roi_remap_and_handoff_continues(
         app, tmp_path):
     page = _fresh_save_contract_page(app, tmp_path)
     try:
@@ -884,8 +884,12 @@ def test_no_intensity_edits_need_no_remap_file_but_handoff_continues(
 
         assert page._emit_complete({}, zarr_path, {}) is True
         assert len(emitted) == 1
-        assert not os.path.exists(page._step0_conditioning_config_path())
-        assert getattr(page, "_last_saved_remap_path", "") == ""
+        from block01.utils.channel_remap_config import load_channel_remap_config
+        path = page._step0_conditioning_config_path()
+        assert page._last_saved_remap_path == path
+        config = load_channel_remap_config(path)
+        assert config["rois"]["full_wsi"]["channels"] == {}
+        assert "channels" not in config
     finally:
         page.teardown()
         page.deleteLater()

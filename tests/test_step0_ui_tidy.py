@@ -62,7 +62,7 @@ def test_save_messages_and_groups(app, monkeypatch):
         assert messages[-1] == ('No changes', 'No changes. Nothing saved.')
         monkeypatch.setattr(page, '_records', lambda *args: {'user_adjusted': {'CD3', 'CD8'}})
         page._show_step0_saved({'CD3': 'tophat', 'CD20': 'cucim', 'CD8': 'original'})
-        assert messages[-1] == ('Step0', 'Saved!\nFull slide\nremap: CD3, CD8\ntophat: CD3\ncucim: CD20')
+        assert messages[-1] == ('Step0', 'Saved!\nFull slide\nremap: Full slide CD3, CD8\ntophat: CD3\ncucim: CD20')
         monkeypatch.setattr(page, '_records', lambda *args: {'user_adjusted': set()})
         page._show_step0_saved({})
         assert messages[-1] == ('Step0', 'Saved!\nFull slide')

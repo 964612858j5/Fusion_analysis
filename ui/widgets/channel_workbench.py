@@ -347,6 +347,11 @@ class ChannelWorkbench(QtWidgets.QWidget):
         self._active_lbl = QtWidgets.QLabel("(no channel)")
         self._active_lbl.setStyleSheet("color:#eee;font-size:13px;font-weight:bold;")
         lay.addWidget(self._active_lbl)
+        self._roi_samples_hint = QtWidgets.QLabel("No overview pixels inside this ROI yet.")
+        self._roi_samples_hint.setWordWrap(True)
+        self._roi_samples_hint.setStyleSheet("color:#ddd;font-size:11px;font-weight:normal;")
+        self._roi_samples_hint.hide()
+        lay.addWidget(self._roi_samples_hint)
 
         self._histogram = ChannelHistogramPanel()
         self._histogram.window_changed.connect(self._on_histogram_window)

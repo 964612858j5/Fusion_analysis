@@ -158,18 +158,21 @@ def _workspace(page, tmp_path, monkeypatch, run="rois/ws/runs/correct_a",
     sess["editing"] = {"correct_run": run, "geometry_revision": 0}
     rs.save_session(str(ws), sess)
     page._roi_context = {"roi_dir": str(ws)}
-    remap = {"channels": dict(saved if saved is not None else SAVED)}
-    monkeypatch.setattr(crc, "load_channel_remap_config", lambda _p: remap)
+    remap = {"rois": {"full_wsi": {"name": "Full WSI", "channels": dict(saved if saved is not None else SAVED)}}}
+    monkeypatch.setattr(sp, "load_channel_remap_config", lambda _p: remap)
     return str(ws), remap
 
 
 def test_reopen_prefers_step0_draft_over_saved_remap(app, tmp_path, monkeypatch):
     page = _page(app)
     ws, _ = _workspace(page, tmp_path, monkeypatch)
-    page._restore_workspace_windows(ws, {"intensity": {"CD3": {"min": 7., "max": 70.}}})
+    session = rs.load_session(ws)
+    session = rs.put_draft(session, "shared_windows", {"edited_against": {"correct_run": session["editing"]["correct_run"]}, "unified": True, "rois": {"full_wsi": {"params": {"CD3": {"min": 7., "max": 70.}}, "user_adjusted": ["CD3"]}}})
+    rs.save_session(ws, session)
+    page._restore_workspace_windows(ws)
     assert page.display.state.mapping("CD3")[:2] == (7., 70.)
     assert page.display.state.mapping("CD3", table=STEP0_TABLE)[:2] == (7., 70.)
-    assert "CD3" not in page._records()["user_adjusted"]
+    assert "CD3" in page._records()["user_adjusted"]
 
 
 def test_committed_windows_fill_only_missing_values(app, tmp_path, monkeypatch):
@@ -196,8 +199,8 @@ def test_the_shared_record_comes_back_and_q2a_then_adopts_nothing(app, tmp_path,
     assert page.rm_save_shared_windows() is True
     record = rs.load_session(ws)["drafts"]["shared_windows"]
     assert record["edited_against"] == {"correct_run": "rois/ws/runs/correct_a"}
-    assert set(record["params"]) >= {"CD3", "CD20"}            # the WHOLE table
-    assert record["user_adjusted"] == ["CD3"]
+    assert set(record["rois"]["full_wsi"]["params"]) >= {"CD3", "CD20"}            # the WHOLE table
+    assert record["rois"]["full_wsi"]["user_adjusted"] == ["CD3"]
 
     again = _page(app)
     _workspace(again, tmp_path, monkeypatch)
@@ -236,7 +239,7 @@ def test_an_intensity_only_save_keeps_unified_window_across_restart(app, tmp_pat
     page.set_display_mapping("CD3", 500, 800, 1)
     assert page.rm_save_shared_windows()
     again = _page(app)
-    _workspace(again, tmp_path, monkeypatch, saved=remap["channels"])
+    _workspace(again, tmp_path, monkeypatch, saved=remap["rois"]["full_wsi"]["channels"])
     again._restore_workspace_windows(ws, None)
     assert again.display.state.mapping("CD3")[:2] == (500., 800.)
 
@@ -274,22 +277,18 @@ def test_an_old_project_keeps_its_committed_windows_across_close_and_reopen(
 def test_the_step0_draft_keeps_old_intensity_until_migration_succeeds(app, tmp_path, monkeypatch):
     page = _page(app)
     ws, _ = _workspace(page, tmp_path, monkeypatch)
-    sess = rs.load_session(ws)
-    sess = rs.put_draft(sess, "step0", {"edited_against": sess["editing"], "intensity": {"CD3": {"min": 7., "max": 70.}}})
-    rs.save_session(ws, sess)
-    page._restore_workspace_windows(ws, sess["drafts"]["step0"])
+    page._restore_workspace_windows(ws)
     page._windows_workspace = (ws, rs.load_session(ws)["editing"]["correct_run"])
-    # This unit fixture represents an accepted workspace handoff.
-    page._remerge_draft_on_accept = None
+    page.set_display_mapping("CD3", 7., 70., 1.)
+    assert page.rm_save_shared_windows()
+    before = rs.load_session(ws)["drafts"]["shared_windows"]
     monkeypatch.setattr(page, "_build_config", lambda: {"channel_decisions": {}})
     monkeypatch.setattr(page, "_clean_correction_config", lambda c: c)
     assert page.rm_save_draft()
-    assert rs.load_session(ws)["drafts"]["step0"]["intensity"]["CD3"]["max"] == 70.
-    assert page.rm_save_shared_windows()
     drafts = rs.load_session(ws)["drafts"]
+    assert drafts["shared_windows"] == before
+    assert drafts["shared_windows"]["rois"]["full_wsi"]["params"]["CD3"]["max"] == 70.
     assert "intensity" not in drafts["step0"]
-    assert drafts["shared_windows"]["unified"] is True
-
 
 def test_a_new_correct_run_preserves_the_unified_window(app, tmp_path, monkeypatch):
     page = _page(app)
@@ -302,7 +301,7 @@ def test_a_new_correct_run_preserves_the_unified_window(app, tmp_path, monkeypat
     page.display.state.set_mapping("CD3", 50, 400, origin="step1")
     assert page.rm_save_shared_windows()
     record = rs.load_session(ws)["drafts"]["shared_windows"]
-    assert record["params"]["CD3"]["max"] == 400.
+    assert record["rois"]["full_wsi"]["params"]["CD3"]["max"] == 400.
     assert page.display.state.mapping("CD3", table=STEP0_TABLE) == (50., 400., 1.)
 
 
@@ -343,7 +342,7 @@ def test_another_workspace_on_the_same_slide_starts_from_its_own_windows(app, tm
     ws_b, _ = _workspace(page, tmp_path / "b", monkeypatch, run="rois/ws/runs/correct_b")
     page._restore_workspace_windows(ws_b, None)
     assert page.display.state.mapping("CD3")[:2] == (10., 100.)
-    assert page.display.state.mapping("DAPI") is None
+    assert page.display.state.mapping("DAPI")[:2] == pytest.approx(seed_display_range(PIXELS["DAPI"]))
     assert not page.adopt_intensity({"CD3": {"min": 1., "max": 11.}})
     _workspace(page, tmp_path / "a", monkeypatch, saved=a)
     page._restore_workspace_windows(ws_a, None)
@@ -358,48 +357,40 @@ def test_migration_merges_all_channels_and_is_idempotent(app, tmp_path, monkeypa
     saved = {ch: {"min": 9.1, "max": 127., "gamma": 1.} for ch in names}
     ws, _ = _workspace(page, tmp_path, monkeypatch, saved=saved)
     sess = rs.load_session(ws)
-    shared = {ch: {"min": 1., "max": 77.4, "gamma": 1.} if i < 50 else saved[ch]
-              for i, ch in enumerate(names)}
-    sess = rs.put_draft(sess, "shared_windows", {"edited_against": {"correct_run": sess["editing"]["correct_run"]},
-                                                   "params": shared, "user_adjusted": ["M0"]})
-    sess = rs.put_draft(sess, "step0", {"edited_against": sess["editing"],
-                                         "intensity": {"M0": {"min": 2., "max": 100.},
-                                                       "M1": {"min": 3., "max": 101.}}})
+    # A partial ROI draft overlays the committed channels; the rest survive.
+    values = {"M0": {"min": 1., "max": 77.4},
+              "M1": {"min": 3., "max": 101.}}
+    sess = rs.put_draft(sess, "shared_windows", {"edited_against": {"correct_run": sess["editing"]["correct_run"]}, "unified": True,
+                        "rois": {"full_wsi": {"params": values, "user_adjusted": ["M0", "M1"]}}})
     rs.save_session(ws, sess)
-    page._restore_workspace_windows(ws, sess["drafts"]["step0"])
-    page._windows_workspace = (ws, rs.load_session(ws)["editing"]["correct_run"])
-    # This unit fixture represents an accepted workspace handoff.
-    page._remerge_draft_on_accept = None
-    assert len(page._records()["params"]) == 57
+    page._restore_workspace_windows(ws)
+    page._windows_workspace = (ws, sess["editing"]["correct_run"])
+    assert len(page._records()["params"]) == len(names) + 1
+    assert set(page._records()["params"]) == set(names) | {"DAPI"}
     assert page.display.state.mapping("M0")[:2] == (1., 77.4)
     assert page.display.state.mapping("M1")[:2] == (3., 101.)
     assert page.display.state.mapping("M2")[:2] == (9.1, 127.)
-    assert "previous_differences=50" in capsys.readouterr().out
+    # Exercise the merge/write path, then verify the next call is idempotent.
+    sess = rs.load_session(ws)
+    sess["drafts"]["shared_windows"].pop("unified")
+    rs.save_session(ws, sess)
     assert page.rm_save_shared_windows(migration_only=True)
-    migrated = rs.load_session(ws)
-    assert migrated["drafts"]["shared_windows"]["unified"] is True
-    assert "intensity" not in migrated["drafts"]["step0"]
-    before = (tmp_path / "proj" / "rois" / "ws" / "session.json").read_bytes()
-    page._restore_workspace_windows(ws, migrated["drafts"]["step0"])
-    page._windows_workspace = (ws, migrated["editing"]["correct_run"])
-    # This unit fixture represents an accepted workspace handoff.
-    page._remerge_draft_on_accept = None
+    merged = rs.load_session(ws)["drafts"]["shared_windows"]["rois"]["full_wsi"]["params"]
+    assert len(merged) == len(names) + 1
+    before = (tmp_path / "proj/rois/ws/session.json").read_bytes()
     assert page.rm_save_shared_windows(migration_only=True)
-    assert (tmp_path / "proj" / "rois" / "ws" / "session.json").read_bytes() == before
-    assert "previous_differences=" not in capsys.readouterr().out
-
+    assert (tmp_path / "proj/rois/ws/session.json").read_bytes() == before
 
 def test_failed_migration_keeps_old_intensity_on_disk(app, tmp_path, monkeypatch):
     page = _page(app)
     ws, _ = _workspace(page, tmp_path, monkeypatch)
     sess = rs.load_session(ws)
-    draft = {"edited_against": sess["editing"], "intensity": {"CD3": {"min": 7., "max": 70.}}}
-    rs.save_session(ws, rs.put_draft(sess, "step0", draft))
-    page.set_display_mapping("CD3", 100., 900., 1.)  # workspace A
-    page._restore_workspace_windows(ws, draft)
+    draft = {"edited_against": {"correct_run": sess["editing"]["correct_run"]}, "unified": True,
+             "rois": {"full_wsi": {"params": {"CD3": {"min": 7., "max": 70.}}, "user_adjusted": ["CD3"]}}}
+    rs.save_session(ws, rs.put_draft(sess, "shared_windows", draft))
+    page._restore_workspace_windows(ws)
     page._windows_workspace = (ws, sess["editing"]["correct_run"])
-    # This unit fixture represents an accepted workspace handoff.
-    page._remerge_draft_on_accept = None
+    page.set_display_mapping("CD3", 100., 900., 1.)
     real_save = rs.save_session
     monkeypatch.setattr(rs, "save_session", lambda *_: (_ for _ in ()).throw(OSError("write failed")))
     failures = []
@@ -409,10 +400,9 @@ def test_failed_migration_keeps_old_intensity_on_disk(app, tmp_path, monkeypatch
     monkeypatch.setattr(page, "_build_config", lambda: {"channel_decisions": {}})
     monkeypatch.setattr(page, "_clean_correction_config", lambda c: c)
     assert page.rm_save_draft()
-    assert rs.load_session(ws)["drafts"]["step0"]["intensity"] == draft["intensity"]
+    assert rs.load_session(ws)["drafts"]["shared_windows"] == draft
     assert page.rm_save_shared_windows()
-    assert "intensity" not in rs.load_session(ws)["drafts"]["step0"]
-
+    assert rs.load_session(ws)["drafts"]["shared_windows"]["rois"]["full_wsi"]["params"]["CD3"]["min"] == 100.
 
 def test_shared_write_requires_the_accepted_workspace_and_run(app, tmp_path, monkeypatch):
     page = _page(app)
@@ -450,33 +440,27 @@ def test_migration_without_manual_edits_prefers_published_windows(app, tmp_path,
     monkeypatch.setattr(page, "_conditioning_channels", lambda: names)
     saved = {ch: {"min": 9.1, "max": 127., "gamma": 1.} for ch in names}
     ws, _ = _workspace(page, tmp_path, monkeypatch, saved=saved)
-    sess = rs.load_session(ws)
-    sess = rs.put_draft(sess, "shared_windows", {
-        "edited_against": {"correct_run": sess["editing"]["correct_run"]},
-        "params": {ch: {"min": 1., "max": 77.4, "gamma": 1.} for ch in names},
-        "user_adjusted": []})
-    rs.save_session(ws, sess)
     page._restore_workspace_windows(ws)
     page._windows_workspace = (ws, rs.load_session(ws)["editing"]["correct_run"])
     # This unit fixture represents an accepted workspace handoff.
     page._remerge_draft_on_accept = None
     assert page.display.state.mapping("UBE2C") == (9.1, 127., 1.)
     assert page.rm_save_shared_windows(migration_only=True)
-    assert len(rs.load_session(ws)["drafts"]["shared_windows"]["params"]) == 57
+    assert set(names) <= set(rs.load_session(ws)["drafts"]["shared_windows"]["rois"]["full_wsi"]["params"])
 
 
 def test_rejected_open_does_not_migrate_pending_windows(app, tmp_path, monkeypatch):
     page = _page(app)
     ws, _ = _workspace(page, tmp_path, monkeypatch)
     sess = rs.load_session(ws)
-    draft = {"edited_against": sess["editing"], "intensity": {"CD3": {"min": 7., "max": 70.}}}
-    rs.save_session(ws, rs.put_draft(sess, "step0", draft))
-    page.set_display_mapping("CD3", 100., 900., 1.)  # workspace A
-    page._restore_workspace_windows(ws, draft)
+    draft = {"edited_against": {"correct_run": sess["editing"]["correct_run"]}, "unified": True,
+             "rois": {"full_wsi": {"params": {"CD3": {"min": 7., "max": 70.}}, "user_adjusted": ["CD3"]}}}
+    rs.save_session(ws, rs.put_draft(sess, "shared_windows", draft))
+    page.set_display_mapping("CD3", 100., 900., 1.)
+    page._restore_workspace_windows(ws)
     assert page.display.state.mapping("CD3")[:2] == (7., 70.)
     assert not page.rm_save_shared_windows()
-    assert rs.load_session(ws)["drafts"]["step0"]["intensity"] == draft["intensity"]
-
+    assert rs.load_session(ws)["drafts"]["shared_windows"] == draft
 
 def test_historical_manual_windows_survive_reopen_and_late_seeds(app, tmp_path, monkeypatch):
     page = _page(app)
@@ -489,8 +473,8 @@ def test_historical_manual_windows_survive_reopen_and_late_seeds(app, tmp_path, 
     sess = rs.put_draft(sess, "shared_windows", {
         "edited_against": {"correct_run": sess["editing"]["correct_run"]},
         "unified": True,
-        "params": {ch: {"min": v[0], "max": v[1], "gamma": v[2]} for ch, v in manual.items()},
-        "user_adjusted": names})
+        "rois": {"full_wsi": {"params": {ch: {"min": v[0], "max": v[1], "gamma": v[2]} for ch, v in manual.items()},
+        "user_adjusted": names}}})
     rs.save_session(ws, sess)
     page._restore_workspace_windows(ws)
     committed = {ch: {"min": v[0], "max": v[1], "gamma": v[2]} for ch, v in old.items()}
@@ -539,7 +523,7 @@ def test_load_landing_order_and_workspace_fallback(app, tmp_path, monkeypatch, w
     ("no_manual", (9.1, 127.)),
     ("manual_conflict", (1., 77.4)),
     ("draft_conflict", (3., 101.)),
-    ("other_run", (3., 101.)),
+    ("other_run", (9.1, 127.)),
     ("rejected", None),
 ])
 def test_workspace_handoff_wires_migration_once(app, tmp_path, monkeypatch, case, expected):
@@ -554,16 +538,19 @@ def test_workspace_handoff_wires_migration_once(app, tmp_path, monkeypatch, case
         saved = {ch: {"min": 9.1, "max": 127., "gamma": 1.} for ch in names}
         ws, _ = _workspace(page, tmp_path, monkeypatch, saved=saved)
         session = rs.load_session(ws)
-        draft_values = {} if case == "no_manual" else {"UBE2C": {"min": 3., "max": 101.}}
-        draft = {"edited_against": session["editing"], "intensity": draft_values}
-        session = rs.put_draft(session, "step0", draft)
-        session = rs.put_draft(session, "shared_windows", {
-            "edited_against": {"correct_run": "other" if case == "other_run" else session["editing"]["correct_run"]},
-            "params": {ch: {"min": 1., "max": 77.4} for ch in names},
-            "user_adjusted": ["UBE2C"] if case in ("manual_conflict", "other_run") else []})
+        draft_values = dict(saved)
+        if case in ("manual_conflict", "other_run"):
+            draft_values["UBE2C"] = {"min": 1., "max": 77.4}
+        elif case == "draft_conflict":
+            draft_values["UBE2C"] = {"min": 3., "max": 101.}
+        draft = {"edited_against": {"correct_run": "other" if case == "other_run" else session["editing"]["correct_run"]},
+                 "unified": True, "rois": {"full_wsi": {"params": draft_values,
+                 "user_adjusted": ["UBE2C"] if case != "no_manual" else []}}}
+        if case != "no_manual":
+            session = rs.put_draft(session, "shared_windows", draft)
         rs.save_session(ws, session)
         before = (tmp_path / "proj/rois/ws/session.json").read_bytes()
-        page._restore_workspace_windows(ws, draft)
+        page._restore_workspace_windows(ws)
         def accept(**kw):
             if case == "rejected":
                 return False
@@ -573,15 +560,15 @@ def test_workspace_handoff_wires_migration_once(app, tmp_path, monkeypatch, case
         w._on_step0_complete({"opened_workspace": True, "roi_dir": ws, "corrected_zarr_path": str(tmp_path / "proj/rois/ws/runs/correct_a/corrected.zarr"), "step1_dir": ws, "step2_dir": ws})
         if case == "rejected":
             assert (tmp_path / "proj/rois/ws/session.json").read_bytes() == before
-            assert rs.load_session(ws)["drafts"]["step0"]["intensity"] == draft_values
+            assert rs.load_session(ws)["drafts"]["shared_windows"] == draft
             return
         assert page.display.state.mapping("UBE2C")[:2] == expected
         migrated = rs.load_session(ws)
         assert migrated["drafts"]["shared_windows"]["unified"] is True
-        assert len(migrated["drafts"]["shared_windows"]["params"]) == 57
-        assert "intensity" not in migrated["drafts"]["step0"]
+        assert set(names) <= set(migrated["drafts"]["shared_windows"]["rois"]["full_wsi"]["params"])
+        assert "intensity" not in migrated["drafts"].get("step0", {})
         after = (tmp_path / "proj/rois/ws/session.json").read_bytes()
-        page._restore_workspace_windows(ws, migrated["drafts"]["step0"])
+        page._restore_workspace_windows(ws)
         w._on_step0_complete({"opened_workspace": True, "roi_dir": ws, "corrected_zarr_path": str(tmp_path / "proj/rois/ws/runs/correct_a/corrected.zarr"), "step1_dir": ws, "step2_dir": ws})
         assert (tmp_path / "proj/rois/ws/session.json").read_bytes() == after
     finally:

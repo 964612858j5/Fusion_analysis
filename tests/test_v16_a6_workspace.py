@@ -194,10 +194,20 @@ def _workspaces(proj):
     return sorted(os.listdir(os.path.join(proj, "rois")))
 
 
+def _save_committed_roi_windows(ctx):
+    """Create the synthetic committed remap before the workspace is opened."""
+    from block01.utils.channel_remap_config import default_channel_remap_config, save_channel_remap_config
+    cfg = default_channel_remap_config()
+    cfg.pop("channels")
+    cfg["rois"] = {"full_wsi": {"name": "Full slide", "channels": {}}}
+    save_channel_remap_config(cfg, os.path.join(ctx["step_dirs"]["step0"], "step0_channel_remap.json"))
+
+
 def test_opening_the_only_workspace_and_saving_unchanged_writes_nothing(page, tmp_path,
                                                                          slides):
     proj, made = _project(tmp_path, slides["a"])
     ws_id = made[0]["roi_id"]
+    _save_committed_roi_windows(made[0])
     opened = page._open_existing_workspace()
     assert opened is not None and opened.workspace_id == ws_id
     assert page._roi_context["roi_id"] == ws_id
@@ -239,6 +249,7 @@ def test_a_channel_the_workspace_holds_corrected_counts_as_computed(page, tmp_pa
     held = {"CD3": Step0Page._save_signature(config, "CD3", "tophat")}
     monkeypatch.setattr(sp, "read_corrected_zarr_state",
                         lambda path, **kw: (dict(held), [("Full WSI", (0, SHAPE[0], 0, SHAPE[1]), ())] if kw.get("include_polygons") else [(0, SHAPE[0], 0, SHAPE[1])]))
+    _save_committed_roi_windows(made[0])
     page._open_existing_workspace()
     assert page._channel_final_decision("CD3") == "tophat"
     assert "CD3" not in page._raw_save_channels()     # not "will be saved raw"

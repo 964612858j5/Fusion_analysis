@@ -9,7 +9,7 @@ from .patch_strip import (MENU_BUTTON_QSS, STEP1_INLINE_PATCH_BUTTONS,
 class RoiStrip(_StripHolder):
     chosen = Signal(int)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, apply_button=False):
         super().__init__(self)
         self.setParent(parent)
         self.menu_button = QToolButton()
@@ -31,21 +31,33 @@ class RoiStrip(_StripHolder):
         layout.addWidget(self.menu_button)
         layout.addLayout(self.container)
         layout.addStretch(1)
+        self.apply_button = None
+        if apply_button:
+            self.apply_button = QToolButton(self)
+            self.apply_button.setText("Apply to")
+            self.apply_button.setPopupMode(QToolButton.InstantPopup)
+            self.apply_button.setFixedHeight(STEP1_PATCH_BTN_H)
+            self.apply_button.setStyleSheet(MENU_BUTTON_QSS)
+            layout.addWidget(self.apply_button)
         # A fixed area as wide as the menu and seven blocks; when the row is
         # short of room it gives way first, hiding its last blocks (the patch
         # strip's rule) rather than pushing into the controls on its left.
         self._full_width = (self.menu_button.sizeHint().width() + STEP1_INLINE_PATCH_BUTTONS *
                             (STEP1_PATCH_BTN_W + STEP1_PATCH_BTN_SPACING))
+        if self.apply_button is not None:
+            self._full_width += self.apply_button.sizeHint().width() + STEP1_PATCH_BTN_SPACING
         self.setMaximumWidth(self._full_width)
         # Only the leftover width of the row: never taken from the controls
         # on the left; added to its row with a stretch so it fills up to the
         # full area when there is room.
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.setMinimumWidth(self.menu_button.sizeHint().width())
+        self.setMinimumWidth(0 if apply_button else self.menu_button.sizeHint().width())
         self.rebuild([], [], -1)
 
     def _fit_buttons(self, width):
         available = max(0, width - self.menu_button.sizeHint().width())
+        if self.apply_button is not None:
+            available = max(0, available - self.apply_button.sizeHint().width() - STEP1_PATCH_BTN_SPACING)
         count = min(len(self.buttons), available // (STEP1_PATCH_BTN_W + STEP1_PATCH_BTN_SPACING))
         for i, button in enumerate(self.buttons):
             button.setVisible(i < count)

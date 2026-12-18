@@ -54,10 +54,10 @@ class DisplaySeedWorker(QObject):
         self._thread = None
 
     # ── producer side (GUI thread) ──────────────────────────────────
-    def submit(self, binding, channel, array, nucleus=False):
+    def submit(self, binding, channel, array, nucleus=False, roi_key="full_wsi"):
         """Ask for `channel`'s window. True when this request was taken.
 
-        False when the same `(binding, channel, role)` is already queued or
+        False when the same `(binding, channel, role, ROI)` is already queued or
         being computed: three views wanting the same channel is one pass, and
         a re-request while it is in flight must not become a second one.
 
@@ -65,7 +65,7 @@ class DisplaySeedWorker(QObject):
         so the caller can check WHICH SLIDE and WHICH BINDING the answer is
         about. This thread only has to keep it with the request.
         """
-        key = (binding, channel, bool(nucleus))
+        key = (binding, channel, bool(nucleus), roi_key)
         with self._wake:
             if self._stopping:
                 return False
@@ -81,7 +81,7 @@ class DisplaySeedWorker(QObject):
         with self._lock:
             if channel is None:
                 return len(self._queued_keys)
-            return (binding, channel, bool(nucleus)) in self._queued_keys
+            return any(k[:3] == (binding, channel, bool(nucleus)) for k in self._queued_keys)
 
     def stats(self):
         with self._lock:
@@ -133,13 +133,13 @@ class DisplaySeedWorker(QObject):
                     return
                 key, array = self._queue.popleft()
                 self._busy = True
-            binding, channel, nucleus = key
+            binding, channel, nucleus, roi_key = key
             try:
                 with perf_trace.span("tissue.seed", channel=channel,
                                      nucleus=nucleus):
                     lo, hi = seed_display_range(array)
                 result = {"binding": binding, "channel": channel,
-                          "nucleus": nucleus, "min": float(lo),
+                          "nucleus": nucleus, "roi_key": roi_key, "min": float(lo),
                           "max": float(hi), "gamma": 1.0}
             except Exception as exc:                        # noqa: BLE001
                 with self._wake:

@@ -888,6 +888,7 @@ class MainWindow(QMainWindow):
         # Block RM (§9): Step0's chooser deletes through the window, which
         # knows whether anything is running and what it holds open.
         self._step0.deletion_blocker = self._busy_reason
+        self._step0.roi_for_patch_chosen = self._step0_patch_choose_roi
         self._step0.roi_blocks_changed = self._sync_step0_roi_blocks
         self._step0.roi_blocks_deleting = self._step0_rois_deleting
         self._step0._roi_strip.chosen.connect(self._choose_step0_roi)
@@ -1186,7 +1187,7 @@ class MainWindow(QMainWindow):
         # are refilled, never replaced), so nothing that reads them moves.
         self._patch_strip = PatchStrip(self)
         # looked up at click time, as the old per-button lambdas did
-        self._patch_strip.chosen.connect(lambda idx: self._select_preview_patch(idx))
+        self._patch_strip.chosen.connect(self._select_step1_patch_choice)
         self._patch_menu_btn = self._patch_strip.menu_button
         self._patch_menu = self._patch_strip.menu
         #: One action per patch, in patch order. Derived from
@@ -4648,6 +4649,8 @@ class MainWindow(QMainWindow):
             "rois": self._rois,
             "patches": workspace_patches,
         })
+        if self.__dict__.get("_patch_strip") is not None:
+            self._rebuild_patch_buttons(self._all_patches)
         print("[Step1] preloading patches...")
         if not auto:
             self.prev_status.setText("Step0 ROI result loaded.")
@@ -4692,18 +4695,26 @@ class MainWindow(QMainWindow):
         run = run_store.rel(project, os.path.dirname(corrected)) if project and corrected else None
         remerge_draft = page._remerge_draft_on_accept
         if self.step0_output.get("opened_workspace") and remerge_draft is not None:
-            records = page._records()
-            typed = set(records["user_adjusted"])
-            edits = {ch: dict(records["params"][ch]) for ch in typed
-                     if ch in records["params"]}
+            page._snapshot_roi_windows()
+            edits = {rid: {ch: dict(record["params"][ch])
+                           for ch in record["user_adjusted"] if ch in record["params"]}
+                     for rid, record in page._roi_window_records.items()}
             page._restore_workspace_windows(ws, remerge_draft)
-            page._install_windows(display_identity.SHARED_TABLE, edits, user=typed)
+            for rid, channels in edits.items():
+                record = page._roi_window_records.setdefault(
+                    rid, {"params": {}, "user_adjusted": set()})
+                record["params"].update(channels)
+                record["user_adjusted"].update(channels)
+            active = page._roi_window_records.get(page.intensity_roi_key(), {})
+            page._install_windows(display_identity.SHARED_TABLE, active.get("params", {}),
+                                  user=active.get("user_adjusted", set()), replace=True)
+            page._restore_editor_windows(seed_missing=page.intensity_roi_key() is not None)
         page._remerge_draft_on_accept = None
         page._windows_workspace = (ws, run) if ws and run else None
         if self.step0_output.get("opened_workspace"):
             page._apply_workspace_intensity()
             self._adopt_committed_windows_at_reopen()
-            page.rm_save_shared_windows(migration_only=True)
+            page.rm_save_shared_windows(migration_only=remerge_draft is None)
 
     @staticmethod
     def _choose_step1_nucleus_channel(channels, manifest=None, correction_config=None):
@@ -7627,6 +7638,13 @@ class MainWindow(QMainWindow):
             else step1_draft_spec.MODE_OVERLAY
         spec = step1_draft_spec.build_spec(self._display.fusion, self._display.state, mode,
                                            scope=step1_draft_spec.STEP1_SCOPE)
+        run = self.__dict__.get("_preseg_run")
+        if run is not None:
+            frozen = (run.get("fusion") or {}).get("display_mapping") or {}
+            if frozen:
+                spec["mappings"] = {ch: (float(p["min"]), float(p["max"]), float(p.get("gamma", 1.0)))
+                                    for ch, p in frozen.items()
+                                    if isinstance(p, dict) and "min" in p and "max" in p}
         return self._montage_layers(spec)
 
     def _montage_layers(self, spec):
@@ -8175,11 +8193,10 @@ class MainWindow(QMainWindow):
             index = Step0Page._patch_roi_index(p, rois)
             return index is not None and rois[index] == roi
         kept = [p if isinstance(p, Patch) else Patch(p, _patch_id_of(p), getattr(p, "name", ""))
-                for p in patches if self._patch_inside_roi_bbox(p, roi)
-                and belongs(p)]
+                for p in patches if self._patch_inside_roi_bbox(p, roi) and belongs(p)]
         dropped = len(patches) - len(kept)
         if dropped:
-            print(f"[Step1] dropped {dropped} patch(es) outside active ROI bbox")
+            print(f"[Step1] dropped {dropped} patch(es) outside active ROI")
         return kept
 
     def _show_active_roi_preview(self):
@@ -8225,17 +8242,45 @@ class MainWindow(QMainWindow):
                 'ready': f'{name} ✓',
                 'error': f'{name} ✗'}.get(state, name)
 
+    def _step1_patch_choices(self):
+        patches = (self.step0_output or {}).get("patches")
+        choices = list(patches) if patches is not None else list(self._all_patches)
+        rois = getattr(self, "_rois", None) or []
+        if rois and not any((r.get("type") or r.get("analysis_region_type")) == "full_wsi" for r in rois):
+            choices = [p for p in choices
+                       if (index := Step0Page._patch_roi_index(p, rois)) is not None
+                       and self._patch_inside_roi_bbox(p, rois[index])]
+        return choices
+
+    def _select_step1_patch_choice(self, index):
+        choices = self._step1_patch_choices()
+        if not 0 <= index < len(choices):
+            return
+        patch = choices[index]
+        owner = Step0Page._patch_roi_index(patch, self._rois) if self._rois else None
+        if owner is not None and (self._rois[owner] is not self._active_roi
+                                  or self._roi_id(self._rois[owner]) in self._disabled_region_ids):
+            self._choose_roi(owner)
+        key = _patch_id_of(patch)
+        index = next((i for i, p in enumerate(self._all_patches)
+                      if (_patch_id_of(p) == key if key is not None else tuple(p) == tuple(patch))), -1)
+        if index >= 0:
+            self._select_preview_patch(index)
+
     def _rebuild_patch_buttons(self, patches):
         """Rebuild the P1/P2/… selectors -- Step1's and Step3's, the one
         shared strip component twice -- and keep the load-state styling.
 
         The inline strips show at most `STEP1_INLINE_PATCH_BUTTONS`; the
-        menus show every patch. Both are built from `patches` on each call,
-        so there is exactly one patch model and no menu can drift from it.
+        Step1's selector lists the workspace patches so choosing one can
+        select its ROI; the other strips keep the active ROI's patch list.
         """
-        self._patch_strip.rebuild(len(patches), self._patch_label)
+        choices = self._step1_patch_choices()
+        self._patch_strip.rebuild(len(choices), lambda i: _patch_name_of(choices[i], i))
+        for i, patch in enumerate(choices):
+            self._patch_strip.set_entry(i, _patch_name_of(patch, i),
+                                        patch_button_qss(_patch_color_of(patch, i)))
         for i in range(len(patches)):
-            # Apply correct state style immediately -- inline and menu both.
             self._set_patch_btn_state(i, self._patch_btn_state(i))
         self._rebuild_step3_patch_strip()
         self._sync_patch_selection_marks(self._preview_patch_idx)
@@ -8248,8 +8293,14 @@ class MainWindow(QMainWindow):
     def _sync_patch_selection_marks(self, idx):
         """Show `idx` as the selection in every strip and menu: the patch
         selection is global (plan step 3, user ruling)."""
-        for strip in (self.__dict__.get("_patch_strip"),
-                      self.__dict__.get("_step3_patch_strip"),
+        step1 = self.__dict__.get("_patch_strip")
+        if step1 is not None:
+            patch = self._all_patches[idx] if 0 <= idx < len(self._all_patches) else None
+            choices = self._step1_patch_choices()
+            chosen = next((i for i, p in enumerate(choices) if patch is not None and
+                           (_patch_id_of(p) == _patch_id_of(patch) if _patch_id_of(patch) is not None else tuple(p) == tuple(patch))), -1)
+            step1.set_selected(chosen)
+        for strip in (self.__dict__.get("_step3_patch_strip"),
                       self.__dict__.get("_regions_patch_strip")):
             if strip is not None:
                 strip.set_selected(idx)
@@ -8262,7 +8313,11 @@ class MainWindow(QMainWindow):
         # under the whole-slide viewer, which preloads nothing. The state is
         # the glyph in the label (⟳ ✓ ✗); the menu carries the SAME label.
         patch = self._all_patches[idx] if idx < len(self._all_patches) else None
-        self._patch_strip.set_entry(idx, label, patch_button_qss(_patch_color_of(patch, idx)))
+        choices = self._step1_patch_choices()
+        target = next((i for i, p in enumerate(choices) if patch is not None and
+                       (_patch_id_of(p) == _patch_id_of(patch) if _patch_id_of(patch) is not None else tuple(p) == tuple(patch))), -1)
+        if target >= 0:
+            self._patch_strip.set_entry(target, label, patch_button_qss(_patch_color_of(patch, idx)))
 
     # ── Step3's strip: the same component, the same patches ───────────
     def _rebuild_step3_patch_strip(self):
@@ -8371,8 +8426,14 @@ class MainWindow(QMainWindow):
         if current not in ids or current in self._disabled_region_ids:
             current = next((rid for rid in ids if rid not in self._disabled_region_ids), None)
         self._step0_active_roi_id = current
+        roi = rois[ids.index(current)] if current in ids else None
+        key = current if rois else "full_wsi"
+        page.set_intensity_roi(key, roi, ids.index(current) if roi is not None else None)
+        for stale in set(getattr(page, "_roi_window_records", {})) - set(ids) - {"full_wsi"}:
+            page._roi_window_records.pop(stale, None)
         page._roi_strip.rebuild(rois, [rid not in self._disabled_region_ids for rid in ids],
                                 ids.index(current) if current in ids else -1)
+        page._roi_strip.apply_button.setEnabled(len(rois) >= 2 and current is not None)
         self._refresh_roi_lock()
         self._refresh_roi_outlines()
 
@@ -8380,6 +8441,10 @@ class MainWindow(QMainWindow):
         ids = [self._roi_id(r) for r in rois]
         current = getattr(self, "_step0_active_roi_id", None)
         removed = set(indexes)
+        records = getattr(self._step0, "_roi_window_records", {})
+        for i in removed:
+            if 0 <= i < len(ids):
+                records.pop(ids[i], None)
         self._disabled_region_ids.difference_update(ids[i] for i in removed if 0 <= i < len(ids))
         if current in ids and ids.index(current) in removed:
             index = ids.index(current)
@@ -8387,6 +8452,17 @@ class MainWindow(QMainWindow):
                 (ids[(index + n) % len(ids)] for n in range(1, len(ids) + 1)
                  if (index + n) % len(ids) not in removed
                  and ids[(index + n) % len(ids)] not in self._disabled_region_ids), None)
+
+    def _step0_patch_choose_roi(self, index):
+        page = self._step0
+        bbox = page._patch_bbox(index)
+        rois = list(page._roi_model.rois)
+        owner = page._patch_roi_index(bbox, rois) if bbox is not None else None
+        if owner is None:
+            return
+        rid = self._roi_id(rois[owner])
+        if rid != getattr(self, "_step0_active_roi_id", None):
+            self._choose_step0_roi(owner)
 
     def _choose_step0_roi(self, index):
         if self._busy_reason():
@@ -10691,6 +10767,8 @@ class MainWindow(QMainWindow):
         committed ones out for good. Same validation as the restore; the
         fusion half of the snapshot is still installed on Step1 entry.
         """
+        if self._rois:
+            return False
         step0 = self.__dict__.get("_step0")
         adopt = getattr(step0, "adopt_intensity", None)
         if adopt is None:
@@ -10739,7 +10817,7 @@ class MainWindow(QMainWindow):
         # file are not touched.
         step0 = self.__dict__.get("_step0")
         adopt = getattr(step0, "adopt_intensity", None)
-        if adopt is not None and snapshot.get("display_mapping"):
+        if adopt is not None and snapshot.get("display_mapping") and not self._rois:
             try:
                 with perf_trace.span("restore.fusion_settings.adopt_intensity"):
                     candidates = adopt(snapshot["display_mapping"], candidates_only=True)
@@ -11690,7 +11768,10 @@ class MainWindow(QMainWindow):
                 if expected_hash and actual_hash != expected_hash:
                     print(f"[Step1] remap hash mismatch for handoff: expected={expected_hash} actual={actual_hash}")
                     return {}, ""
-                chans = cfg.get("channels") or {}
+                roi = self._active_roi or {}
+                full = (roi.get("type") or roi.get("analysis_region_type")) == "full_wsi"
+                rid = self._roi_id(roi) if roi and not full else "full_wsi"
+                chans = ((cfg.get("rois") or {}).get(rid) or {}).get("channels") or {}
                 params = {str(n): dict(pr) for n, pr in chans.items()}
                 return self._without_remap_placeholders(params), declared
             except Exception as exc:

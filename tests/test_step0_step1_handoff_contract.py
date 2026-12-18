@@ -342,7 +342,7 @@ def test_real_step0_writer_publishes_authoritative_manifest(app, tmp_path, monke
         )
         # The test targets persistence + manifest publication. Source-aware
         # pixel calibration is covered by its dedicated suite.
-        page._apply_source_aware_identity = lambda cfg: cfg
+        page._apply_source_aware_identity = lambda cfg, roi=None: cfg
         monkeypatch.setattr(
             step0_module, "mark_roi_step",
             lambda *_a, **_k: (_ for _ in ()).throw(OSError("index unavailable")),
@@ -362,7 +362,7 @@ def test_real_step0_writer_publishes_authoritative_manifest(app, tmp_path, monke
         assert on_disk["channel_remap_config_path"] == str(
             (step0 / "step0_channel_remap.json").resolve())
         saved_remap = load_channel_remap_config(on_disk["channel_remap_config_path"])
-        assert saved_remap["channels"]["CD68"]["max"] == 40.
+        assert saved_remap["rois"]["full_wsi"]["channels"]["CD68"]["max"] == 40.
         assert on_disk["channel_remap_config_hash"] == channel_remap_config_hash(saved_remap)
         assert published[0]["step0_manifest_path"] == str(manifest_path.resolve())
 
@@ -455,7 +455,7 @@ def test_real_step0_writer_publishes_authoritative_manifest(app, tmp_path, monke
             assert manifest_path.read_bytes() == manifest_before
             assert fusion_file.read_bytes() == fusion_before
             assert channel_remap_config_hash(load_channel_remap_config(str(step0 / "step0_channel_remap.json"))) == on_disk["channel_remap_config_hash"]
-            reopened._apply_source_aware_identity = lambda cfg: cfg
+            reopened._apply_source_aware_identity = lambda cfg, roi=None: cfg
             monkeypatch.setattr(step0_module.os, "replace", real_replace)
             reopened.patches = [(0, 5, 0, 5)]
             reopened.current_patch_idx = 0
@@ -467,7 +467,7 @@ def test_real_step0_writer_publishes_authoritative_manifest(app, tmp_path, monke
             reopened._standard_patches = lambda _rois: [{"coords": [0, 5, 0, 5]}]
             assert reopened._emit_complete({"method_params": {}, "channel_decisions": {}}, str(corrected), {})
             remap = load_channel_remap_config(str(step0 / "step0_channel_remap.json"))
-            assert remap["channels"]["CD68"]["max"] == 35.
+            assert remap["rois"]["full_wsi"]["channels"]["CD68"]["max"] == 35.
             republished = json.loads(manifest_path.read_text())
             assert republished["channel_remap_config_hash"] == channel_remap_config_hash(remap)
             assert republished["channel_remap_config_hash"] != on_disk["channel_remap_config_hash"]
@@ -2103,7 +2103,8 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
         page._standard_patches = lambda _rois: [{"coords": [0, 5, 0, 5]}]
         # Calibration reads real slide pixels; this test isolates that external
         # calibration so it can focus on the persistence and handoff boundary.
-        page._apply_source_aware_identity = lambda cfg: cfg
+        page._apply_source_aware_identity = lambda cfg, roi=None: cfg
+        page.set_display_mapping("DAPI", 3., 90., 1.)
         page.set_display_mapping("CD3", 0., 40., .7)
         assert page._emit_complete({"method_params": {}, "channel_decisions": {}}, corrected, {})
         session = rs.load_session(ctx["roi_dir"])
@@ -2111,17 +2112,19 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
         assert w._step1_context_ready
         page.display.state.set_mapping("CD3", 2., 35., .8, origin="step1")
         w.close()
-        assert rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]["params"]["CD3"]["max"] == 35.
+        assert rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]["rois"]["full_wsi"]["params"]["CD3"]["max"] == 35.
     finally:
         w.close()
 
     # Represent a pre-unification session, and a damaged committed snapshot.
     legacy = rs.load_session(ctx["roi_dir"])
     legacy["drafts"]["shared_windows"].pop("unified")
-    legacy["drafts"]["shared_windows"]["user_adjusted"] = []
+    legacy["drafts"]["shared_windows"]["rois"]["full_wsi"]["user_adjusted"] = []
+    legacy["drafts"]["shared_windows"]["rois"]["full_wsi"]["params"].pop("DAPI", None)
     rs.save_session(ctx["roi_dir"], legacy)
     remap_path = os.path.join(ctx["step_dirs"]["step0"], "step0_channel_remap.json")
     remap_bytes = open(remap_path, "rb").read()
+    saved_dapi = json.loads(remap_bytes)["rois"]["full_wsi"]["channels"]["DAPI"]
     fusion_file = os.path.join(ctx["step_dirs"]["step1"], "step1_fusion_settings.json")
     with open(fusion_file, "w") as f:
         f.write("invalid committed settings")
@@ -2134,7 +2137,7 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
             os.remove(remap_path)
         elif failure == "hash_mismatch":
             altered = json.loads(remap_bytes)
-            altered["channels"]["CD3"]["max"] = 80.
+            altered["rois"]["full_wsi"]["channels"]["CD3"]["max"] = 80.
             with open(remap_path, "w") as f:
                 json.dump(altered, f)
         else:
@@ -2184,7 +2187,7 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
             w2.close()
             draft = rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]
             assert draft["unified"] is True
-            assert draft["params"]["CD3"]["max"] == 30.
+            assert draft["rois"]["full_wsi"]["params"]["CD3"]["max"] == 30.
             return
         page.set_display_mapping("CD8", 3., 25., .6)
         with open(remap_path, "wb") as f:
@@ -2193,15 +2196,18 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
         assert page._windows_workspace is not None
         migrated = rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]
         assert migrated["unified"] is True
-        assert migrated["params"]["CD3"]["max"] == 40.
-        assert migrated["params"]["CD8"]["max"] == 25.
-        assert "CD8" in migrated["user_adjusted"]
-        assert page.display.state.mapping("CD3") == (0., 40., .7)
+        # V3 retains the current per-ROI draft across a rejected handoff; the
+        # recovered committed file supplies channels absent from that draft.
+        assert migrated["rois"]["full_wsi"]["params"]["CD3"]["max"] == 35.
+        assert migrated["rois"]["full_wsi"]["params"]["CD8"]["max"] == 25.
+        assert migrated["rois"]["full_wsi"]["params"]["DAPI"]["min"] == saved_dapi["min"]
+        assert "CD8" in migrated["rois"]["full_wsi"]["user_adjusted"]
+        assert page.display.state.mapping("CD3") == (2., 35., .8)
         page.display.state.set_mapping("CD3", 4., 30., .9, origin="step1")
         w2.close()
         draft = rs.load_session(ctx["roi_dir"])["drafts"]["shared_windows"]
         assert draft["unified"] is True
-        assert draft["params"]["CD3"]["max"] == 30.
+        assert draft["rois"]["full_wsi"]["params"]["CD3"]["max"] == 30.
     finally:
         w2.close()
 
@@ -2210,8 +2216,8 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
         page = prepare(w3)
         page._choose_workspace = lambda rows: rows[0]
         assert page._open_existing_workspace() is not None
-        assert page._remerge_draft_on_accept is None
         assert page._announce_opened_workspace()
+        assert page._remerge_draft_on_accept is None
         assert w3._step1_context_ready
         assert page.display.state.mapping("CD3") == (4., 30., .9)
         assert not page._cond_workbench.has_channel_data()
@@ -2220,7 +2226,7 @@ def test_remap_rejection_retry_or_save_preserves_windows(app, tmp_path, monkeypa
         page._save_and_continue()
         remap = load_channel_remap_config(os.path.join(ctx["step_dirs"]["step0"], "step0_channel_remap.json"))
         manifest = json.loads(open(manifest_path).read())
-        assert remap["channels"]["CD3"]["max"] == 30.
+        assert remap["rois"]["full_wsi"]["channels"]["CD3"]["max"] == 30.
         assert manifest["channel_remap_config_hash"] == channel_remap_config_hash(remap)
     finally:
         w3.close()

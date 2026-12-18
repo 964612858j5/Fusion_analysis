@@ -2224,12 +2224,21 @@ class Block01DisplayServices(QObject):
                             deferred="pixels_missing")
             self.ensure_lowres([channel])
             return False
+        source = self._lowres_source
+        sampler = getattr(source, "_roi_intensity_samples", None)
+        roi_key = getattr(source, "intensity_roi_key", lambda: "full_wsi")()
+        if sampler is not None:
+            array = sampler(array)
+            if array is None or not array.size:
+                return False
         worker = self._seed_worker_ready()
         if worker is None:
             return False
         tissue_log.note("seed.begin", channel=channel, nucleus=nucleus,
                         shape=getattr(array, "shape", None))
-        return bool(worker.submit(binding, channel, array, nucleus=nucleus))
+        if roi_key == "full_wsi":
+            return bool(worker.submit(binding, channel, array, nucleus=nucleus))
+        return bool(worker.submit(binding, channel, array, nucleus=nucleus, roi_key=roi_key))
 
     def _ensure_binding(self):
         """The current binding, binding from the data source if there is none.
@@ -2295,6 +2304,9 @@ class Block01DisplayServices(QObject):
         if not channel or binding is None:
             return
         nucleus = bool(result.get("nucleus"))
+        current_roi = getattr(self._lowres_source, "intensity_roi_key", lambda: "full_wsi")()
+        if result.get("roi_key", "full_wsi") != current_roi:
+            return
         identity = getattr(binding, "identity", None)
         current = self.state.binding()
         is_current = (current is not None and binding == current)
@@ -2537,7 +2549,7 @@ class Block01DisplayServices(QObject):
             | Qt.WindowCloseButtonHint
             | floating_on_top_hint(),
         )
-        win.setWindowTitle("Intensity")
+        win.setWindowTitle(getattr(port, "_intensity_title", "Intensity"))
         hide_when_away(win)                        # on top: steps aside for other programs
         win.setStyleSheet("background:#1c1c1c;")
         win.setMinimumWidth(260)

@@ -1561,7 +1561,12 @@ class Step0Page(QWidget):
         row = QHBoxLayout()
         row.addWidget(self._view_toolbar)
         from ..roi_strip import RoiStrip
-        self._roi_strip = RoiStrip(self)
+        self._roi_strip = RoiStrip(self, apply_button=True)
+        self._apply_roi_menu = QtWidgets.QMenu(self._roi_strip.apply_button)
+        self._apply_roi_menu.addAction("All ROIs", self._apply_windows_all_rois)
+        self._apply_roi_menu.addAction("Choose ROIs…", self._choose_apply_windows_rois)
+        self._roi_strip.apply_button.setMenu(self._apply_roi_menu)
+        self._roi_strip.apply_button.setEnabled(False)
         row.addWidget(self._roi_strip, 1)
         frame.tool_row(self._view_box.layout(), row)
         frame.bottom_layout.addWidget(self._decision_box)
@@ -4277,6 +4282,120 @@ class Step0Page(QWidget):
                                fingerprint=_array_fingerprint(arr))
         return arr
 
+    def intensity_roi_key(self):
+        return getattr(self, "_intensity_roi_id", "full_wsi")
+
+    def _roi_intensity_samples(self, arr, roi_override=...):
+        if arr is None:
+            return None
+        key = self.intensity_roi_key() if roi_override is ... else ("full_wsi" if roi_override is None else "roi")
+        if key == "full_wsi":
+            return arr
+        roi = getattr(self, "_intensity_roi", None) if roi_override is ... else roi_override
+        if roi is None:
+            return None
+        a = np.asarray(arr)
+        if a.ndim != 2 or not a.size:
+            return None
+        shape = getattr(self.loader, "shape", None)
+        if not shape or len(shape) < 2:
+            return None
+        h, w = shape[-2:]
+        poly = roi.get("polygon_fullres") or []
+        if not poly:
+            box = roi.get("bbox_fullres") or []
+            if len(box) != 4:
+                return None
+            y0, y1, x0, x1 = box
+            poly = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]]
+        scaled = [[x * a.shape[1] / w, y * a.shape[0] / h] for x, y in poly]
+        # Test every sample centre in the scaled bounding rectangle. Rasterizing
+        # truncated polygon vertices first can omit centres near diagonal edges.
+        xlo = max(0, int(np.floor(min(x for x, _ in scaled))))
+        xhi = min(a.shape[1], int(np.ceil(max(x for x, _ in scaled))))
+        ylo = max(0, int(np.floor(min(y for _, y in scaled))))
+        yhi = min(a.shape[0], int(np.ceil(max(y for _, y in scaled))))
+        yy, xx = np.mgrid[ylo:yhi, xlo:xhi].reshape(2, -1)
+        px, py = xx + 0.5, yy + 0.5
+        inside = np.zeros(len(xx), dtype=bool)
+        boundary = np.zeros(len(xx), dtype=bool)
+        for (x0, y0), (x1, y1) in zip(scaled, scaled[1:] + scaled[:1]):
+            cross = (px - x0) * (y1 - y0) - (py - y0) * (x1 - x0)
+            boundary |= (np.isclose(cross, 0, atol=1e-10) &
+                         (px >= min(x0, x1)) & (px <= max(x0, x1)) &
+                         (py >= min(y0, y1)) & (py <= max(y0, y1)))
+            if y0 != y1:
+                inside ^= ((y0 > py) != (y1 > py)) & (px < (x1 - x0) * (py - y0) / (y1 - y0) + x0)
+        samples = a[yy[inside & ~boundary], xx[inside & ~boundary]]
+        return samples.reshape(1, -1) if samples.size else None
+
+    def set_intensity_roi(self, key, roi=None, index=None):
+        old = getattr(self, "_intensity_roi_id", "full_wsi")
+        records = getattr(self, "_roi_window_records", None)
+        if records is None:
+            records = self._roi_window_records = {}
+        if old != key:
+            if old is not None:
+                current = self._records(SHARED_TABLE)
+                records[old] = {"params": window_tables.export(current),
+                                "user_adjusted": set(current["user_adjusted"])}
+            self._intensity_roi_id = key
+            self._intensity_roi = roi
+            self._auto_window_cache.clear()
+            saved = records.get(key, {})
+            wb = getattr(self, "_cond_workbench", None)
+            if wb is not None:
+                for name in list(wb._raw):
+                    wb._raw[name] = self._workbench_pixels_async(name)
+                wb._raw_range.clear()
+            self._install_windows(SHARED_TABLE, saved.get("params", {}),
+                                  user=saved.get("user_adjusted", set()), replace=True)
+            if wb is not None:
+                self._restore_editor_windows(seed_missing=key is not None)
+            self._update_roi_sample_hint()
+        else:
+            self._intensity_roi_id, self._intensity_roi = key, roi
+        title = "Intensity" if roi is None else f"Intensity — R{index + 1} {roi.get('name', '')}"
+        wb = getattr(self, "_cond_workbench", None)
+        panel = getattr(wb, "_inspector", None)
+        if panel is not None:
+            panel.setTitle(title)
+            panel.setEnabled(key is not None and self.display.intensity_policy()["editable"])
+            panel.setToolTip("Open an ROI first." if key is None else "")
+        win = self.display.intensity_window()
+        if win is not None:
+            win.setWindowTitle(title)
+        self._intensity_title = title
+        self._update_roi_sample_hint()
+
+    def _update_roi_sample_hint(self):
+        wb = getattr(self, "_cond_workbench", None)
+        if wb is None:
+            return
+        if self.intensity_roi_key() is None:
+            wb._roi_samples_hint.setText("Open an ROI first.")
+            wb._roi_samples_hint.show()
+            return
+        if self.intensity_roi_key() == "full_wsi":
+            wb._roi_samples_hint.hide()
+            available = wb._raw.get(wb.active_channel()) is not None
+            wb._btn_auto.setEnabled(available)
+            wb._btn_reset.setEnabled(available)
+            wb._btn_auto.setToolTip("")
+            wb._btn_reset.setToolTip("")
+            wb._active_lbl.setToolTip("")
+            return
+        wb._roi_samples_hint.setText("No overview pixels inside this ROI yet.")
+        arr = wb._raw.get(wb.active_channel())
+        available = arr is not None and np.asarray(arr).size > 0
+        hint = "" if available else "No overview pixels inside this ROI yet."
+        wb._btn_auto.setEnabled(bool(available))
+        wb._btn_reset.setEnabled(bool(available))
+        wb._btn_auto.setToolTip(hint)
+        wb._btn_reset.setToolTip(hint)
+        wb._active_lbl.setToolTip(hint)
+        wb._roi_samples_hint.setVisible(not available)
+
     def _workbench_pixels(self, name, blocking=True, resident_only=False):
         """The pixels the Channel Remap workbench works on for `name`.
 
@@ -4299,7 +4418,9 @@ class Step0Page(QWidget):
         arr = self._slide_lowres_array(name, blocking=blocking,
                                        resident_only=resident_only)
         if arr is not None:
-            return arr
+            return self._roi_intensity_samples(arr)
+        if self.intensity_roi_key() != "full_wsi":
+            return None
         if resident_only:
             # The fallback below is a live read; a caller that said "answer
             # from what is resident" gets nothing rather than a synchronous
@@ -4332,7 +4453,7 @@ class Step0Page(QWidget):
         arr = self._slide_lowres_array(name, blocking=False,
                                        resident_only=True)
         if arr is not None:
-            return arr
+            return self._roi_intensity_samples(arr)
         display = getattr(self, "display", None)
         if display is not None and name:
             try:
@@ -4393,8 +4514,13 @@ class Step0Page(QWidget):
                                        resident_only=True)
         if arr is None:
             return False
+        arr = self._roi_intensity_samples(arr)
+        if arr is None:
+            return False
         try:
-            return bool(wb.deliver_pixels(channel, arr))
+            delivered = bool(wb.deliver_pixels(channel, arr))
+            self._update_roi_sample_hint()
+            return delivered
         except Exception as exc:                            # noqa: BLE001
             print(f"[Step0] could not hand {channel}'s pixels to Intensity: "
                   f"{exc}")
@@ -4716,7 +4842,7 @@ class Step0Page(QWidget):
         """Corrected zarr path the loader currently knows about, or None."""
         return getattr(self.loader, "_corrected_zarr_path", None)
 
-    def _corrected_available_channels(self, channel_names):
+    def _corrected_available_channels(self, channel_names, roi_name=None):
         """Channels that have REAL corrected pixel arrays in corrected_channels.zarr.
 
         Grounded in actual array availability, not a stale UI decision: a channel
@@ -4730,11 +4856,11 @@ class Step0Page(QWidget):
             return set()
         avail = set()
         for ch in channel_names:
-            if open_corrected_channel_array(corrected_zarr, ch, None) is not None:
+            if open_corrected_channel_array(corrected_zarr, ch, roi_name) is not None:
                 avail.add(ch)
         return avail
 
-    def _apply_source_aware_identity(self, cfg):
+    def _apply_source_aware_identity(self, cfg, roi=None):
         """v14.5b: stamp per-channel SourceRequest + CalibrationSourceIdentity and
         a top-level source_mixture_mode + camp_source_policy into a PREVIEW config.
 
@@ -4753,7 +4879,11 @@ class Step0Page(QWidget):
         if not channels:
             return cfg
         patch_bbox = None
-        if self.patches and 0 <= self.current_patch_idx < len(self.patches):
+        if roi is not None:
+            bbox = roi.get("bbox_fullres")
+            if bbox and len(bbox) == 4:
+                patch_bbox = [int(v) for v in bbox]
+        elif self.patches and 0 <= self.current_patch_idx < len(self.patches):
             y0, y1, x0, x1 = self.patches[self.current_patch_idx]
             patch_bbox = [int(y0), int(y1), int(x0), int(x1)]
         raw_path = getattr(self.loader, "filepath", None)
@@ -4767,9 +4897,9 @@ class Step0Page(QWidget):
             # returned None in that normal state and leaked an ``arr.shape[1]``
             # IndexError from the schema helper during Save.
             wb = getattr(self, "_cond_workbench", None)
-            raw = (getattr(wb, "_raw", {}) or {}).get(ch) if wb else None
+            raw = (getattr(wb, "_raw", {}) or {}).get(ch) if wb and roi is None else None
             if raw is None:
-                raw = self._workbench_pixels(ch)
+                raw = self._roi_intensity_samples(self._slide_lowres_array(ch), roi) if roi is not None else self._workbench_pixels(ch)
             if raw is None:
                 raise RuntimeError(
                     f"no Intensity calibration pixels are available for {ch!r}")
@@ -4779,7 +4909,8 @@ class Step0Page(QWidget):
         # corrected_zarr; one without stays raw_ome. Availability is grounded in
         # the actual corrected arrays on disk (not a stale UI decision), so a
         # channel is never defaulted to a corrected source that does not exist.
-        corrected_available = self._corrected_available_channels(list(channels.keys()))
+        roi_name = roi.get("name") if roi else None
+        corrected_available = self._corrected_available_channels(list(channels.keys()), roi_name)
 
         # Resolve ALL channels first; only commit to cfg if every one succeeds.
         resolved = []
@@ -4802,7 +4933,7 @@ class Step0Page(QWidget):
                     ch, requested,
                     read_raw=_read_raw, raw_path=raw_path,
                     channel_index=ch_map.get(ch), patch_bbox=patch_bbox,
-                    corrected_zarr_path=corrected_zarr, roi_name=None,
+                    corrected_zarr_path=corrected_zarr, roi_name=roi_name,
                     user_selected=user_selected)
             except SourceAwareIdentityError:
                 raise
@@ -4841,20 +4972,17 @@ class Step0Page(QWidget):
         the downstream handoff instead of silently dropping the user's mapping.
         """
         wb = getattr(self, "_cond_workbench", None)
-        if (wb is None or not wb.has_channel_data()) and not self._records(STEP0_TABLE)["params"]:
-            if notify:
-                QMessageBox.information(
-                    self, "Nothing to save",
-                    "Open Intensity and adjust a channel before saving a remap.")
-            return True
-        cfg = self._step0_save_config(wb)
-        if (wb is None or not wb.has_channel_data()) and not cfg.get("channels"):
-            return True
+        cfg = self._step0_roi_save_config(wb, blocking=True)
         # Stamp source-aware identity only after the corrected store has been
         # reconciled. This makes the saved provenance describe the pixels Step1
         # will actually receive, not the pre-Save raw preview.
         try:
-            self._apply_source_aware_identity(cfg)
+            for rid, roi in self._intensity_save_rois():
+                child = dict(cfg, channels=cfg["rois"][rid]["channels"])
+                self._apply_source_aware_identity(child, roi)
+                for field in ("source_mixture_mode", "camp_source_policy"):
+                    if field in child:
+                        cfg["rois"][rid][field] = child[field]
         except SourceAwareIdentityError as exc:
             QMessageBox.warning(
                 self, "Source identity failed",
@@ -4900,6 +5028,10 @@ class Step0Page(QWidget):
         every persisted display control participates in this comparison.
         """
         cfg = cfg or {}
+        if "rois" in cfg:
+            return {"rois": {rid: {"name": entry.get("name", ""),
+                                    "channels": Step0Page._intensity_state_from_config({"channels": entry.get("channels", {})})["channels"]}
+                             for rid, entry in sorted(cfg["rois"].items())}}
         keys = ("enabled", "min", "max", "brightness", "contrast", "gamma",
                 "opacity", "weight", "auto")
         channels = {}
@@ -4914,11 +5046,7 @@ class Step0Page(QWidget):
     def _intensity_settings_changed(self):
         """Whether the visible Intensity controls differ from the saved file."""
         wb = getattr(self, "_cond_workbench", None)
-        if (wb is None or not wb.has_channel_data()) and not self._records(STEP0_TABLE)["params"]:
-            return False
-        cfg = self._step0_save_config(wb)
-        if (wb is None or not wb.has_channel_data()) and not cfg.get("channels"):
-            return False
+        cfg = self._step0_roi_save_config(wb)
         current = self._intensity_state_from_config(cfg)
         path = self._step0_conditioning_config_path()
         try:
@@ -4958,7 +5086,7 @@ class Step0Page(QWidget):
         on-screen seed (`fill_seed`; its persistence files Step0's record and
         syncs the editor), or None when the overview is not here yet (its read
         is asked for, in the background)."""
-        arr = self._slide_lowres_array(ch, blocking=False)
+        arr = self._roi_intensity_samples(self._slide_lowres_array(ch, blocking=False))
         if arr is None:
             return None
         lo, hi = seed_display_range(arr)
@@ -4979,6 +5107,95 @@ class Step0Page(QWidget):
         if p is not None and not self._is_stored_placeholder(p):
             return dict(p)
         return window_tables.window_params(lo, hi, 1.0, auto=True)
+
+    def _intensity_save_rois(self):
+        host = self._main_window_holding_this_page()
+        rois = list(self._roi_model.rois)
+        if not rois or self._is_full_wsi_mode():
+            return [("full_wsi", None)]
+        if host is not None:
+            return [(host._roi_id(roi), roi) for roi in rois]
+        from ...core.project_identity import region_id_of_roi
+        slide = (workspace_session.slide_id_of(getattr(self, "ome_path", ""))
+                 or str(getattr(self, "ome_path", "") or self._dataset_token()))
+        return [(region_id_of_roi(slide, roi), roi) for roi in rois]
+
+    def _snapshot_roi_windows(self):
+        key = self.intensity_roi_key()
+        if not hasattr(self, "_roi_window_records"):
+            self._roi_window_records = {}
+        if key is not None:
+            current = self._records(SHARED_TABLE)
+            self._roi_window_records[key] = {"params": window_tables.export(current),
+                                             "user_adjusted": set(current["user_adjusted"])}
+
+    def _apply_windows_to_rois(self, targets):
+        self._snapshot_roi_windows()
+        source = self._roi_window_records.get(self.intensity_roi_key(), {})
+        for rid in targets:
+            if rid == self.intensity_roi_key():
+                continue
+            target = self._roi_window_records.setdefault(rid, {"params": {}, "user_adjusted": set()})
+            for channel, params in source.get("params", {}).items():
+                if channel not in source.get("user_adjusted", ()) and self._is_stored_placeholder(params):
+                    continue
+                base = dict(target["params"].get(channel) or default_channel_remap_params())
+                lo, hi, gamma = window_tables.window_of(params)
+                base.update(min=lo, max=hi, gamma=gamma, auto=False)
+                window_tables.put(target, channel, base, user=True)
+        self.rm_save_shared_windows()
+
+    def _apply_windows_all_rois(self):
+        self._apply_windows_to_rois([rid for rid, roi in self._intensity_save_rois() if roi is not None])
+
+    def _choose_apply_windows_rois(self):
+        rois = self._intensity_save_rois()
+        current = self.intensity_roi_key()
+        source = next(((i, roi) for i, (rid, roi) in enumerate(rois) if rid == current), None)
+        if source is None or source[1] is None:
+            return
+        index, roi = source
+        name = roi.get("name") or f"ROI {index + 1}"
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle(f"Apply {name} settings to…")
+        layout = QtWidgets.QVBoxLayout(dlg)
+        layout.addWidget(QtWidgets.QLabel(f"Copy Min/Max/Gamma of all channels from R{index + 1} {name} to:"))
+        choices = []
+        for i, (rid, target) in enumerate(rois):
+            if rid == current or target is None:
+                continue
+            box = QtWidgets.QCheckBox(f"R{i + 1}  {target.get('name') or f'ROI {i + 1}'}")
+            layout.addWidget(box)
+            choices.append((rid, box))
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        if dlg.exec() == QtWidgets.QDialog.Accepted:
+            self._apply_windows_to_rois([rid for rid, box in choices if box.isChecked()])
+
+    def _step0_roi_save_config(self, wb, blocking=False):
+        self._snapshot_roi_windows()
+        cfg = self._step0_save_config(wb)
+        cfg.pop("channels", None)
+        cfg["rois"] = {}
+        missing = []
+        for rid, roi in self._intensity_save_rois():
+            record = self._roi_window_records.get(rid, {})
+            channels = {ch: dict(p) for ch, p in record.get("params", {}).items()
+                        if ch in record.get("user_adjusted", ()) or not self._is_stored_placeholder(p)}
+            for ch in self._conditioning_channels():
+                if ch in channels:
+                    continue
+                arr = self._roi_intensity_samples(self._slide_lowres_array(ch, blocking=blocking), roi)
+                if arr is None or not np.asarray(arr).size:
+                    missing.append(f"{rid}:{ch}")
+                    continue
+                lo, hi = seed_display_range(arr)
+                channels[ch] = window_tables.window_params(lo, hi, auto=True)
+            cfg["rois"][rid] = {"name": roi.get("name", "") if roi else "Full slide", "channels": channels}
+        self._save_unwindowed = missing
+        return cfg
 
     def _step0_save_config(self, wb):
         """The remap config the Save writes and the change check compares:
@@ -5334,6 +5551,10 @@ class Step0Page(QWidget):
         btn = getattr(self, "_btn_intensity_window", None)
         if btn is not None:
             btn.setEnabled(bool(editable))
+        panel = getattr(getattr(self, "_cond_workbench", None), "_inspector", None)
+        if panel is not None and self.intensity_roi_key() is None:
+            panel.setEnabled(False)
+            panel.setToolTip("Open an ROI first.")
 
     def display_mapping_draft(self):
         """The Min/Max/Gamma the user is looking at RIGHT NOW.
@@ -6017,6 +6238,7 @@ class Step0Page(QWidget):
                 self.adopt_channel_color(channel, color)
             self._push_color_to_workbench(channel, self._channel_color(channel))
             wb.set_active_channel(channel)
+            self._update_roi_sample_hint()
         except Exception as exc:
             print(f"[Step0] could not focus Intensity on {channel}: {exc}")
             return False
@@ -6088,6 +6310,7 @@ class Step0Page(QWidget):
         # workbench happened to hold.
         self._push_color_to_workbench(ch, self._channel_color(ch))
         wb.set_active_channel(ch)
+        self._update_roi_sample_hint()
 
     def toggle_tissue_navigator(self):
         """The button hides the navigator only when it is actually in view.
@@ -7006,6 +7229,9 @@ class Step0Page(QWidget):
         self.overview._update_info()
         self.overview.rois_changed.emit(list(self.overview._rois))
         self.overview.patches_changed.emit(self.overview._patch_coords())
+        # The deleted geometry may be drawn again with the same region ID.
+        # Persist the remaining records now so its old draft cannot return.
+        self.rm_save_shared_windows()
         self._drawing_overview()._refresh_hint()
         self._patch_warning.setVisible(False)
 
@@ -9142,12 +9368,12 @@ class Step0Page(QWidget):
         # yields the provisional answer below (which is deliberately NOT
         # cached), Block01's read thread fetches it, and its own seed thread
         # works the window out and writes it to the shared state.
-        arr = self._slide_lowres_array(ch, blocking=False, resident_only=True)
+        arr = self._roi_intensity_samples(self._slide_lowres_array(ch, blocking=False, resident_only=True))
         if arr is None:
             if fetch:
                 self.display.ensure_lowres([ch])
             payload = payload if payload is not None else self._last_payload
-            if payload is not None:
+            if payload is not None and self.intensity_roi_key() == "full_wsi":
                 arr = self._payload_array(
                     payload, "nucleus" if nucleus else "original")
         if arr is None:
@@ -9156,7 +9382,7 @@ class Step0Page(QWidget):
             # channel the window has loaded is never left provisional.
             wb = getattr(self, "_cond_workbench", None)
             arr = (getattr(wb, "_raw", None) or {}).get(ch) if wb is not None else None
-        if arr is not None:
+        if arr is not None and np.asarray(arr).size:
             lo, hi = seed_display_range(arr)
             return (lo, hi, True) if strict else (lo, hi)
         return (0.0, 1.0, False) if strict else (0.0, 1.0)
@@ -10852,6 +11078,10 @@ class Step0Page(QWidget):
             self._patch_entry_guard = False
 
     def _select_patch_locked(self, idx, *, navigate=True):
+        if navigate:
+            callback = getattr(self, "roi_for_patch_chosen", None)
+            if callback is not None:
+                callback(idx)
         self.current_patch_idx = idx
         self._patch_selected_idx = idx
         if self._patch_list.count() > idx:
@@ -11521,6 +11751,15 @@ class Step0Page(QWidget):
         dataset is bound, so nothing of the previous dataset can survive on
         screen -- not even until the first new result arrives.
         """
+        self._roi_window_records = {}
+        self._intensity_roi_id = None
+        self._intensity_roi = None
+        self._auto_window_cache.clear()
+        wb = getattr(self, "_cond_workbench", None)
+        if wb is not None:
+            wb._raw.clear()
+            wb._raw_range.clear()
+        self._install_windows(SHARED_TABLE, {}, user=set(), replace=True)
         self._last_payload = None
         for img in (getattr(self, "_orig_img", None),
                     getattr(self, "_top_img", None),
@@ -11901,6 +12140,7 @@ class Step0Page(QWidget):
             self._apply_corrected_store(zarr_path, corrected)
 
         self._restore_workspace_windows(ws, draft)
+        self._remerge_draft_on_accept = draft if draft is not None else {}
         self._rm_after_restore(ws, config, manifest, saved_rois, _manifest_path,
                                zarr_path, corrected)
 
@@ -11989,14 +12229,13 @@ class Step0Page(QWidget):
         return True
 
     def _restore_workspace_windows(self, ws, draft=None):
-        """Merge the old workspace's windows, or restore its unified draft."""
+        """Replace the workspace's ROI records with its saved and draft windows."""
         self._windows_workspace = None
         try:
-            from ...utils.channel_remap_config import load_channel_remap_config
-            saved = dict(load_channel_remap_config(
-                self._step0_conditioning_config_path()).get("channels") or {})
-        except (ValueError, OSError) as exc:
-            print(f"[Workspace] no saved Intensity restored ({exc})")
+            path = (self._step0_conditioning_config_path_for(ws) if hasattr(ws, "step0_dir")
+                    else self._step0_conditioning_config_path())
+            saved = load_channel_remap_config(path).get("rois") or {}
+        except (ValueError, OSError):
             saved = {}
         path = getattr(ws, "workspace_dir", ws)
         try:
@@ -12005,77 +12244,28 @@ class Step0Page(QWidget):
             sess = {}
         raw = (sess.get("drafts") or {}).get("shared_windows") or {}
         run = (sess.get("editing") or {}).get("correct_run")
-        if not isinstance(raw, dict) or (raw.get("edited_against") or {}).get("correct_run") != run:
-            raw = {}
-        shared = raw.get("params") or {}
-        typed = set(raw.get("user_adjusted") or ())
-        unified = raw.get("unified") is True
-        old_draft = (draft or {}).get("intensity") or {}
-        names = self._conditioning_channels()
-        result, chosen_user = {}, set()
-        counts = {"step0_draft": 0, "step0_saved": 0, "shared_user": 0,
-                  "shared_fallback": 0}
-        skipped = conflicts = differences = 0
-        def normalized(value):
-            if not isinstance(value, dict):
-                return None
-            try:
-                clean = normalize_channel_remap_params(
-                    {k: value[k] for k in self._INTENSITY_KEYS if k in value})
-                lo, hi, gamma = window_tables.window_of(clean)
-                if not all(math.isfinite(x) for x in (lo, hi, gamma)) or hi <= lo or gamma <= 0:
-                    return None
-                return clean
-            except (TypeError, ValueError, KeyError):
-                return None
-
-        for ch in names:
-            if not unified:
-                shared_value, saved_value = normalized(shared.get(ch)), normalized(saved.get(ch))
-                if shared_value is not None and saved_value is not None and shared_value != saved_value:
-                    differences += 1
-            candidates = ([('shared_user', shared.get(ch), ch in typed),
-                           ('step0_saved', saved.get(ch), False)] if unified else
-                          [('shared_user', shared.get(ch), True) if ch in typed else ('shared_user', None, False),
-                           ('step0_draft', old_draft.get(ch), False),
-                           ('step0_saved', saved.get(ch), False),
-                           ('shared_fallback', shared.get(ch), False)])
-            for source, value, user in candidates:
-                if not isinstance(value, dict):
-                    continue
-                if not user and self._is_stored_placeholder(value):
-                    skipped += 1
-                    continue
-                clean = normalized(value)
-                if clean is None:
-                    continue
-                result[ch] = clean
-                if user:
-                    chosen_user.add(ch)
-                counts[source] += 1
-                other_values = [normalized(v) for v in (old_draft.get(ch), saved.get(ch))
-                                if not self._is_stored_placeholder(v)] if not unified else []
-                if not unified and source == 'shared_user' and any(
-                        other is not None and other != clean for other in other_values):
-                    conflicts += 1
-                    print(f"[Intensity] conflict {ch}: shared={value} draft={old_draft.get(ch)} saved={saved.get(ch)} chosen=shared_user")
-                break
-        # Retain the original draft until a successful handoff can repeat the
-        # merge with the published remap, even after installing this preview.
-        self._remerge_draft_on_accept = (draft if draft is not None else {}) if not unified else None
-        self._shared_pending = (result, chosen_user)
-        if not unified:
-            print(f"[Intensity] workspace={path}")
-            print(f"[Intensity] previous_differences={differences}")
-            print(f"[Intensity] step0_draft={counts['step0_draft']} step0_saved={counts['step0_saved']} shared_user={counts['shared_user']} shared_fallback={counts['shared_fallback']}")
-            print(f"[Intensity] conflicts={conflicts} placeholders_skipped={skipped}")
+        drafts = raw.get("rois", {}) if (raw.get("edited_against") or {}).get("correct_run") == run else {}
+        records = {rid: {"params": dict(entry.get("channels") or {}), "user_adjusted": set()}
+                   for rid, entry in saved.items()}
+        for rid, entry in drafts.items():
+            record = records.setdefault(rid, {"params": {}, "user_adjusted": set()})
+            record["params"].update(entry.get("params") or {})
+            record["user_adjusted"].update(entry.get("user_adjusted") or ())
+        self._roi_window_records = records
+        active = records.get(self.intensity_roi_key(), {})
+        self._remerge_draft_on_accept = None
+        self._shared_pending = (active.get("params", {}), active.get("user_adjusted", set()))
         self._apply_workspace_intensity()
+        self._restore_editor_windows(seed_missing=self.intensity_roi_key() is not None)
 
     def _put_shared_windows_draft(self, sess, records, run):
+        self._snapshot_roi_windows()
+        valid = {rid for rid, _ in self._intensity_save_rois()}
         return run_store.put_draft(sess, "shared_windows", {
             "edited_against": {"correct_run": run}, "unified": True,
-            "params": window_tables.export(records, keys=self._INTENSITY_KEYS),
-            "user_adjusted": sorted(records["user_adjusted"])})
+            "rois": {rid: {"params": window_tables.export(rec, keys=self._INTENSITY_KEYS),
+                           "user_adjusted": sorted(rec["user_adjusted"])}
+                     for rid, rec in self._roi_window_records.items() if rid in valid}})
 
     def rm_save_shared_windows(self, failures=None, migration_only=False):
         """Persist the unified draft and remove the old active field atomically."""
@@ -12090,8 +12280,6 @@ class Step0Page(QWidget):
             return False
         try:
             records = self._records(SHARED_TABLE)
-            if not records["params"]:
-                return False
             sess = run_store.load_session(ws)
             run = (sess.get("editing") or {}).get("correct_run")
             if not run or run != self._windows_workspace[1]:
@@ -12574,11 +12762,8 @@ class Step0Page(QWidget):
         try:
             config = self._clean_correction_config(self._build_config())
             sess = run_store.load_session(ws)
-            old = (sess.get("drafts") or {}).get("step0") or {}
             draft = {"correction_config": config,
                      "edited_against": sess.get("editing")}
-            if old.get("edited_against") == sess.get("editing") and "intensity" in old:
-                draft["intensity"] = old["intensity"]
             sess = run_store.put_draft(sess, "step0", draft)
             run_store.save_session(ws, sess)
         except Exception as exc:                            # noqa: BLE001 -- never raises
@@ -12607,9 +12792,6 @@ class Step0Page(QWidget):
             current_step0 = isinstance(old_step0, dict) and old_step0.get("edited_against") == sess.get("editing")
             if current_step0:
                 drafts.pop("step0", None)
-            if current_step0 and not records["params"] and "intensity" in old_step0:
-                drafts["step0"] = {"edited_against": old_step0.get("edited_against"),
-                                   "intensity": old_step0["intensity"]}
             sess["drafts"] = drafts
             new_run = run_store.rel(project, os.path.dirname(corrected))
             # Compared BEFORE the binding is replaced: a new correct run is
@@ -12620,7 +12802,7 @@ class Step0Page(QWidget):
             sess["editing"] = {
                 "correct_run": new_run,
                 "geometry_revision": int((manifest or {}).get("geometry_revision") or 0)}
-            if records["params"]:
+            if records["params"] or getattr(self, "_roi_window_records", {}):
                 sess = self._put_shared_windows_draft(sess, records, new_run)
             run_store.save_session(ws, sess)
             self._remerge_draft_on_accept = None
@@ -12634,10 +12816,17 @@ class Step0Page(QWidget):
         return changed
 
     def _show_step0_saved(self, decisions):
-        adjusted = self._records(STEP0_TABLE)["user_adjusted"]
+        self._snapshot_roi_windows()
+        adjusted = []
+        for rid, roi in self._intensity_save_rois():
+            channels = sorted(self._roi_window_records.get(rid, {}).get("user_adjusted", ()))
+            if channels:
+                adjusted.append(f"{roi.get('name', '') if roi else 'Full slide'} {', '.join(channels)}")
         region = "Full slide" if self._is_full_wsi_mode() else f"ROIs: {len(self.rois)}"
         lines = ["Saved!", region]
-        for label, channels in (("remap", sorted(adjusted)),
+        if adjusted:
+            lines.append("remap: " + "; ".join(adjusted))
+        for label, channels in (
                                 ("tophat", sorted(ch for ch, method in (decisions or {}).items() if method == "tophat")),
                                 ("cucim", sorted(ch for ch, method in (decisions or {}).items() if method == "cucim"))):
             if channels:

@@ -89,7 +89,7 @@ def test_a_channel_not_in_memory_is_left_out_not_written_as_0_1(app, monkeypatch
     # the written file and the change check agree: a second look is "no change"
     path = tmp_path / "step0_channel_remap.json"
     monkeypatch.setattr(page, "_step0_conditioning_config_path", lambda: str(path))
-    path.write_text(json.dumps(cfg))
+    path.write_text(json.dumps(page._step0_roi_save_config(page._cond_workbench)))
     assert page._intensity_settings_changed() is False
     # once the overview is here, the next Save writes it
     page._slide_lowres_array = lambda ch, blocking=False, resident_only=False: own.PIXELS.get(ch)
@@ -135,13 +135,15 @@ def test_step1s_file_fallback_checks_the_hash_then_drops_placeholders(tmp_path):
     from block01.ui.main_window import MainWindow
     from block01.utils import channel_remap_config as crc
     cfg = crc.default_channel_remap_config()
-    cfg["channels"] = {"CD3": dict(PLACEHOLDER), "DAPI": wt.window_params(20.0, 200.0)}
+    cfg.pop("channels")
+    cfg["rois"] = {"full_wsi": {"name": "Full slide", "channels": {"CD3": dict(PLACEHOLDER), "DAPI": wt.window_params(20.0, 200.0)}}}
     path = tmp_path / "step0_channel_remap.json"
     crc.save_channel_remap_config(cfg, str(path))
     good_hash = crc.channel_remap_config_hash(crc.load_channel_remap_config(str(path)))
 
     def fake(integer, expected):
         win = types.SimpleNamespace()
+        win._active_roi = None
         win._step0 = types.SimpleNamespace(_slide_is_integer=lambda: integer)
         win.step0_output = {"handoff_schema_version": 2, "channel_remap_config_path": str(path),
                             "channel_remap_config_hash": expected}
@@ -210,11 +212,11 @@ def test_the_save_writes_the_file_without_placeholders(app, monkeypatch, tmp_pat
     page = _page(app, monkeypatch, pixels=pixels)
     page._records(STEP0_TABLE)["params"].pop("CD20", None)
     monkeypatch.setattr(page, "_step0_conditioning_out_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(page, "_apply_source_aware_identity", lambda cfg: None)
+    monkeypatch.setattr(page, "_apply_source_aware_identity", lambda cfg, roi=None: None)
     warned = []
     monkeypatch.setattr(page, "_warn_load_row", warned.append)
     assert page._persist_step0_remap_config() is True
-    saved = json.loads((tmp_path / "step0_channel_remap.json").read_text())["channels"]
+    saved = json.loads((tmp_path / "step0_channel_remap.json").read_text())["rois"]["full_wsi"]["channels"]
     assert sorted(saved) == ["CD3", "DAPI"]
     assert not any(wt.is_placeholder(p) for p in saved.values())
     assert warned and "1 channel(s) had no display window yet" in warned[0]

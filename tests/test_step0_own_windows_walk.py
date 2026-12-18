@@ -135,7 +135,7 @@ def test_the_shared_record_is_written_while_step1s_restore_is_still_pending(app,
 
         w._rm_save_view(5)
 
-        record = rs.load_session(str(ws))["drafts"]["shared_windows"]
+        record = rs.load_session(str(ws))["drafts"]["shared_windows"]["rois"]["full_wsi"]
         assert (record["params"]["CD3"]["min"], record["params"]["CD3"]["max"]) == (6.0, 66.0)
         assert record["user_adjusted"] == ["CD3"]
     finally:

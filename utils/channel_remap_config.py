@@ -178,11 +178,28 @@ def normalize_channel_remap_config(config):
     cfg["used_for"] = USED_FOR  # forced — segmentation only
     cfg["source_policy"] = normalize_source_policy(cfg.get("source_policy"))
 
-    channels = cfg.get("channels", {}) or {}
-    cfg["channels"] = {
-        str(name): normalize_channel_remap_params(p)
-        for name, p in channels.items()
-    }
+    if "rois" in cfg:
+        cfg.pop("channels", None)
+        rois = cfg["rois"]
+        if isinstance(rois, dict):
+            cfg["rois"] = {
+                str(rid): {
+                    **entry,
+                    "name": str(entry.get("name") or ""),
+                    "channels": {
+                        str(name): normalize_channel_remap_params(params)
+                        for name, params in (entry.get("channels") or {}).items()
+                    },
+                } if isinstance(entry, dict) and isinstance(entry.get("channels"), dict)
+                else entry
+                for rid, entry in rois.items()
+            }
+    else:
+        channels = cfg.get("channels", {}) or {}
+        cfg["channels"] = {
+            str(name): normalize_channel_remap_params(p)
+            for name, p in channels.items()
+        }
     return cfg
 
 
@@ -225,6 +242,21 @@ def validate_channel_remap_config(config):
         errors.append(
             "source_policy inconsistent: step2_ready=true requires "
             "preview_only=false")
+
+    if "rois" in config:
+        rois = config["rois"]
+        if not isinstance(rois, dict):
+            return errors + ["'rois' must be a dict of region_id -> record"]
+        for rid, entry in rois.items():
+            if not isinstance(entry, dict) or not isinstance(entry.get("channels"), dict):
+                errors.append(f"ROI '{rid}': expected a record with channels")
+                continue
+            child = dict(config)
+            child.pop("rois")
+            child["channels"] = entry["channels"]
+            errors.extend(f"ROI '{rid}': {error}"
+                          for error in validate_channel_remap_config(child))
+        return errors
 
     channels = config.get("channels", None)
     if channels is None:

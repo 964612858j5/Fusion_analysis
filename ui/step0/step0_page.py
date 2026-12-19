@@ -4378,6 +4378,8 @@ class Step0Page(QWidget):
             win.setWindowTitle(title)
         self._intensity_title = title
         self._update_roi_sample_hint()
+        if key is not None:
+            self._refresh_all_channel_states()
 
     def _reset_intensity_window(self):
         wb = self._cond_workbench
@@ -4399,6 +4401,7 @@ class Step0Page(QWidget):
             state.set_mapping(ch, lo, hi, 1.0, nucleus=True, origin="reset", persist=False)
         self._sync_editor(SHARED_TABLE, ch)
         self.rm_save_shared_windows()
+        self._refresh_channel_state(ch)
 
     def _update_roi_sample_hint(self):
         wb = getattr(self, "_cond_workbench", None)
@@ -9497,6 +9500,8 @@ class Step0Page(QWidget):
         changed = state.adopt_mappings(windows, origin="workbench", persist=False)
         if not changed and old != window_tables.get(self._records(table), cid):
             state.note_mapping_changed(cid, table=table)
+        elif not changed:
+            self._refresh_channel_state(cid)
 
     def _on_display_mapping_changed(self, cid):
         """A channel's mapping changed: the compare panels redraw (a levels
@@ -9512,6 +9517,7 @@ class Step0Page(QWidget):
             # the stale ones before anything else redraws from them.
             with perf_trace.span("step0.mapping_emit", channel=cid):
                 self.display_mapping_changed.emit(cid)
+            self._refresh_channel_state(cid)
             if self._owe_own_redraw(cid):
                 return
             if cid in (self.current_channel, self.nucleus_channel):
@@ -9743,14 +9749,60 @@ class Step0Page(QWidget):
             sig = self._channel_signature(ch, method)
         return "computed" if self._channel_is_up_to_date(ch, sig) else "stale"
 
+    @staticmethod
+    def _saved_window_snapshot(rois, records=None):
+        result = {}
+        for rid, entry in (rois or {}).items():
+            adjusted = (records or {}).get(rid, {}).get("user_adjusted", ())
+            result[rid] = {ch: (window_tables.window_of(params),
+                                ch in adjusted or not params.get("auto", False)
+                                or float(params.get("gamma", 1.0)) != 1.0)
+                           for ch, params in (entry.get("channels") or {}).items()}
+        return result
+
+    def _channel_save_state(self, ch):
+        if ch == self.nucleus_channel:
+            return "nucleus"
+        key = self.intensity_roi_key()
+        if key is None:
+            row = self._channel_rows.get(ch, {}).get("row_widget")
+            return (row.state_slot.property("state") if row else None) or "unchanged"
+        records = self._records(SHARED_TABLE)
+        params = window_tables.get(records, ch)
+        saved = getattr(self, "_saved_roi_windows", {}).get(key, {}).get(ch)
+        current_changed = ch in records["user_adjusted"]
+        # Loading existing windows does not populate user_adjusted. The auto
+        # flag and non-default gamma identify restored manual windows without
+        # changing load behavior. Auto itself retains auto=True in saved data.
+        if not current_changed and saved and saved[1] and params:
+            current_changed = (not params.get("auto", False)
+                               or float(params.get("gamma", 1.0)) != 1.0)
+        saved_changed = bool(saved and saved[1])
+        if saved:
+            windows_equal = bool(params) and all(
+                math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-5)
+                for a, b in zip(window_tables.window_of(params), saved[0]))
+            window_state = ("saved" if current_changed or saved_changed else "unchanged") if windows_equal else "unsaved"
+        else:
+            window_state = "unsaved" if current_changed else "unchanged"
+        try:
+            current_effect = self._channel_effect(self._build_config(), ch)
+        except ValueError:
+            return "unsaved"
+        saved_effect = self._channel_effect(self._saved_correction_config(), ch) or ("original",)
+        original = ("original",)
+        if window_state == "unchanged" and current_effect == saved_effect == original:
+            return "unchanged"
+        if window_state != "unsaved" and current_effect == saved_effect:
+            return "saved"
+        return "unsaved"
+
     def _refresh_channel_state(self, ch):
-        """Push `ch`'s derived compute state onto its row."""
-        state = self._channel_compute_state(ch)
-        # STRAIGHT ONTO THE ROW. The compute state is DERIVED from this
-        # page's signature bookkeeping and stored nowhere else; the row is
-        # told, and the dock re-asks (`set_state_provider`) whenever it
-        # redraws.
+        """Push the derived save state to the Step0 row."""
+        state = self._channel_save_state(ch)
         row = self._channel_rows.get(ch)
+        if row and getattr(row.get("row_widget"), "_step", 0) != 0:
+            return
         setter = getattr((row or {}).get("row_widget"), "set_state", None)
         if setter is not None:
             setter(state)
@@ -11794,6 +11846,11 @@ class Step0Page(QWidget):
         screen -- not even until the first new result arrives.
         """
         self._roi_window_records = {}
+        self._saved_roi_windows = {}
+        for ch, row in getattr(self, "_channel_rows", {}).items():
+            widget = row.get("row_widget")
+            if widget is not None:
+                widget.set_state("nucleus" if ch == self.nucleus_channel else "unchanged")
         self._intensity_roi_id = None
         self._intensity_roi = None
         self._auto_window_cache.clear()
@@ -12280,6 +12337,7 @@ class Step0Page(QWidget):
             saved = load_channel_remap_config(path).get("rois") or {}
         except (ValueError, OSError):
             saved = {}
+        self._saved_roi_windows = self._saved_window_snapshot(saved)
         path = getattr(ws, "workspace_dir", ws)
         try:
             sess = run_store.load_session(path)
@@ -12300,6 +12358,7 @@ class Step0Page(QWidget):
         self._shared_pending = (active.get("params", {}), active.get("user_adjusted", set()))
         self._apply_workspace_intensity()
         self._restore_editor_windows(seed_missing=self.intensity_roi_key() is not None)
+        self._refresh_all_channel_states()
 
     def _put_shared_windows_draft(self, sess, records, run):
         self._snapshot_roi_windows()
@@ -12974,6 +13033,7 @@ class Step0Page(QWidget):
                     self._project_output_dir, rois[0], self.ome_path)
             self._roi_context_sig = sig
             self._workspace_saved_sigs = {}     # a new workspace has nothing saved
+            self._saved_roi_windows = {}
             self._load_status.setText(self._project_status_text())
         step0_dir = self._roi_context["step_dirs"]["step0"]
         os.makedirs(step0_dir, exist_ok=True)
@@ -13615,6 +13675,12 @@ class Step0Page(QWidget):
             return False
         self._rm_note_editing(manifest)
         self._rm_forget_settings()                 # this Save completed (plan §3.6)
+        try:
+            saved_rois = load_channel_remap_config(self._step0_conditioning_config_path()).get("rois") or {}
+        except (OSError, ValueError):
+            saved_rois = {}
+        self._saved_roi_windows = self._saved_window_snapshot(saved_rois, getattr(self, "_roi_window_records", {}))
+        self._refresh_all_channel_states()
         self._show_decision_status(self.current_channel)
         self.step0_complete.emit(
             self._handoff_payload(config, rois, decisions, manifest, zarr_path))

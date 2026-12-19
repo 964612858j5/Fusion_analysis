@@ -441,9 +441,9 @@ def test_no_state_tooltip_names_a_button_that_is_gone(app):
         for key in STATE_GLYPHS:
             row.set_state(key)
             assert "process" not in row.state_slot.toolTip().lower(), key
-        joined = " ".join(t for _g, _s, t in STATE_GLYPHS.values()).lower()
+        joined = " ".join(t for _g, t in STATE_GLYPHS.values()).lower()
         assert "process" not in joined
-        assert "press enter" in joined
+        assert "unsaved" in joined
     finally:
         _close(w)
 
@@ -1167,7 +1167,7 @@ def test_the_public_row_carries_no_second_status_badge(app):
         w._set_step_active(0)
         w._step0._pending_signatures["CD3"] = "sig"
         w._step0._set_channel_computing("CD3")
-        assert row.state_slot.text() == "⟳"
+        assert row.state_slot.text() == "○"
         assert "process" not in row.state_slot.toolTip().lower()
     finally:
         _close(w)

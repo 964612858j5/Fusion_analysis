@@ -35,6 +35,7 @@ import weakref
 from ....qt import QtGui, QtWidgets
 from ....qt.QtCore import Qt, QEvent, QObject, Signal
 
+from ... import theme
 from . import template
 from ..activation_quiet import quiet_activation
 
@@ -52,23 +53,13 @@ STEP0, STEP1, STEP2, STEP3 = 0, 1, 2, 3
 #: The two never derive from one another.
 PREVIEW_METHODS = ["Both", "Original", "TopHat", "cucim"]
 
-#: The compute-state glyph beside the checkbox (Step0's vocabulary).
+#: The save-state glyph beside the checkbox (Step0's vocabulary).
 STATE_GLYPHS = {
-    "": ("", "", ""),
-    "not-computed": ("○", "color:#6d8196;font-size:11px;",
-                     "not computed — edit the TopHat radius or the cuCIM "
-                     "sigma and press Enter to compute it"),
-    "computed": ("✓", "color:#56d990;font-size:11px;font-weight:bold;",
-                 "computed — the cached result matches the current method, "
-                 "parameters and patches"),
-    "stale": ("!", "color:#f4c45e;font-size:12px;font-weight:bold;",
-              "stale — the method or parameters changed since this channel "
-              "was computed; press Enter in that parameter to recompute"),
-    "computing": ("⟳", "color:#f4c45e;font-size:12px;", "computing…"),
-    "done": ("✓", "color:#56d990;font-size:12px;", "computed"),
-    "unsaved": ("●", "color:#f4c45e;font-size:11px;", "unsaved"),
-    "nucleus": ("★", "color:#56b6c2;font-size:11px;",
-                "reference channel — never background-corrected"),
+    "": ("", ""),
+    "unchanged": ("○", "No saved or unsaved changes"),
+    "unsaved": ("●", "Unsaved changes"),
+    "saved": ("●", "Saved changes"),
+    "nucleus": ("★", "Reference channel — never background-corrected"),
 }
 
 
@@ -390,11 +381,13 @@ class GlobalChannelRow(QtWidgets.QWidget):
         return self.method_cb.currentText()
 
     def set_state(self, state):
-        """The compute-state glyph beside the checkbox. An unknown state
+        """The save-state glyph beside the checkbox. An unknown state
         shows nothing rather than a placeholder."""
-        glyph, style, tip = STATE_GLYPHS.get(str(state or ""), ("", "", ""))
+        key = str(state or "")
+        glyph, tip = STATE_GLYPHS.get(key, ("", ""))
         self.state_slot.setText(glyph)
-        self.state_slot.setStyleSheet(style or template.STATE_SLOT_QSS)
+        self.state_slot.setStyleSheet("")
+        theme.set_flag(self.state_slot, "state", key)
         self.state_slot.setToolTip(tip)
 
     def set_name(self, name, mixed_values=()):

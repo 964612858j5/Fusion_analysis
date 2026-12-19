@@ -581,7 +581,7 @@ def test_a_fresh_row_reads_not_computed(app):
 
     assert page._channel_compute_state("CD3") == "not-computed"
     assert row.state_lbl.text() == "○"
-    assert "not computed" in row.state_lbl.toolTip()
+    assert "changes" in row.state_lbl.toolTip()
 
 
 def test_the_glyph_sits_next_to_the_checkbox(app):
@@ -602,14 +602,13 @@ def test_the_glyph_follows_a_run_and_then_a_parameter_change(app, monkeypatch):
     page._channel_rows["CD3"]["method_cb"].setCurrentText("TopHat")
     _finish_run(page, ["CD3"], method="tophat")
     assert page._channel_compute_state("CD3") == "computed"
-    assert row.state_lbl.text() == "✓"
+    assert row.state_lbl.text() == "○"
 
     page.current_channel = "CD3"
     page._dec_radius.setValue(37)
     page._on_dec_param_changed()
 
-    assert row.state_lbl.text() == "!"
-    assert "stale" in row.state_lbl.toolTip()
+    assert row.state_lbl.text() == "○"
 
 
 def test_a_method_change_makes_a_computed_channel_stale(app, monkeypatch):

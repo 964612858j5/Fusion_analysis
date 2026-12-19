@@ -4751,6 +4751,7 @@ class MainWindow(QMainWindow):
             page._apply_workspace_intensity()
             self._adopt_committed_windows_at_reopen()
             page.rm_save_shared_windows(migration_only=remerge_draft is None)
+        page._refresh_all_channel_states()
 
     @staticmethod
     def _choose_step1_nucleus_channel(channels, manifest=None, correction_config=None):

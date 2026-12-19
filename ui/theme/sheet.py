@@ -252,6 +252,10 @@ QListWidget[ds="navigator_list"] {{ background:{t['layer1']}; color:{t['text']};
 QListWidget[ds="navigator_list"]::item:selected {{ background:{t['active']}; color:{t['text']}; }}
 QLabel[ds="channel_name"] {{ color:{t['text']}; background:transparent; }}
 QLabel[ds="channel_state"] {{ color:{t['text3']}; background:transparent; }}
+QLabel[ds="channel_state"][state="unchanged"] {{ color:{t['text3']}; font-size:11px; }}
+QLabel[ds="channel_state"][state="unsaved"] {{ color:{'#a66a00' if t['name'] == 'light' else '#f4c45e'}; font-size:11px; }}
+QLabel[ds="channel_state"][state="saved"] {{ color:{'#178348' if t['name'] == 'light' else '#56d990'}; font-size:11px; }}
+QLabel[ds="channel_state"][state="nucleus"] {{ color:{'#1f8c9a' if t['name'] == 'light' else '#56b6c2'}; font-size:11px; }}
 QWidget[ds="channel_row"] {{ background:transparent; }}
 QWidget[ds="channel_row"][correction="computing"] {{ background:{'#fff4d8' if t['name'] == 'light' else '#2a2a1a'}; border-radius:3px; }}
 QWidget[ds="channel_row"][correction="done"] {{ background:{'#e3f4e3' if t['name'] == 'light' else '#1a2e1a'}; border-radius:3px; }}

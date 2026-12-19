@@ -954,5 +954,5 @@ def test_the_compute_state_never_locks_or_rewrites_the_checkbox(app):
 
     assert page._channel_compute_state("CD3") == "computed"
     # ...and the row says so in its own state slot.
-    assert page._channel_rows["CD3"]["row_widget"].state_lbl.text() == "✓"
+    assert page._channel_rows["CD3"]["row_widget"].state_lbl.text() == "○"
     page.close()

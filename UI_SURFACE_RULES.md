@@ -214,6 +214,8 @@ row, and the duplicate Tissue Preview button in the step bar.
   There is no pencil button, navigation-mode instruction line or bottom status
   line; edit refusals and load errors use the existing hint area. Deleting a patch renumbers nobody, and an
   id is never reused. The navigator's patch list shows the name alone.
+* **Step0 save dots** (2026-12-19) -- the current ROI shows ○ for unchanged, yellow ● for unsaved changes and green ● for saved changes; correction decisions and their effective parameters are shared by all ROIs. Closing all ROIs keeps the last dots. The nucleus keeps ★. After reopening a workspace, a window previously saved with Auto shows ○ if there is no draft adjustment marker. Manually entering exactly the seed value still counts as an edit.
+
 * **Step0 row** -- tick, correction state slot, swatch, name, preview-method
   combo. THE TICK IS THE PICTURE (user ruling, 2026-09-17): a new slide shows
   the nucleus and no marker, and clicking a row or ticking its box shows THAT

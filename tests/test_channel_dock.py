@@ -80,7 +80,7 @@ def test_step0_row_shows_the_preview_method_and_the_compute_state(app):
     # glyph a spinner.
     page._pending_signatures["CD3"] = "sig"
     page._set_channel_computing("CD3")
-    assert dock.row("CD3").state_slot.text() == "⟳"
+    assert dock.row("CD3").state_slot.text() == "●"
     page._set_channel_preview_method("CD20", "cucim")
     page._refresh_channel_row("CD20")
     assert dock.row("CD20").method_cb.currentText() == "cucim"

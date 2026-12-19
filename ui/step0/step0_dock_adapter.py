@@ -46,7 +46,7 @@ def _compute_state(page, ch) -> str:
     """The row's compute-state glyph key, asked of the page when it can
     answer. The adapter describes the page, it does not decide for it, and a
     host that has no signature bookkeeping simply gets no glyph."""
-    fn = getattr(page, "_channel_compute_state", None)
+    fn = getattr(page, "_channel_save_state", None)
     return "" if fn is None else str(fn(ch))
 
 

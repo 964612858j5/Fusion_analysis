@@ -3,6 +3,9 @@ block01/main.py — Entry point for the Fusion GUI application.
 """
 
 import errno
+import os
+import json
+from pathlib import Path
 import sys
 import multiprocessing as mp
 
@@ -133,6 +136,13 @@ def use_decimal_point_numbers():
         app.installEventFilter(app._decimal_comma_filter)
 
 
+def _restart_arguments():
+    """Keep the active interpreter even when the launch used a PATH name."""
+    original = getattr(sys, "orig_argv", None)
+    return ([sys.executable, *original[1:]] if original else
+            [sys.executable, "-m", "block01.main", *sys.argv[1:]])
+
+
 def main():
     # First: a console that goes away later must not break the app.
     survive_a_lost_console()
@@ -182,11 +192,21 @@ def main():
     from .ui.gpu_warmup import compose_with_gl_before_show
     win._gl_composition = compose_with_gl_before_show(win)   # no blink on the first Load (B17)
     win.show()
+    failure = os.environ.pop("BLOCK01_UPDATE_FAILURE", "")
+    if failure:
+        from .qt import QtCore, QtWidgets
+        try:
+            details = json.loads(failure)
+            message = (f"Update failed: {details['reason']}\n\n"
+                       f"Log: {details['log']}\n\nManual command: {details['manual']}")
+        except (ValueError, KeyError, TypeError):
+            message = f"Update failed: {failure}"
+        QtCore.QTimer.singleShot(0, lambda: QtWidgets.QMessageBox.warning(win, "Update failed", message))
     # Block A9-O3-1: the GPU display path is warmed while Step0 is up
     from .ui import gpu_warmup
     win._gpu_warmup = gpu_warmup.start(win)
     try:
-        sys.exit(app.exec())
+        exit_code = app.exec()
     finally:
         if watchdog is not None:
             watchdog.stop()
@@ -198,6 +218,14 @@ def main():
         if left["python_left"] or left["rust_left"]:
             print(f"[Block01] at exit, reader threads still running (left to the OS): "
                   f"{left['python_left']} + {left['rust_left']} Rust")
+
+    if win._update_close_accepted and win._update_pending:
+        repo = Path(__file__).resolve().parent
+        payload = json.dumps({"repo": str(repo), "decision": win._update_pending,
+                              "original": _restart_arguments(),
+                              "app_args": sys.argv[1:]})
+        os.execv(sys.executable, [sys.executable, str(repo / "scripts" / "block01_update.py"), payload])
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

@@ -108,6 +108,8 @@ class SearchCtrlPanel(QWidget):
         lay.setSizeConstraint(QtWidgets.QLayout.SetMinimumSize)
 
         method_box = QGroupBox("Segmentation Method")
+        from .. import theme
+        theme.role(method_box, "neutral_box")
         method_box.setMinimumHeight(86)
         method_box.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         from ..step1_button_styles import SECTION_BOX_QSS
@@ -1666,20 +1668,17 @@ class _WsiCorrectionProgressDialog(QDialog):
 
         self._label = QLabel("Preparing full-WSI correction…")
         self._label.setWordWrap(True)
-        self._label.setStyleSheet("color:#ddd;font-size:12px;")
+        self._label.setStyleSheet("font-size:12px;")
         lay.addWidget(self._label)
 
         self._bar = QProgressBar()
         self._bar.setRange(0, 100)
         self._bar.setValue(0)
-        self._bar.setStyleSheet(
-            "QProgressBar{border:1px solid #444;border-radius:4px;background:#111;color:#ddd;}"
-            "QProgressBar::chunk{background:#2a82da;border-radius:3px;}"
-        )
+        self._bar.setProperty("ds", "correction_progress")
         lay.addWidget(self._bar)
 
         self._eta = QLabel("Estimated time remaining: —")
-        self._eta.setStyleSheet("color:#aaa;font-size:11px;")
+        self._eta.setStyleSheet("font-size:11px;")
         lay.addWidget(self._eta)
 
         self._cancel = QPushButton("Cancel")

@@ -31,9 +31,7 @@ visual template; ownership of visibility, weight, colour and correction is
 unchanged by it and belongs to the pages and to `ChannelDisplayState`.
 """
 
-import os
-
-from ....qt import QtCore, QtWidgets
+from ....qt import QtCore, QtGui, QtWidgets
 from ....qt.QtCore import Qt
 from ....qt.QtWidgets import QWIDGETSIZE_MAX
 
@@ -89,75 +87,49 @@ CHANNEL_PALETTE = [
 ]
 
 
+class _ChannelCheckbox(QtWidgets.QCheckBox):
+    """Draw the check in the active theme while preserving the shared indicator."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        option = QtWidgets.QStyleOptionButton()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QtWidgets.QStyle.SE_CheckBoxIndicator, option, self)
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        color = '#2862a3' if _theme_name() == 'light' else '#9bd0ff'
+        pen = QtGui.QPen(QtGui.QColor(color), 2)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        path = QtGui.QPainterPath()
+        path.moveTo(rect.left() + rect.width() * .22, rect.top() + rect.height() * .52)
+        path.lineTo(rect.left() + rect.width() * .43, rect.top() + rect.height() * .73)
+        path.lineTo(rect.left() + rect.width() * .80, rect.top() + rect.height() * .29)
+        painter.drawPath(path)
+        painter.end()
+
+
 def palette_color(index):
     """The default colour for the channel at `index`."""
     return CHANNEL_PALETTE[int(index) % len(CHANNEL_PALETTE)]
 
 
 # ── stylesheet tokens ────────────────────────────────────────────────────
-_CHECK_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "check.svg").replace(os.sep, "/")
-
 # An explicitly drawn indicator that sits visibly on top of the list
 # highlight, and a CHECKMARK rather than a filled box when checked.
 CHECKBOX_INDICATOR_QSS = (
-    f"QCheckBox::indicator{{width:{INDICATOR_SIZE}px;height:{INDICATOR_SIZE}px;"
-    f"border-radius:2px;border:1px solid {COLOR_MUTED};"
-    f"background:{COLOR_FIELD_BG};}}"
-    f"QCheckBox::indicator:checked{{background:{COLOR_FIELD_BG};"
-    f"border:1px solid {COLOR_ACCENT};image:url({_CHECK_ICON});}}"
-    f"QCheckBox::indicator:disabled{{border:1px solid {COLOR_DISABLED_BORDER};"
-    f"background:{COLOR_DISABLED_BG};}}"
+    f"QCheckBox::indicator{{width:{INDICATOR_SIZE}px;height:{INDICATOR_SIZE}px;border-radius:2px;}}"
 )
-
-NAME_QSS = f"color:{COLOR_TEXT};font-size:{NAME_FONT_PX}px;"
-
-# The state slot carries an explicit font size even when it is EMPTY. An
-# unstyled empty label measures itself with the application font, which on
-# this desk is tall enough to set the whole row's minimum height -- so Step0,
-# whose glyph stylesheet already pinned a font size, produced a 25 px row and
-# Step1, whose slot was empty and unstyled, produced 27 px from the same
-# template.
-STATE_SLOT_QSS = f"color:{COLOR_MUTED};font-size:{NAME_FONT_PX}px;"
-
-# Rows and their children stay transparent so the list's hover/selected
-# highlight paints through; a host page's opaque section stylesheet would
-# otherwise cascade boxes onto every child.
-ROW_QSS = "*{background:transparent;}" + CHECKBOX_INDICATOR_QSS
-
-LIST_QSS = (
-    f"QListWidget {{ background:{COLOR_BACKGROUND};"
-    f" border:1px solid {COLOR_BORDER}; border-radius:4px; }}"
-    f"QListWidget::item {{ border-bottom:1px solid {COLOR_ROW_SEPARATOR}; }}"
-    f"QListWidget::item:hover {{ background:{COLOR_HOVER}; }}"
-    f"QListWidget::item:selected {{ background:{COLOR_SELECTED}; }}"
-    # WITHOUT this last rule a selected row under the cursor falls back to the
-    # green hover colour, which is what Step1 did and Step0 did not.
-    f"QListWidget::item:selected:hover {{ background:{COLOR_SELECTED}; }}"
-)
-
-DOCK_QSS = (
-    f"QWidget#ChannelDockRoot {{ background:{COLOR_BACKGROUND}; }}"
-    f"QLineEdit {{ background:{COLOR_FIELD_BG}; color:{COLOR_TEXT};"
-    f" border:1px solid {COLOR_FIELD_BORDER}; border-radius:4px;"
-    f" padding:2px 6px; font-size:10px; }}"
-    f"QPushButton#dockTool {{ color:{COLOR_ACCENT}; background:{COLOR_FIELD_BG};"
-    f" border:1px solid {COLOR_FIELD_BORDER}; border-radius:4px;"
-    f" padding:2px 8px; font-size:10px; }}"
-    f"QPushButton#dockTool:hover {{ background:{COLOR_HOVER}; }}"
-) + LIST_QSS
-
-# The accessory styling family: a host's own controls look like they belong to
-# the row without being allowed to restyle it.
-ACCESSORY_FIELD_QSS = (
-    f"background:{COLOR_FIELD_BG};color:{COLOR_TEXT};"
-    f"border:1px solid {COLOR_FIELD_BORDER};border-radius:3px;font-size:10px;"
-)
-ACCESSORY_COMBO_QSS = (
-    f"QComboBox{{{ACCESSORY_FIELD_QSS}padding:1px 2px;}}"
-    "QComboBox::drop-down{border:none;}"
-    f"QComboBox:disabled{{color:{COLOR_DISABLED_TEXT};}}"
-)
+NAME_QSS = f"font-size:{NAME_FONT_PX}px;"
+STATE_SLOT_QSS = f"font-size:{NAME_FONT_PX}px;"
+ROW_QSS = CHECKBOX_INDICATOR_QSS
+LIST_QSS = "QListWidget { border-radius:4px; }"
+DOCK_QSS = ""
+ACCESSORY_FIELD_QSS = "border:1px solid transparent;border-radius:3px;font-size:10px;"
+ACCESSORY_COMBO_QSS = f"QComboBox{{{ACCESSORY_FIELD_QSS}padding:1px 2px;}}QComboBox::drop-down{{border:none;}}"
 ACCESSORY_SPINBOX_QSS = f"QDoubleSpinBox{{{ACCESSORY_FIELD_QSS}}}"
 
 
@@ -175,6 +147,16 @@ def frame_qss(color=COLOR_FRAME):
         f"QGroupBox::title{{subcontrol-origin:margin;subcontrol-position:top left;"
         f"left:8px;padding:0 4px;}}"
     )
+
+
+def apply_frame_style(widget, role="channel_frame"):
+    """Use the shared channel-frame colours from the active application theme."""
+    widget.setProperty("ds", role)
+    widget.setStyleSheet(
+        "QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:16px;"
+        "font-weight:bold;font-size:11px;}"
+        "QGroupBox::title{subcontrol-origin:margin;subcontrol-position:top left;"
+        "left:8px;padding:0 4px;}")
 
 
 # ── the row core ─────────────────────────────────────────────────────────
@@ -215,7 +197,7 @@ def build_row_core(row, name="", show_visibility=True, checkable=True,
     # Made with its row as parent: without one, `setVisible(True)` below
     # showed it as a window of its own for an instant, taking the activation
     # from the main window on every Load (backlog 17).
-    checkbox = QtWidgets.QCheckBox(row)
+    checkbox = _ChannelCheckbox(row)
     checkbox.setFixedSize(*CHECKBOX_SIZE)
     checkbox.setEnabled(bool(checkable))
     checkbox.setVisible(bool(show_visibility))
@@ -225,17 +207,20 @@ def build_row_core(row, name="", show_visibility=True, checkable=True,
     state_slot = QtWidgets.QLabel("")
     state_slot.setAlignment(Qt.AlignCenter)
     state_slot.setFixedWidth(STATE_SLOT_WIDTH)
+    state_slot.setProperty("ds", "channel_state")
     state_slot.setStyleSheet(STATE_SLOT_QSS)
     layout.addWidget(state_slot)
 
     swatch = QtWidgets.QLabel()
     swatch.setFixedSize(SWATCH_SIZE, SWATCH_SIZE)
+    swatch.setProperty("ds", "channel_swatch")
     swatch.setCursor(Qt.PointingHandCursor)
     if tooltips:
         swatch.setToolTip(SWATCH_TOOLTIP)
     layout.addWidget(swatch)
 
     name_label = QtWidgets.QLabel(name)
+    name_label.setProperty("ds", "channel_name")
     name_label.setStyleSheet(NAME_QSS)
     if tooltips:
         name_label.setToolTip(name)
@@ -251,6 +236,7 @@ def build_row_core(row, name="", show_visibility=True, checkable=True,
     # `add_accessory`, which inserts BEFORE this stretch.
     layout.addStretch(1)
 
+    row.setProperty("ds", "channel_row")
     row.setStyleSheet(ROW_QSS)
     # THE TEMPLATE OWNS THE ROW HEIGHT, not the accessories. Left to the
     # layout, a row is as tall as its own children allow: Step1's (a 16 px
@@ -273,8 +259,7 @@ def add_accessory(layout, widget, stretch=0):
 
 
 def swatch_qss(color):
-    return (f"background:{color};border:1px solid {COLOR_FIELD_BORDER};"
-            f"border-radius:2px;")
+    return f"background:{color};border-radius:2px;"
 
 
 def apply_swatch_color(swatch, color):
@@ -323,6 +308,7 @@ def uniform_name_width(rows, padding=NAME_WIDTH_PADDING):
 
 def apply_list_style(list_widget):
     """The one list shell: style, scroll policy and per-pixel scrolling."""
+    list_widget.setProperty("ds", "channel_list")
     list_widget.setStyleSheet(LIST_QSS)
     list_widget.setVerticalScrollMode(QtWidgets.QListWidget.ScrollPerPixel)
     list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)

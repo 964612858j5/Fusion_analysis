@@ -382,7 +382,7 @@ class Step0ExploreTab(QtWidgets.QWidget):
         self._placeholder = QtWidgets.QLabel(PLACEHOLDER_NO_DATASET)
         self._placeholder.setAlignment(QtCore.Qt.AlignCenter)
         self._placeholder.setWordWrap(True)
-        self._placeholder.setStyleSheet("color:#bbb; background:#1c1c1c;")
+        self._placeholder.setAutoFillBackground(True)
         self._layout.addWidget(self._placeholder)
 
         # An application quitting is a teardown point like any other: the

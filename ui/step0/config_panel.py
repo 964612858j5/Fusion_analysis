@@ -201,6 +201,8 @@ class ConfigPanel(QWidget):
         nuc_row = QHBoxLayout()
         nuc_row.setSpacing(4)
         nuc_lbl = QLabel("Nucleus:")
+        from .. import theme
+        theme.role(nuc_lbl, "accent_caption")
         nuc_lbl.setStyleSheet(theme_widgets.caption_qss(tone="accent"))
         nuc_row.addWidget(nuc_lbl)
         # Read-only on purpose.  The nucleus channel and its weight come from
@@ -209,6 +211,7 @@ class ConfigPanel(QWidget):
         # Step1 shows the authoritative answer rather than inventing a second
         # one.  Changing the nucleus is a Step0 decision.
         self._nuc_value = QLabel("—")
+        theme.role(self._nuc_value, "text_caption")
         self._nuc_value.setStyleSheet(theme_widgets.caption_qss(tone="text"))
         self._nuc_value.setToolTip(
             "The nucleus channel and weight come from Step0's handoff and are "

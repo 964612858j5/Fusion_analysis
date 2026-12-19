@@ -35,8 +35,7 @@ from .theme import widgets as _theme_widgets  # noqa: E402
 #: `Patch ▾` -- one definition for Step0's and Step1's (a test holds them
 #: equal): a "ghost" tool button in the theme (docs/v17_desktop_ui_plan.md §10)
 MENU_BUTTON_QSS = (
-    _theme_widgets.button_qss("ghost", "font-size:10px;font-weight:bold;padding:2px 8px;",
-                              "QToolButton")
+    "QToolButton{font-size:10px;font-weight:bold;padding:2px 8px;}"
     + "QToolButton::menu-indicator{subcontrol-position:right center;"
     "subcontrol-origin:padding;left:-4px;}")
 
@@ -81,6 +80,7 @@ class PatchStrip(QtCore.QObject):
         self.menu_button.setPopupMode(QToolButton.InstantPopup)
         self.menu_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.menu_button.setFixedHeight(STEP1_PATCH_BTN_H)
+        self.menu_button.setProperty("ds", "ghost")
         self.menu_button.setStyleSheet(MENU_BUTTON_QSS)
         self.menu = QMenu(self.menu_button)
         # The dropdown is as wide as a full inline strip, so the list reads
@@ -173,4 +173,5 @@ class PatchStrip(QtCore.QObject):
         if idx < len(self.buttons):
             self.buttons[idx].setText(label)
             if qss is not None:
+                self.buttons[idx].setProperty("ds", "patch_color")
                 self.buttons[idx].setStyleSheet(qss)

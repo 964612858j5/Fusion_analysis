@@ -17,6 +17,7 @@ class RoiStrip(_StripHolder):
         self.menu_button.setPopupMode(QToolButton.InstantPopup)
         self.menu_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.menu_button.setFixedHeight(STEP1_PATCH_BTN_H)
+        self.menu_button.setProperty("ds", "ghost")
         self.menu_button.setStyleSheet(MENU_BUTTON_QSS)
         self.menu = QMenu(self.menu_button)
         self.menu.setMinimumWidth(step1_patch_menu_width())
@@ -37,6 +38,7 @@ class RoiStrip(_StripHolder):
             self.apply_button.setText("Apply to")
             self.apply_button.setPopupMode(QToolButton.InstantPopup)
             self.apply_button.setFixedHeight(STEP1_PATCH_BTN_H)
+            self.apply_button.setProperty("ds", "ghost")
             self.apply_button.setStyleSheet(MENU_BUTTON_QSS)
             layout.addWidget(self.apply_button)
         # A fixed area as wide as the menu and seven blocks; when the row is
@@ -86,6 +88,7 @@ class RoiStrip(_StripHolder):
                 button.setCheckable(True)
                 button.setFixedSize(STEP1_PATCH_BTN_W, STEP1_PATCH_BTN_H)
                 button.setToolTip(name)
+                button.setProperty("ds", "patch_color")
                 qss = patch_button_qss(roi.get('color') or '#61afef')
                 if i == active:
                     qss += 'QPushButton:checked{border:2px solid #111111;}'

@@ -1,11 +1,9 @@
 """Per-widget styles from the theme's tokens (docs/v17_desktop_ui_plan.md
 §10; user rulings 2026-11-03).
 
-Every function returns or sets a widget's OWN style sheet: the role's colours
-for rest / hover / pressed / checked / disabled, plus the widget's METRICS
-(padding, font size, border width), which stay what they were -- geometry is
-the widget's, never the theme's (plan §8). Built from the theme chosen at
-start-up, so a test without the application sheet sees the same sizes.
+Role-based widgets take their colours from the application sheet and keep
+their METRICS (padding, font size, border width) locally. Legacy callers of
+button_qss and dynamic-colour panels still receive a complete local sheet.
 
 Roles (closed set):
   panel   THE in-panel button: neutral grey (user ruling: option A)
@@ -47,10 +45,10 @@ def accent(color):
     return color
 
 
-def button_qss(role, metrics="", cls="QPushButton"):
+def button_qss(role, metrics="", cls="QPushButton", _tokens=None):
     """`cls`'s style sheet in `role`'s colours, with `metrics` (padding,
     font-size, font-weight ...) as the widget's own."""
-    k = t()
+    k = _tokens or t()
     radius = "border-radius:6px;"
     if role == "panel":
         rest = (f"background:{k['layer2']};color:{k['text2']};"
@@ -103,7 +101,9 @@ def button(widget, role, metrics=""):
     """Give `widget` (a QPushButton / QToolButton) a role's look."""
     from ...qt import QtWidgets
     cls = "QToolButton" if isinstance(widget, QtWidgets.QToolButton) else "QPushButton"
-    widget.setStyleSheet(button_qss(role, metrics, cls))
+    from . import role as set_role
+    set_role(widget, role)
+    widget.setStyleSheet(f"{cls}{{{metrics}}}")
     return widget
 
 
@@ -124,9 +124,8 @@ def neutral_box_qss(geometry=("border-radius:4px;margin-top:16px;"
                               "font-weight:bold;font-size:11px;"),
                     title="subcontrol-origin:margin;subcontrol-position:top left;"
                           "left:8px;padding:0 4px;"):
-    """A panel without a colour of its own (Patches, Methods, Results)."""
-    k = t()
-    return (f"QGroupBox{{border:1px solid {k['border']};color:{k['text2']};{geometry}}}"
+    """Geometry for a panel with the ``neutral_box`` theme role."""
+    return (f"QGroupBox{{border-width:1px;border-style:solid;{geometry}}}"
             f"QGroupBox::title{{{title}}}")
 
 
@@ -134,21 +133,14 @@ def frame_tab_qss(pane_radius=5):
     """The step frames' tab widgets, "attached" (ruling 2): the selected tab
     joins its pane; the metrics (padding 5px 12px, 1 px border) are the ones
     the frame's geometry was built on -- never bold."""
-    k = t()
-    return (f"QTabWidget::pane{{border:1px solid {k['border']};border-radius:{pane_radius}px;}}"
-            f"QTabBar::tab{{background:transparent;color:{k['text3']};padding:5px 12px;"
-            f"border:1px solid transparent;border-top-left-radius:6px;"
-            f"border-top-right-radius:6px;}}"
-            f"QTabBar::tab:hover{{background:{k['hover']};color:{k['text2']};}}"
-            f"QTabBar::tab:pressed{{background:{k['pressed']};}}"
-            f"QTabBar::tab:selected{{background:{k['layer1']};color:{k['text']};"
-            f"border:1px solid {k['border']};border-bottom-color:{k['layer1']};}}")
+    return (f"QTabWidget::pane{{border-width:1px;border-style:solid;border-radius:{pane_radius}px;}}"
+            "QTabBar::tab{padding:5px 12px;border-width:1px;border-style:solid;border-top-left-radius:6px;"
+            "border-top-right-radius:6px;}")
 
 
 def caption_qss(metrics="font-size:10px;", tone="text3"):
-    """A quiet line (status, hint): the theme's grey, or a state colour
-    (tone = success / danger / warning)."""
-    return f"color:{t()[tone]};{metrics}"
+    """Caption geometry; the caller sets its theme role for the colour."""
+    return metrics
 
 
 def step_title_html(step, name):

@@ -458,7 +458,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   progress dialog alone (with Cancel). The bar that used to sit at the
   bottom of the page is kept, hidden, and never shown; its words go to the
   terminal.
-* **Top step bar** -- NO buttons. Three were added there and none was asked
+* **Top step bar** -- the sole button exception is the Settings gear at the far right, with exactly `Update` and `Light/Dark` menu items (G1, user ruling 2026-12-19). Three other buttons were added there and none was asked
   for; the last of them was a second `🗺 Tissue Preview` beside the one Step0
   already has next to Load.
 * **Step0's Channels panel** -- a `Method ▾` button at the top. Its popup

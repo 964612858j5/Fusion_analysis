@@ -48,6 +48,7 @@ from ...utils import tissue_log
 from ...utils import perf_trace
 from .roi_context_model import Patch, default_patch_name, patch_color_for_id, patch_id
 from ..theme import widgets as theme_widgets
+from .. import theme
 
 class TileSelectDialog(QDialog):
     """
@@ -1534,7 +1535,7 @@ class OverviewPanel(QWidget):
         self._mode_hint = (
             "Left-drag = Draw ROI/Patch  |  Scroll-wheel/Middle-drag = Pan  "
             "|  Scroll = Zoom  |  Double-click = Reset",
-            "color:#777;font-size:10px;")
+            "caption")
 
         self._setup_ui()
         if not lazy:
@@ -1565,7 +1566,8 @@ class OverviewPanel(QWidget):
             "|  Scroll = Zoom  |  Double-click = Reset"
         )
         self.hint.setAlignment(Qt.AlignCenter)
-        self.hint.setStyleSheet("color:#777;font-size:10px;")
+        theme.role(self.hint, "caption")
+        self.hint.setStyleSheet("font-size:10px;")
         lay.addWidget(self.hint)
 
         # ── pyqtgraph canvas ──────────────────────────────────────────
@@ -1660,7 +1662,7 @@ class OverviewPanel(QWidget):
         # ── Status + info ─────────────────────────────────────────────
 
         self._info_lbl = QLabel("")
-        self._info_lbl.setStyleSheet("color:#bbb;font-size:10px;padding:2px;")
+        self._info_lbl.setStyleSheet("font-size:10px;padding:2px;")
         self._info_lbl.setWordWrap(True)
         lay.addWidget(self._info_lbl)
 
@@ -2277,7 +2279,7 @@ class OverviewPanel(QWidget):
                 "Left-click = Add vertex (inside an existing ROI: jump there)  |  "
                 "Enter/Right-click = Close ROI  |  Z = Undo  |  D = Delete  "
                 "|  Scroll = Zoom  |  Middle-drag = Pan  |  Double-click = Reset",
-                "color:#6bcb77;font-size:10px;")
+                "status_success")
         elif mode is None:
             self._mode_hint = ("", "")
         else:
@@ -2285,7 +2287,7 @@ class OverviewPanel(QWidget):
                 "Left-drag = Add Patch  |  Right-click = Delete last  |  Click a "
                 "patch's edge or label = Adjust it  "
                 "|  Scroll = Zoom  |  Right-drag = Pan  |  Double-click = Reset",
-                "color:#777;font-size:10px;")
+                "caption")
         self._refresh_hint()
         # Abort any in-progress polygon when switching away
         if mode != 'roi' and self._cur_pts:
@@ -3150,7 +3152,7 @@ class OverviewPanel(QWidget):
 
     def _show_notice(self, message):
         self.hint.setText(message)
-        self.hint.setStyleSheet("color:#ffb86c;font-size:10px;")
+        theme.role(self.hint, "status_warning")
         self.hint.show()
 
     def _refresh_hint(self):
@@ -3164,12 +3166,12 @@ class OverviewPanel(QWidget):
                 f"Adjusting {self.patch_name(idx)} — drag = Move  |  handles = Resize  |  "
                 f"Del = Remove  |  click elsewhere to finish"
             )
-            self.hint.setStyleSheet("color:#ffd166;font-size:10px;")
+            theme.role(self.hint, "status_warning")
             self.hint.show()
             return
-        text, style = getattr(self, "_mode_hint", ("", ""))
+        text, role = getattr(self, "_mode_hint", ("", "caption"))
         self.hint.setText(text)
-        self.hint.setStyleSheet(style)
+        theme.role(self.hint, role or "caption")
         self.hint.setVisible(bool(text))
 
     def _update_info(self):
@@ -3188,7 +3190,7 @@ class OverviewPanel(QWidget):
                     f"</span>"
                 )
         if self._patches:
-            lines.append("<span style='color:#bbb'>Patches: "
+            lines.append("<span>Patches: "
                          + "  ".join(
                              f"<span style='color:{patch_color_for_id(self._patches[i].get('id'), i)}'>"
                              f"{self.patch_name(i)}</span>"

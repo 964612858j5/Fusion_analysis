@@ -127,7 +127,7 @@ def test_step1_rows_have_no_leftover_gap_where_it_stood(app):
         _close(w)
 
 
-def test_the_step_bar_carries_no_buttons_at_all(app):
+def test_step_bar_only_settings_gear(app):
     """`Intensity…`, `Weights…` and a SECOND `Tissue Preview` were added to
     the step bar; none was asked for.
 
@@ -155,6 +155,13 @@ def test_the_step_bar_carries_no_buttons_at_all(app):
             if isinstance(widget, QtWidgets.QPushButton):
                 labels.append(widget.text())
         assert labels == [], labels
+        tools = [bar.itemAt(i).widget() for i in range(bar.count())
+                 if isinstance(bar.itemAt(i).widget(), QtWidgets.QToolButton)]
+        assert len(tools) == 1
+        gear = tools[0]
+        assert bar.itemAt(bar.count() - 1).widget() is gear
+        assert gear.text() == "⚙" and gear.toolTip() == "Settings"
+        assert [action.text() for action in gear.menu().actions()] == ["Update", "Light/Dark"]
         assert not hasattr(w, "_btn_global_tissue")
         # ...and Step0's own one, beside Load, is still there
         assert w._step0._btn_tissue_nav.text().endswith("Tissue Navigator")

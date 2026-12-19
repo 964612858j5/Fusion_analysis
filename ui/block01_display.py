@@ -2539,7 +2539,7 @@ class Block01DisplayServices(QObject):
         )
         win.setWindowTitle(getattr(port, "_intensity_title", "Intensity"))
         hide_when_away(win)                        # on top: steps aside for other programs
-        win.setStyleSheet("background:#1c1c1c;")
+        win.setAutoFillBackground(True)
         win.setMinimumWidth(260)
         win.resize(320, 460)
         lay = QVBoxLayout(win)

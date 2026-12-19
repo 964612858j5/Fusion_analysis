@@ -14,6 +14,8 @@ import time
 import weakref
 import shutil
 import traceback
+import threading
+from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
@@ -561,6 +563,10 @@ def _preseg_parts(current):
     current = tuple(current or ())
     return (current + (None, None, None, None))[:4]
 
+class _UpdateSignals(QtCore.QObject):
+    result = Signal(object, str)
+
+
 class MainWindow(QMainWindow):
     #: docs/f5_tma_display_plan.md §10: (seq, key, items, error) of a Step1
     #: core-outline computation done off the GUI thread after a Regions Save.
@@ -823,6 +829,23 @@ class MainWindow(QMainWindow):
         step_bar.addWidget(_arrow())
         step_bar.addWidget(self._step4_lbl)
         step_bar.addStretch()
+        self._settings_button = QToolButton()
+        self._settings_button.setText("⚙")
+        self._settings_button.setToolTip("Settings")
+        theme.role(self._settings_button, "ghost")
+        self._settings_button.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self._settings_button)
+        self._update_action = menu.addAction("Update")
+        self._update_action.triggered.connect(self._start_update_check)
+        menu.addAction("Light/Dark").triggered.connect(self._toggle_theme)
+        self._settings_button.setMenu(menu)
+        self._settings_button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
+        step_bar.addWidget(self._settings_button)
+        self._update_signals = _UpdateSignals(self)
+        self._update_signals.result.connect(self._update_checked)
+        self._update_pending = None
+        self._update_close_accepted = False
+        self._update_closing = False
 
         # ── Block01 chrome: the global windows, reachable from EVERY step ──
         #
@@ -962,7 +985,7 @@ class MainWindow(QMainWindow):
         # Step0's column paints its channel panel under `background:#1c1c1c`
         # (its Section C), which is also what draws the list's scroll bar.
         # The same rule here makes the two panels the same to the pixel.
-        left.setStyleSheet("background:#1c1c1c;")
+        left.setAutoFillBackground(True)
         self._step1_left_panel = left
         ll = QVBoxLayout(left)
         # 3 px on top: Step0's Channels frame sits that much lower in its tab
@@ -978,8 +1001,7 @@ class MainWindow(QMainWindow):
             "Min/Max/Gamma — editable here and in every other step.")
         # STEP0'S BUTTON, EXACTLY (user ruling, 2026-09-23): the same look,
         # and -- below -- the same place in the same header row.
-        self._btn_step1_intensity.setStyleSheet(
-            self._step0._btn_intensity_window.styleSheet())
+        theme.adopt(self._btn_step1_intensity, self._step0._btn_intensity_window)
         self._btn_step1_intensity.clicked.connect(self._show_intensity_window)
         # It is laid out INSIDE the `Channels` frame below, where Step0 keeps
         # it (`Step0Page._build_ui`'s All row): it edits the selected channel,
@@ -995,7 +1017,7 @@ class MainWindow(QMainWindow):
         # same list differently.
         # `Channels`, as in Step0 (user ruling, 2026-09-23).
         channels_box = QtWidgets.QGroupBox("Channels")
-        channels_box.setStyleSheet(channel_template.frame_qss())
+        channel_template.apply_frame_style(channels_box)
         channels_box_lay = QVBoxLayout(channels_box)
         channels_box_lay.setContentsMargins(4, 4, 4, 4)
         channels_box_lay.setSpacing(4)
@@ -1719,6 +1741,7 @@ class MainWindow(QMainWindow):
         lbl.setAlignment(Qt.AlignCenter)
         lbl.setStyleSheet("font-size:12px;padding:4px;background:transparent;")
         lbl.setAccessibleName(str(text))
+        lbl.setProperty("block01_step_title", str(text))
         return lbl
 
     def _build_step3_page(self, page):
@@ -1747,7 +1770,7 @@ class MainWindow(QMainWindow):
             lambda on: self._channel_dock.set_all_visible(bool(on)))
         intensity = QPushButton("Intensity…")
         intensity.setToolTip(self._btn_step1_intensity.toolTip())
-        intensity.setStyleSheet(self._step0._btn_intensity_window.styleSheet())
+        theme.adopt(intensity, self._step0._btn_intensity_window)
         intensity.clicked.connect(self._show_intensity_window)
         s0_host = self._step0._channels_host
         s0 = s0_host.getContentsMargins()
@@ -6620,7 +6643,7 @@ class MainWindow(QMainWindow):
         box = getattr(page, "channels_box_layout", None)
         if head is None or box is None:
             return False
-        page.btn_intensity.setStyleSheet(self._step0._btn_intensity_window.styleSheet())
+        theme.adopt(page.btn_intensity, self._step0._btn_intensity_window)
         page.btn_intensity.setToolTip(self._btn_step1_intensity.toolTip())
         # `Show all` (§13.9): the dock's own sweep -- in Regions the dock is in
         # its display-only step, so it ticks Regions' own scope and nothing
@@ -6981,6 +7004,7 @@ class MainWindow(QMainWindow):
         ruling 2026-09-25, design A): the look of the controls' own boxes,
         margins kept small so the column is no wider."""
         box = QtWidgets.QGroupBox(title)
+        theme.role(box, "neutral_box")
         box.setStyleSheet(SECTION_BOX_QSS)
         box.setSizePolicy(QSizePolicy.Preferred, panel.sizePolicy().verticalPolicy())
         lay = QVBoxLayout(box)
@@ -9204,7 +9228,82 @@ class MainWindow(QMainWindow):
             return False
         return page.apply_draft(run_store.from_records(draft, run_store.project_dir_of(roi)))
 
+    def _toggle_theme(self):
+        app = QApplication.instance()
+        old_name = theme.current_name()
+        name = "light" if old_name == "dark" else "dark"
+        theme.apply(app, name)
+        old_hover = theme.tokens.THEMES[old_name]["hover"]
+        new_hover = theme.tokens.THEMES[name]["hover"]
+        for button in self.findChildren(QPushButton):
+            if button.property("ds") == "patch_color":
+                button.setStyleSheet(button.styleSheet().replace(
+                    f"QPushButton:hover{{background:{old_hover};}}",
+                    f"QPushButton:hover{{background:{new_hover};}}"))
+        for label in self.findChildren(QLabel):
+            title = label.property("block01_step_title")
+            if title:
+                step, _, caption = str(title).partition(" — ")
+                label.setText(theme_widgets.step_title_html(step, caption) if caption else str(title))
+        QtCore.QSettings("Block01", "Block01").setValue(theme.SETTINGS_KEY, name)
+
+    def _update_busy_reason(self):
+        reason = self._busy_reason()
+        if reason:
+            return reason
+        page = self.__dict__.get("_step0")
+        if page is not None:
+            if page.production_correction_busy():
+                return "Step0 correction is running"
+            if page.geometry_persist_busy():
+                return "Step0 geometry is being saved"
+        from .tma import workers
+        if any(worker.isRunning() for worker in list(workers.LIVE)):
+            return "Regions Find cores is running"
+        return None
+
+    def _start_update_check(self):
+        reason = self._update_busy_reason()
+        if reason:
+            QMessageBox.information(self, "Update", f"{reason}. Please wait for the task to finish before updating.")
+            return
+        self._update_action.setEnabled(False)
+        signals = self._update_signals
+        repo = Path(__file__).resolve().parents[1]
+        def check():
+            from ..scripts import block01_update
+            try:
+                decision, error = block01_update.check(repo), ""
+            except Exception as exc:
+                decision, error = None, str(exc)
+            try:
+                signals.result.emit(decision, error)
+            except RuntimeError:
+                pass
+        threading.Thread(target=check, daemon=True).start()
+
+    def _update_checked(self, decision, error):
+        self._update_action.setEnabled(True)
+        if self._update_closing:
+            return
+        if error:
+            QMessageBox.warning(self, "Update", error)
+            return
+        if decision["head"] == decision["target"]:
+            QMessageBox.information(self, "Update", "Already up to date.")
+            return
+        reason = self._update_busy_reason()
+        if reason:
+            QMessageBox.information(self, "Update", f"{reason}. Please wait for the task to finish before updating.")
+            return
+        log = Path(__file__).resolve().parents[1] / ".block01" / "update.log"
+        answer = QMessageBox.question(self, "Update", f"FusionFlux will close, update and restart. Unsaved drafts are saved according to the usual closing rules.\n\nLog: {log}\n\nContinue?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            self._update_pending = decision
+            self.close()
+
     def closeEvent(self, event):
+        self._update_closing = True
         # Regions, FIRST (before anything is stopped): the page's draft is
         # written and its job (finding cores) asked to stop, not waited for;
         # one still running refuses this close with nothing stopped yet, and
@@ -9325,6 +9424,8 @@ class MainWindow(QMainWindow):
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
                 QtWidgets.QMessageBox.No)
             if answer != QtWidgets.QMessageBox.Yes:
+                self._update_pending = None
+                self._update_closing = False
                 event.ignore()
                 self._display.resume()
                 # This close retired a running fusion job (it has ended by
@@ -9337,6 +9438,7 @@ class MainWindow(QMainWindow):
                 return
         # Accepted: no error notice may pop up behind the closing window,
         # and one already open goes with it.
+        self._update_close_accepted = True
         error_hook.set_closing(True)
         self._step1_ahead_off = True         # nothing more is prepared ahead
         self._stop_step1_ahead()

@@ -8,9 +8,8 @@
 from ....qt import QtWidgets
 from ....qt.QtCore import Qt, Signal
 
-_LBL = "color:#879bb1;font-size:10px;"
-_VAL = ("QDoubleSpinBox,QSpinBox{background:#182230;color:#dce5ef;"
-        "border:1px solid #354a63;border-radius:3px;font-size:10px;}")
+_LBL = "font-size:10px;"
+_VAL = "QDoubleSpinBox,QSpinBox{border-radius:3px;font-size:10px;}"
 
 
 class MinMaxGammaEditor(QtWidgets.QWidget):

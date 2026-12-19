@@ -2,14 +2,13 @@
 colours and button feel, dark by default, light the other choice.
 
 `apply(app)` installs the palette and the ONE scoped style sheet; widgets take
-a role with `role(widget, "primary")` instead of a colour literal. The theme
-is chosen by `BLOCK01_THEME` or the user setting `ui/theme` (no visible
-switch until the user says where one goes -- UI_SURFACE_RULES).
+a role with `role(widget, "primary")` instead of a colour literal. The startup
+theme is chosen by `BLOCK01_THEME` or the user setting `ui/theme`.
 """
 
 import os
 
-from ...qt import QtCore
+from ...qt import QtCore, QtWidgets
 
 from . import tokens
 from .sheet import palette, stylesheet
@@ -18,7 +17,12 @@ SETTINGS_KEY = "ui/theme"
 
 
 def current_name():
-    """The theme asked for: the environment, the user setting, else dark."""
+    """Use the applied theme at runtime; environment and settings at startup."""
+    app = QtWidgets.QApplication.instance()
+    if app is not None:
+        active = app.property("block01_theme")
+        if active in tokens.THEMES:
+            return active
     name = os.environ.get("BLOCK01_THEME", "").strip().lower()
     if not name:
         try:

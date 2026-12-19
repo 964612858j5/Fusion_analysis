@@ -507,7 +507,7 @@ class CompareStrip(QtWidgets.QWidget):
             "right-click the full image to compare that spot.")
         self._placeholder.setAlignment(QtCore.Qt.AlignCenter)
         self._placeholder.setWordWrap(True)
-        self._placeholder.setStyleSheet("color:#bbb; background:#1c1c1c;")
+        self._placeholder.setAutoFillBackground(True)
         self._layout.addWidget(self._placeholder)
 
         # The one place the strip says, in words, that what is on screen is
@@ -524,9 +524,8 @@ class CompareStrip(QtWidgets.QWidget):
         # acceptance, 2026-10-29).
         self._pending_lbl = QtWidgets.QLabel("X")
         self._pending_lbl.setAlignment(QtCore.Qt.AlignCenter)
-        self._pending_lbl.setStyleSheet(
-            "color:#ffd479;font-size:11px;font-weight:bold;background:#2a2418;"
-            "padding:2px;")
+        self._pending_lbl.setProperty("ds", "warning_notice")
+        self._pending_lbl.setStyleSheet("font-size:11px;font-weight:bold;padding:2px;")
         self._pending_lbl.ensurePolished()
         self._pending_lbl.setFixedHeight(self._pending_lbl.sizeHint().height())
         self._pending_lbl.setSizePolicy(QtWidgets.QSizePolicy.Ignored,
@@ -551,8 +550,7 @@ class CompareStrip(QtWidgets.QWidget):
             col_lay.setSpacing(1)
             title = QtWidgets.QLabel(COMPARE_TITLES[source], column)
             title.setAlignment(QtCore.Qt.AlignCenter)
-            title.setStyleSheet(
-                "color:#ddd;font-size:11px;font-weight:bold;background:#111;")
+            title.setStyleSheet("font-size:11px;font-weight:bold;")
             col_lay.addWidget(title)
             self._titles.append(title)
             self._columns.append((column, col_lay))

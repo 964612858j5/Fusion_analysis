@@ -126,12 +126,12 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         # `channel_dock.template`, as Step1's and Step3's
         from ..widgets.channel_dock import template as channel_template
         chan = QWidget()
-        chan.setStyleSheet("background:#1c1c1c;")
+        chan.setAutoFillBackground(True)
         cl = QVBoxLayout(chan)
         cl.setContentsMargins(0, 3, 0, 0)
         cl.setSpacing(4)
         box = QtWidgets.QGroupBox("Channels")
-        box.setStyleSheet(channel_template.frame_qss())
+        channel_template.apply_frame_style(box)
         bl = QVBoxLayout(box)
         bl.setContentsMargins(4, 4, 4, 4)
         bl.setSpacing(4)
@@ -202,7 +202,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         notice = QLabel(VIEWER_PENDING_TEXT)
         notice.setAlignment(Qt.AlignCenter)
         notice.setWordWrap(True)
-        notice.setStyleSheet("color:#888;font-size:12px;background:#111;")
+        notice.setStyleSheet("font-size:12px;")
         rl.addWidget(notice, 1)
         self._viewer_layout, self._viewer_notice = rl, notice
         self.frame.tool_row(rl, tools)

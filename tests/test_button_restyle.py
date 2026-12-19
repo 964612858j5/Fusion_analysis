@@ -27,8 +27,10 @@ def app():
 
 
 @pytest.fixture(params=THEMES)
-def theme(request, monkeypatch):
+def theme(request, monkeypatch, app):
+    from block01.ui import theme as app_theme
     monkeypatch.setenv("BLOCK01_THEME", request.param)
+    app_theme.apply(app, request.param)
     return request.param
 
 
@@ -42,11 +44,23 @@ def _same_size(button, old_qss, cls=QtWidgets.QPushButton):
     twin.setStyleSheet(old_qss)
     if button.minimumWidth() == button.maximumWidth():
         twin.setFixedWidth(button.minimumWidth())
-    assert button.sizeHint() == twin.sizeHint(), button.text()
+    actual = button.sizeHint()
+    app = QtWidgets.QApplication.instance()
+    sheet = app.styleSheet()
+    try:
+        # The original reference was measured without an application sheet.
+        app.setStyleSheet("")
+        expected = twin.sizeHint()
+    finally:
+        app.setStyleSheet(sheet)
+    assert actual == expected, button.text()
 
 
 def _is(button, role, metrics, cls="QPushButton"):
-    assert button.styleSheet().startswith(W.button_qss(role, metrics, cls)), button.text()
+    if button.property("ds") == role:
+        assert metrics in button.styleSheet(), button.text()
+    else:
+        assert button.styleSheet().startswith(W.button_qss(role, metrics, cls)), button.text()
 
 
 # ── Step0: ROI / Patch toolbar and lists, Channels → Method ▾ ────────────
@@ -69,6 +83,7 @@ def test_step0_buttons_take_their_roles_and_keep_their_size(app, theme):
         for b, c in ((page._btn_mode_roi, "#6bcb77"), (page._btn_mode_patch, "#4d96ff")):
             qss = b.styleSheet()
             assert f"color:{c};border:1px solid {c}" in qss and f"checked{{background:{c}" in qss
+            assert b.property("ds") == "patch_color"
             assert f"hover{{background:{W.t()['hover']};}}" in qss
             assert "#161616" not in qss
             _same_size(b, old_ts.format(c=c))

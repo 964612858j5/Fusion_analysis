@@ -210,9 +210,10 @@ class ChannelWorkbench(QtWidgets.QWidget):
         # border gap so it is never covered); the list's own header is hidden.
         if self._step0_intensity_panel:
             left = QtWidgets.QGroupBox("Channels")
+            left.setProperty("ds", "channel_frame")
             left.setStyleSheet(
-                "QGroupBox{border:1px solid #61afef;border-radius:5px;"
-                "margin-top:16px;font-weight:bold;color:#61afef;font-size:11px;}"
+                "QGroupBox{border-width:1px;border-style:solid;border-radius:5px;"
+                "margin-top:16px;font-weight:bold;font-size:11px;}"
                 "QGroupBox::title{subcontrol-origin:margin;subcontrol-position:"
                 "top left;left:8px;padding:0 4px;}")
         else:
@@ -335,21 +336,28 @@ class ChannelWorkbench(QtWidgets.QWidget):
         title = "Intensity" if step0 else "Active Channel"
         accent = "#c678dd" if step0 else "#61afef"   # step0: BG Patch-Preview purple
         box = QtWidgets.QGroupBox(title)
-        box.setStyleSheet(
-            f"QGroupBox{{border:1px solid {accent};border-radius:5px;"
-            f"margin-top:16px;font-weight:bold;color:{accent};font-size:11px;}}"
-            f"QGroupBox::title{{subcontrol-origin:margin;subcontrol-position:"
-            f"top left;left:8px;padding:0 4px;}}"
-        )
+        if step0:
+            box.setProperty("ds", "intensity_frame")
+            box.setStyleSheet(
+                "QGroupBox{border-width:1px;border-style:solid;border-radius:5px;"
+                "margin-top:16px;font-weight:bold;font-size:11px;}"
+                "QGroupBox::title{subcontrol-origin:margin;subcontrol-position:"
+                "top left;left:8px;padding:0 4px;}")
+        else:
+            box.setStyleSheet(
+                f"QGroupBox{{border:1px solid {accent};border-radius:5px;"
+                f"margin-top:16px;font-weight:bold;color:{accent};font-size:11px;}}"
+                f"QGroupBox::title{{subcontrol-origin:margin;subcontrol-position:"
+                f"top left;left:8px;padding:0 4px;}}")
         lay = QtWidgets.QVBoxLayout(box)
         lay.setSpacing(6)
 
         self._active_lbl = QtWidgets.QLabel("(no channel)")
-        self._active_lbl.setStyleSheet("color:#eee;font-size:13px;font-weight:bold;")
+        self._active_lbl.setStyleSheet("font-size:13px;font-weight:bold;")
         lay.addWidget(self._active_lbl)
         self._roi_samples_hint = QtWidgets.QLabel("No overview pixels inside this ROI yet.")
         self._roi_samples_hint.setWordWrap(True)
-        self._roi_samples_hint.setStyleSheet("color:#ddd;font-size:11px;font-weight:normal;")
+        self._roi_samples_hint.setStyleSheet("font-size:11px;font-weight:normal;")
         self._roi_samples_hint.hide()
         lay.addWidget(self._roi_samples_hint)
 
@@ -630,7 +638,7 @@ class ChannelWorkbench(QtWidgets.QWidget):
         bar.addWidget(btn_file)
 
         self._info_lbl = QtWidgets.QLabel("No preview loaded")
-        self._info_lbl.setStyleSheet("color:#aaa;font-size:10px;")
+        self._info_lbl.setStyleSheet("font-size:10px;")
         bar.addWidget(self._info_lbl, stretch=1)
 
         btn_validate = QtWidgets.QPushButton("Validate config")

@@ -66,6 +66,12 @@ def palette(t):
 
 def stylesheet(t):
     r_sm, r_md = T.RADIUS_SM, T.RADIUS_MD
+    from .widgets import button_qss
+    roles = "\n".join(
+        button_qss(role, cls=f'{cls}[ds="{role}"]', _tokens=t)
+        for cls in ("QPushButton", "QToolButton")
+        for role in ("panel", "run", "danger", "ghost", "toggle", "seg")
+    )
     return f"""
 QPushButton:!flat {{ background:{t['layer2']}; color:{t['text2']}; border:1px solid {t['border']};
     border-radius:{r_sm}px; padding:3px 10px; }}
@@ -77,9 +83,11 @@ QToolButton {{ background:transparent; color:{t['text2']}; border:1px solid tran
     border-radius:{r_sm}px; padding:1px 2px; }}
 QToolButton:hover {{ background:{t['hover']}; color:{t['text']}; }}
 QToolButton:pressed {{ background:{t['pressed']}; }}
+QTabWidget::pane {{ border:1px solid {t['border']}; }}
 QTabBar::tab {{ background:transparent; color:{t['text3']}; padding:5px 12px;
     border:1px solid transparent; border-top-left-radius:{r_sm}px; border-top-right-radius:{r_sm}px; }}
 QTabBar::tab:hover {{ background:{t['hover']}; color:{t['text2']}; }}
+QTabBar::tab:pressed {{ background:{t['pressed']}; }}
 QTabBar::tab:selected {{ background:{t['layer1']}; color:{t['text']};
     border:1px solid {t['border']}; border-bottom-color:{t['layer1']}; }}
 *[ds="bar"] {{ background:{t['bar']}; }}
@@ -90,6 +98,13 @@ QLabel[ds="step"][on="1"] {{ color:{t['text']}; font-weight:bold;
     background:{t['active']}; }}
 QLabel[ds="stepsep"] {{ color:{t['caption']}; background:transparent; }}
 QLabel[ds="caption"] {{ color:{t['text3']}; background:transparent; }}
+QLabel[ds="accent_caption"] {{ color:{t['accent']}; background:transparent; }}
+QLabel[ds="text_caption"] {{ color:{t['text']}; background:transparent; }}
+QGroupBox[ds="neutral_box"] {{ border-color:{t['border']}; color:{t['text2']}; }}
+QLabel[ds="status_success"] {{ color:{'#16723a' if t['name'] == 'light' else '#6bffa0'}; }}
+QLabel[ds="status_warning"] {{ color:{'#a65100' if t['name'] == 'light' else '#ffb86c'}; }}
+QLabel[ds="status_error"] {{ color:{'#b02020' if t['name'] == 'light' else '#ff6b6b'}; }}
+QPushButton[ds="patch_color"]:hover {{ background:{t['hover']}; }}
 QLineEdit[ds="field"] {{ font-size:11px; background:{t['layer1']}; color:{t['text']};
     border:1px solid {t['border_strong']}; border-radius:{r_sm}px; padding:2px 6px;
     selection-background-color:{t['accent']}; }}
@@ -112,6 +127,35 @@ QToolButton[ds="split"] {{ color:{t['on_primary']}; background:{t['primary']}; b
 QToolButton[ds="split"]:hover {{ background:{t['primary_hover']}; color:{t['on_primary']}; }}
 QToolButton[ds="split"]:disabled {{ background:{t['layer3']}; color:{t['disabled_text']}; }}
 QToolButton[ds="split"]::menu-indicator {{ image:none; width:0px; }}
+{roles}
+QWidget#ChannelDockRoot {{ background:{t['layer1']}; }}
+QWidget#ChannelDockRoot QLineEdit {{ background:{t['layer2']}; color:{t['text']};
+    border:1px solid {t['border_strong']}; border-radius:4px; padding:2px 6px; font-size:10px; }}
+QGroupBox[ds="channel_frame"] {{ border:1px solid {t['accent']}; color:{t['accent']}; }}
+QGroupBox[ds="intensity_frame"] {{ border:1px solid {'#8E44C8' if t['name'] == 'light' else '#c678dd'}; color:{'#8E44C8' if t['name'] == 'light' else '#c678dd'}; }}
+QGroupBox[ds="step0_patch_frame"] {{ border:1px solid {'#3E9C45' if t['name'] == 'light' else '#98c379'}; color:{'#3E9C45' if t['name'] == 'light' else '#98c379'}; }}
+QGroupBox[ds="step0_metrics_frame"] {{ border:1px solid {'#1F8C9A' if t['name'] == 'light' else '#56b6c2'}; color:{'#1F8C9A' if t['name'] == 'light' else '#56b6c2'}; }}
+QGroupBox[ds="step0_decision_frame"] {{ border:1px solid {'#D13B47' if t['name'] == 'light' else '#e06c75'}; color:{'#D13B47' if t['name'] == 'light' else '#e06c75'}; }}
+QLabel[ds="warning_notice"] {{ color:{'#a65100' if t['name'] == 'light' else '#ffb86c'};
+    background:{'#fff4e5' if t['name'] == 'light' else '#2a1f14'};
+    border:1px solid {'#c77d24' if t['name'] == 'light' else '#704b1f'}; }}
+QListWidget[ds="channel_list"] {{ background:{t['layer1']}; border:1px solid {t['border']}; }}
+QListWidget[ds="channel_list"]::item {{ border-bottom:1px solid {t['border']}; }}
+QListWidget[ds="channel_list"]::item:hover {{ background:{t['hover']}; }}
+QListWidget[ds="channel_list"]::item:selected, QListWidget[ds="channel_list"]::item:selected:hover {{ background:{t['active']}; }}
+QListWidget[ds="navigator_list"] {{ background:{t['layer1']}; color:{t['text']}; border:1px solid {t['border']}; }}
+QListWidget[ds="navigator_list"]::item:selected {{ background:{t['active']}; color:{t['text']}; }}
+QLabel[ds="channel_name"] {{ color:{t['text']}; background:transparent; }}
+QLabel[ds="channel_state"] {{ color:{t['text3']}; background:transparent; }}
+QWidget[ds="channel_row"] {{ background:transparent; }}
+QWidget[ds="channel_row"][correction="computing"] {{ background:{'#fff4d8' if t['name'] == 'light' else '#2a2a1a'}; border-radius:3px; }}
+QWidget[ds="channel_row"][correction="done"] {{ background:{'#e3f4e3' if t['name'] == 'light' else '#1a2e1a'}; border-radius:3px; }}
+QLabel[ds="channel_swatch"] {{ border:1px solid {t['border_strong']}; }}
+QProgressBar[ds="correction_progress"] {{ border:1px solid {t['border_strong']}; border-radius:4px; background:{t['layer1']}; color:{t['text']}; }}
+QProgressBar[ds="correction_progress"]::chunk {{ background:{'#d8e8ff' if t['name'] == 'light' else '#30527a'}; border-radius:3px; }}
+QWidget[ds="channel_row"] QCheckBox::indicator {{ border:1px solid {t['text3']}; background:{t['layer2']}; }}
+QWidget[ds="channel_row"] QCheckBox::indicator:checked {{ border:1px solid {t['accent']}; background:{t['layer2']}; }}
+QWidget[ds="channel_row"] QCheckBox::indicator:disabled {{ border:1px solid {t['border']}; background:{t['layer3']}; }}
 QToolTip {{ color:{t['tooltip_text']}; background:{t['tooltip_bg']}; border:none;
     border-radius:{r_sm}px; padding:4px 8px; }}
 QMessageBox {{ background:{t['layer1']}; }}

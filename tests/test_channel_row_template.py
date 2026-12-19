@@ -135,11 +135,13 @@ def test_a_selected_row_under_the_cursor_stays_selected_coloured(app):
     stayed blue."""
     dock = _dock(app)
     try:
-        sheet = dock.list_widget.styleSheet()
-        assert "item:selected:hover" in sheet
-        rule = sheet.split("item:selected:hover")[1]
-        assert template.COLOR_SELECTED in rule.split("}")[0]
-        assert template.COLOR_HOVER not in rule.split("}")[0]
+        from block01.ui import theme
+        assert dock.list_widget.property("ds") == "channel_list"
+        for tokens in theme.tokens.THEMES.values():
+            sheet = theme.stylesheet(tokens)
+            rule = sheet.split("item:selected:hover")[1].split("}")[0]
+            assert tokens["active"] in rule
+            assert tokens["hover"] not in rule
     finally:
         dock.close()
 

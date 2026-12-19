@@ -150,12 +150,12 @@ def patch_button_qss(color):
     which the whole-slide viewer never does). Load state is the label's
     glyph, not the colour.
     """
+    # the patch's colour is data and stays; hover follows the active theme.
     from ..theme import widgets as _tw
-    k = _tw.t()
-    # the patch's colour is data and stays; hover is the theme's (plan §10)
+    hover = _tw.t()["hover"]
     return (f"QPushButton{{color:{color};border:1px solid {color};"
             f"border-radius:3px;font-size:10px;font-weight:bold;background:transparent;}}"
-            f"QPushButton:hover{{background:{k['hover']};}}"
+            f"QPushButton:hover{{background:{hover};}}"
             f"QPushButton:checked{{background:{color};color:#111;}}"
             f"QPushButton:checked:hover{{background:{color};}}")
 from ...utils.channel_remap_config import (
@@ -728,7 +728,7 @@ class Step0Page(QWidget):
 
         # ── Section B（左 25%）— ROI & Patch Definition ───────────────
         sec_b = QWidget()
-        sec_b.setStyleSheet("background:#1c1c1c;")
+        sec_b.setAutoFillBackground(True)
         bl = QVBoxLayout(sec_b)
         bl.setContentsMargins(4, 4, 4, 4)
         bl.setSpacing(4)
@@ -763,25 +763,27 @@ class Step0Page(QWidget):
         _ts = (
             "QPushButton{{color:{c};border:1px solid {c};border-radius:3px;"
             "padding:3px 7px;font-size:10px;background:transparent;}}"
-            "QPushButton:hover{{background:%s;}}"
+            "QPushButton:hover{{background:{hover};}}"
             "QPushButton:checked{{background:{c};color:#111;font-weight:bold;}}"
             "QPushButton:checked:hover{{background:{c};}}"
-        ) % theme_widgets.t()["hover"]
+        )
         tool_row = QHBoxLayout()
         tool_row.setSpacing(3)
 
         self._btn_mode_roi = QPushButton("🔲 ROI")
+        self._btn_mode_roi.setProperty("ds", "patch_color")
         self._btn_mode_roi.setCheckable(True)
         self._btn_mode_roi.setToolTip(
             "Switch to ROI mode — click vertices on overview, Enter/right-click to close")
-        self._btn_mode_roi.setStyleSheet(_ts.format(c="#6bcb77"))
+        self._btn_mode_roi.setStyleSheet(_ts.format(c="#6bcb77", hover=theme_widgets.t()["hover"]))
 
         self._btn_mode_patch = QPushButton("📍 Patch")
+        self._btn_mode_patch.setProperty("ds", "patch_color")
         self._btn_mode_patch.setCheckable(True)
         self._btn_mode_patch.setChecked(True)
         self._btn_mode_patch.setToolTip(
             "Switch to Patch mode — drag rectangle inside a ROI")
-        self._btn_mode_patch.setStyleSheet(_ts.format(c="#4d96ff"))
+        self._btn_mode_patch.setStyleSheet(_ts.format(c="#4d96ff", hover=theme_widgets.t()["hover"]))
 
         self._btn_delete_sel = QPushButton("✕ Del")
         self._btn_delete_sel.setToolTip(
@@ -845,7 +847,8 @@ class Step0Page(QWidget):
         roi_hdr = QHBoxLayout()
         roi_hdr.setSpacing(4)
         roi_lbl = QLabel("ROIs")
-        roi_lbl.setStyleSheet("color:#98c379;font-size:10px;font-weight:bold;")
+        theme.role(roi_lbl, "status_success")
+        roi_lbl.setStyleSheet("font-size:10px;font-weight:bold;")
         roi_hdr.addWidget(roi_lbl)
         roi_hdr.addStretch()
         self._btn_del_roi = QPushButton("✕ Del")
@@ -861,10 +864,8 @@ class Step0Page(QWidget):
         self._roi_list = QtWidgets.QListWidget()
         self._roi_list.setSelectionMode(
             QtWidgets.QAbstractItemView.ExtendedSelection)
-        self._roi_list.setStyleSheet(
-            "QListWidget{background:#111;border:1px solid #333;border-radius:3px;font-size:10px;}"
-            "QListWidget::item:selected{background:#1f3a2a;}"
-        )
+        theme.role(self._roi_list, "navigator_list")
+        self._roi_list.setStyleSheet("QListWidget{border-radius:3px;font-size:10px;}")
         self._roi_list.itemSelectionChanged.connect(self._on_roi_selection_changed)
         self._roi_list.itemDoubleClicked.connect(
             lambda item: self._rename_roi_item(item))
@@ -877,7 +878,8 @@ class Step0Page(QWidget):
         patch_hdr = QHBoxLayout()
         patch_hdr.setSpacing(4)
         patch_lbl = QLabel("Patches")
-        patch_lbl.setStyleSheet("color:#98c379;font-size:10px;font-weight:bold;")
+        theme.role(patch_lbl, "status_success")
+        patch_lbl.setStyleSheet("font-size:10px;font-weight:bold;")
         patch_hdr.addWidget(patch_lbl)
         patch_hdr.addStretch()
         self._btn_del_patch = QPushButton("✕ Del")
@@ -893,10 +895,8 @@ class Step0Page(QWidget):
         self._patch_list = QtWidgets.QListWidget()
         self._patch_list.setSelectionMode(
             QtWidgets.QAbstractItemView.ExtendedSelection)
-        self._patch_list.setStyleSheet(
-            "QListWidget{background:#111;border:1px solid #333;border-radius:3px;font-size:10px;}"
-            "QListWidget::item:selected{background:#2b1f2f;}"
-        )
+        theme.role(self._patch_list, "navigator_list")
+        self._patch_list.setStyleSheet("QListWidget{border-radius:3px;font-size:10px;}")
         self._patch_list.itemSelectionChanged.connect(self._on_patch_selection_changed)
         # A click on a NAME is a decision, even when that row is already the
         # current one: a rebuilt list always has a current row, and Qt emits
@@ -916,7 +916,8 @@ class Step0Page(QWidget):
         ll_lay.addWidget(self._patch_list, stretch=1)   # Patch list ~1/5 of popup
 
         self._patch_warning = QLabel("")
-        self._patch_warning.setStyleSheet("color:#ffb86c;font-size:10px;font-weight:bold;")
+        theme.role(self._patch_warning, "status_warning")
+        self._patch_warning.setStyleSheet("font-size:10px;font-weight:bold;")
         self._patch_warning.setVisible(False)
         ll_lay.addWidget(self._patch_warning)
 
@@ -942,14 +943,14 @@ class Step0Page(QWidget):
         # The framed pages' channel column, to the pixel (block A1b S2): the
         # panel's own dark ground (it also draws the list's scroll bar) and
         # 3 px above the Channels frame, as Step1's and Step3's columns have.
-        c_left.setStyleSheet("background:#1c1c1c;")
+        c_left.setAutoFillBackground(True)
         cll = QVBoxLayout(c_left)
         cll.setContentsMargins(0, 3, 0, 0)
         cll.setSpacing(4)
 
         # ── 通道列表（勾选 + 方法下拉 + 状态图标）─────────────────────
         ch_box = QGroupBox("Channels")
-        ch_box.setStyleSheet(self._box_style(channel_template.COLOR_FRAME))
+        channel_template.apply_frame_style(ch_box)
         chl = QVBoxLayout(ch_box)
         # Step1's and Step3's Channels frame margins (block A1b S2, ruling
         # 4): the one dock sits at the same x and width in every step.
@@ -959,7 +960,7 @@ class Step0Page(QWidget):
         # All选项行
         all_row = QHBoxLayout()
         self._cb_all = QtWidgets.QCheckBox("Show all")
-        self._cb_all.setStyleSheet("color:#ddd;font-size:11px;")
+        self._cb_all.setStyleSheet("font-size:11px;")
         self._cb_all.setToolTip(
             "Show or hide every marker channel. Display only: it does not "
             "choose, change or discard a background-correction method.")
@@ -1085,10 +1086,8 @@ class Step0Page(QWidget):
         )
         self._cucim_warn.setVisible(not CUCIM_AVAILABLE)
         self._cucim_warn.setWordWrap(True)
-        self._cucim_warn.setStyleSheet(
-            "color:#ffb86c;font-size:10px;background:#2a1f14;"
-            "border:1px solid #704b1f;border-radius:3px;padding:4px;"
-        )
+        self._cucim_warn.setProperty("ds", "warning_notice")
+        self._cucim_warn.setStyleSheet("font-size:10px;border-radius:3px;padding:4px;")
 
         # NO PROGRESS BAR (user ruling): the status line below says what is
         # happening in words. `_proc_pbar` is kept as a headless object so
@@ -1116,7 +1115,7 @@ class Step0Page(QWidget):
         # Parented to the page, so it can never come up as a window of its own.
         self._proc_status = QLabel("Ready.", self)
         self._proc_status.setWordWrap(True)
-        self._proc_status.setStyleSheet("color:#aaa;font-size:10px;")
+        self._proc_status.setStyleSheet("font-size:10px;")
         self._proc_status.setVisible(False)
         # The cuCIM warning stays under the channel list: it only appears on
         # a machine without cuCIM.
@@ -1128,7 +1127,7 @@ class Step0Page(QWidget):
         # Step1's format. The box is kept, parented and hidden, as the home of
         # `_patch_info`, which the page still writes.
         patch_box = QGroupBox("Preview Patch", self)
-        patch_box.setStyleSheet(self._box_style("#98c379"))
+        channel_template.apply_frame_style(patch_box, "step0_patch_frame")
         patch_box.setVisible(False)
         self._patch_box = patch_box
         pl2 = QVBoxLayout(patch_box)
@@ -1352,7 +1351,7 @@ class Step0Page(QWidget):
 
 
         metrics_box = QGroupBox("Quantitative Metrics")
-        metrics_box.setStyleSheet(self._box_style("#56b6c2"))
+        channel_template.apply_frame_style(metrics_box, "step0_metrics_frame")
         metl = QVBoxLayout(metrics_box)
         self._metrics_original = QLabel("Original  → SNR: —  BG-CV: —")
         self._metrics_tophat   = QLabel("TopHat    → SNR: —  BG-CV: —")
@@ -1375,7 +1374,7 @@ class Step0Page(QWidget):
         # Apply, then the two status lines -- so the picture gets the height
         # the stacked panel took. Added to the Save row below.
         decision_box = QGroupBox("Per-Channel Decision")
-        decision_box.setStyleSheet(self._box_style("#e06c75"))
+        channel_template.apply_frame_style(decision_box, "step0_decision_frame")
         decision_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         dl = QHBoxLayout(decision_box)
         dl.setContentsMargins(6, 2, 6, 2)
@@ -1405,14 +1404,12 @@ class Step0Page(QWidget):
             sb.setFixedWidth(56)
             sb.setToolTip(tip)
             sb.setStyleSheet(
-                "QSpinBox{background:#1a1a1a;color:#ddd;border:1px solid #444;"
-                "border-radius:3px;padding:1px 4px;font-size:11px;}"
+                "QSpinBox{border-radius:3px;padding:1px 4px;font-size:11px;}"
                 # Readable while disabled: the nucleus channel has no
                 # correction, so its radius/sigma are not editable -- but
                 # #555 on #1a1a1a made the numbers look EMPTY, and the
                 # Per-Channel Decision row then reads as if it had lost the
                 # defaults. Greyed, not blank.
-                "QSpinBox:disabled{color:#9a9a9a;border-color:#2a2a2a;}"
                 "QSpinBox::up-button,QSpinBox::down-button{width:0;height:0;"
                 "border:none;}"
             )
@@ -1421,8 +1418,8 @@ class Step0Page(QWidget):
                 partial(self._on_dec_param_changed, method))  # persist only
             sb.lineEdit().returnPressed.connect(
                 partial(self._on_dec_param_entered, method))  # Enter -> that method
-        _rl = QLabel("radius:"); _rl.setStyleSheet("color:#ddd;font-size:11px;")
-        _sl = QLabel("sigma:");  _sl.setStyleSheet("color:#ddd;font-size:11px;")
+        _rl = QLabel("radius:"); _rl.setStyleSheet("font-size:11px;")
+        _sl = QLabel("sigma:");  _sl.setStyleSheet("font-size:11px;")
         param_row.addWidget(_rl); param_row.addWidget(self._dec_radius)
         param_row.addSpacing(8)
         param_row.addWidget(_sl); param_row.addWidget(self._dec_sigma)
@@ -1461,7 +1458,7 @@ class Step0Page(QWidget):
         dl.addSpacing(DECISION_GROUP_GAP)
 
         self._decision_status = _FixedWidthStatusLabel("No decision saved yet.")
-        self._decision_status.setStyleSheet("color:#aaa;font-size:10px;")
+        self._decision_status.setStyleSheet("font-size:10px;")
         dl.addWidget(self._decision_status)
 
         # v15 mutual visibility: the current channel's LIVE remap state
@@ -1626,7 +1623,6 @@ class Step0Page(QWidget):
             show_reference_bar=False, show_enabled_checkbox=False,
             multichannel_overlay=True, show_banner=False,
             step0_intensity_panel=True)
-        self._cond_workbench.setStyleSheet("background:#1c1c1c;")
         self._cond_workbench.configure_host_actions(
             show_internal_save=False, show_load_buttons=False,
             show_fit_button=False, show_bottom_bar=False)
@@ -1717,7 +1713,6 @@ class Step0Page(QWidget):
         bar = QHBoxLayout(bar_widget)
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(6)
-        btn_style = theme_widgets.button_qss("ghost", "padding:2px 8px;font-size:10px;")
         # ── the patch selector, Step1's, at the bar's left end ───────────
         #
         # Moved here from the `Preview Patch` box (user ruling, 2026-09-23):
@@ -1730,6 +1725,7 @@ class Step0Page(QWidget):
         self._patch_menu_btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self._patch_menu_btn.setFixedHeight(PATCH_BTN_H)
         from ..patch_strip import MENU_BUTTON_QSS
+        self._patch_menu_btn.setProperty("ds", "ghost")
         self._patch_menu_btn.setStyleSheet(MENU_BUTTON_QSS)     # Step1's, the one definition
         self._patch_menu = QtWidgets.QMenu(self._patch_menu_btn)
         self._patch_menu.setMinimumWidth(patch_menu_width())
@@ -1752,9 +1748,6 @@ class Step0Page(QWidget):
         # marker channel can be looked at corrected before deciding whether
         # to correct it, which is the whole point of a full-image-first page.
         # one-of-N in the theme's "seg" (ruling 4: checked = active grey)
-        method_style = theme_widgets.button_qss(
-            "seg", "border-left-width:0px;padding:2px 10px;font-size:10px;border-radius:0px;"
-        ) + "QPushButton:checked{font-weight:bold;}"
         self._full_method_group = QButtonGroup(self)
         self._full_method_group.setExclusive(True)
         self._full_method_buttons = {}
@@ -1762,7 +1755,8 @@ class Step0Page(QWidget):
             label = FULL_IMAGE_SOURCE_LABELS[source]
             btn_m = QPushButton(label)
             btn_m.setCheckable(True)
-            btn_m.setStyleSheet(method_style)
+            theme_widgets.button(btn_m, "seg", "border-left-width:0px;padding:2px 10px;font-size:10px;border-radius:0px;")
+            btn_m.setStyleSheet(btn_m.styleSheet() + "QPushButton:checked{font-weight:bold;}")
             btn_m.setToolTip(FULL_IMAGE_SOURCE_TIPS[source])
             btn_m.clicked.connect(
                 lambda _checked, src=source: self._on_full_method_clicked(src))
@@ -1799,7 +1793,7 @@ class Step0Page(QWidget):
         self._btn_full_fit.setToolTip(
             "Reset THIS view to the whole slide. Separate from going back "
             "to the comparison.")
-        self._btn_full_fit.setStyleSheet(btn_style)
+        theme_widgets.button(self._btn_full_fit, "ghost", "padding:2px 8px;font-size:10px;")
         self._btn_full_fit.clicked.connect(self._fit_full_image)
         bar.addWidget(self._btn_full_fit)
 
@@ -1812,9 +1806,6 @@ class Step0Page(QWidget):
         # so the state is readable without relying on colour alone.
         # on / off in the theme's "toggle" (ruling 4: checked = active grey,
         # not green; the glyph ● / ○ still says the state without colour)
-        toggle_style = theme_widgets.button_qss(
-            "toggle", "padding:2px 8px;font-size:10px;"
-        ) + "QPushButton:checked{font-weight:bold;}"
         # Marker on/off. A checkable button rather than a menu entry: it is
         # a two-state thing the user flips while looking at the image.
         self._btn_full_marker = QPushButton("● Marker")
@@ -1824,7 +1815,8 @@ class Step0Page(QWidget):
             "Show or hide the marker channel in the full image. Hiding is "
             "display-only: the tiles stay loaded, so turning it back on is "
             "instant and reads nothing.")
-        self._btn_full_marker.setStyleSheet(toggle_style)
+        theme_widgets.button(self._btn_full_marker, "toggle", "padding:2px 8px;font-size:10px;")
+        self._btn_full_marker.setStyleSheet(self._btn_full_marker.styleSheet() + "QPushButton:checked{font-weight:bold;}")
         self._btn_full_marker.toggled.connect(self._on_full_marker_toggled)
         bar.addWidget(self._btn_full_marker)
 
@@ -1836,14 +1828,16 @@ class Step0Page(QWidget):
         self._btn_full_nucleus.setCheckable(True)
         # Same default as the compare panels' holder: one state, both views.
         self._btn_full_nucleus.setChecked(DAPI_LAYER_DEFAULT_ON)
-        self._btn_full_nucleus.setStyleSheet(toggle_style)
+        theme_widgets.button(self._btn_full_nucleus, "toggle", "padding:2px 8px;font-size:10px;")
+        self._btn_full_nucleus.setStyleSheet(self._btn_full_nucleus.styleSheet() + "QPushButton:checked{font-weight:bold;}")
         self._btn_full_nucleus.toggled.connect(self._on_full_nucleus_toggled)
         # Enabled state and tooltip from the one place that decides them.
         self._update_full_nucleus_button()
         bar.addWidget(self._btn_full_nucleus)
 
         self._full_source_lbl = QLabel("—")
-        self._full_source_lbl.setStyleSheet(theme_widgets.caption_qss(tone="accent"))
+        self._full_source_lbl.setProperty("ds", "accent_caption")
+        self._full_source_lbl.setStyleSheet("font-size:10px;")
         # What the label says about the SOURCE, kept apart from the hidden-
         # layer hint that `_update_full_source_label` may append to it.
         self._full_source_base_text = "—"
@@ -7608,11 +7602,8 @@ class Step0Page(QWidget):
         row = self._channel_rows.get(ch)
         if not row:
             return
-        style = "background:#2a2a1a;border-radius:3px;"
-        # §15.5 4: the same style again re-polishes the whole row (up to
-        # 60 ms on a parameter change) for nothing
-        if row["row_widget"].styleSheet() != style:
-            row["row_widget"].setStyleSheet(style)
+        from .. import theme
+        theme.set_flag(row["row_widget"], "correction", "computing")
         self._refresh_channel_state(ch)
 
     def _set_channel_done(self, ch):
@@ -7629,7 +7620,8 @@ class Step0Page(QWidget):
         row = self._channel_rows.get(ch)
         if not row:
             return
-        row["row_widget"].setStyleSheet("background:#1a2e1a;border-radius:3px;")
+        from .. import theme
+        theme.set_flag(row["row_widget"], "correction", "done")
         self._refresh_channel_state(ch)
         self._refresh_channel_state(ch)
 
@@ -10154,6 +10146,7 @@ class Step0Page(QWidget):
                 btn.setProperty("patch_index", i)
                 btn.setCheckable(True)
                 btn.setFixedSize(PATCH_BTN_W, PATCH_BTN_H)
+                btn.setProperty("ds", "patch_color")
                 btn.setStyleSheet(patch_button_qss(patch_color(self.patches[i], i)))
                 btn.clicked.connect(lambda _checked, idx=i: self._select_patch(idx))
                 btn.setChecked(i == self.current_patch_idx)
@@ -10259,10 +10252,8 @@ class Step0Page(QWidget):
         button = QtWidgets.QToolButton()
         button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         button.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        button.setStyleSheet(
-            theme_widgets.button_qss("panel", "padding:1px 6px;font-size:10px;",
-                                     "QToolButton")
-            + "QToolButton::menu-indicator{image:none;}")
+        theme_widgets.button(button, "panel", "padding:1px 6px;font-size:10px;")
+        button.setStyleSheet(button.styleSheet() + "QToolButton::menu-indicator{image:none;}")
         button.setToolTip(
             "What every correction-eligible channel is PREVIEWED and "
             "computed with, and the numbers it uses. Light up TopHat, cuCIM, "
@@ -10292,8 +10283,7 @@ class Step0Page(QWidget):
             sb.setFixedWidth(64)
             sb.setToolTip(tip)
             sb.setStyleSheet(
-                "QSpinBox{background:#1a1a1a;color:#ddd;border:1px solid #444;"
-                "border-radius:3px;padding:1px 5px;font-size:11px;}"
+                "QSpinBox{border-radius:3px;padding:1px 5px;font-size:11px;}"
                 "QSpinBox::up-button,QSpinBox::down-button{width:0;height:0;"
                 "border:none;}")
             return sb
@@ -10318,8 +10308,7 @@ class Step0Page(QWidget):
             "cucim Gaussian sigma (px) — applied when you press Save")
 
         menu = QtWidgets.QMenu(button)
-        menu.setStyleSheet(
-            "QMenu{background:#1c1c1c;border:1px solid #444;padding:6px;}")
+        menu.setStyleSheet("QMenu{padding:6px;}")
         panel = QtWidgets.QWidget()
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(6, 4, 6, 4)
@@ -10886,7 +10875,8 @@ class Step0Page(QWidget):
             self._preview_status.setText(
                 "Full image only — draw a patch in the Tissue Navigator to "
                 "use the compare panels.")
-            self._preview_status.setStyleSheet("color:#aaa;font-size:10px;")
+            theme.role(self._preview_status, "caption")
+            self._preview_status.setStyleSheet("font-size:10px;")
             return
 
         ch = self.current_channel
@@ -10911,7 +10901,8 @@ class Step0Page(QWidget):
             self._preview_status.setText(
                 f"{ch}: not computed yet. The compare panels compute what they "
                 f"need; the full image previews it either way.")
-            self._preview_status.setStyleSheet("color:#aaa;font-size:10px;")
+            theme.role(self._preview_status, "caption")
+            self._preview_status.setStyleSheet("font-size:10px;")
 
     # ══ correction runs ═══════════════════════════════════════════════
 
@@ -10969,7 +10960,8 @@ class Step0Page(QWidget):
                 self._metrics_cucim.setText("cucim     → Not computed")
             self._preview_status.setText(
                 f"Preview ready: {ch}  P{p_idx+1}")
-            self._preview_status.setStyleSheet("color:#aaa;font-size:10px;")
+            theme.role(self._preview_status, "caption")
+            self._preview_status.setStyleSheet("font-size:10px;")
 
     def _on_batch_channel_done(self, ch):
         """一个通道的所有patches全部计算完成。"""
@@ -10983,7 +10975,8 @@ class Step0Page(QWidget):
     def _on_batch_all_done(self):
         self._proc_pbar.setValue(100)
         self._proc_status.setText("✓ All done. Click a channel to view results.")
-        self._proc_status.setStyleSheet("color:#6bffa0;font-size:10px;font-weight:bold;")
+        theme.role(self._proc_status, "status_success")
+        self._proc_status.setStyleSheet("font-size:10px;font-weight:bold;")
         self._btn_stop_process.setEnabled(False)
         self._process_completed = True
         self._params_dirty = False
@@ -10995,7 +10988,8 @@ class Step0Page(QWidget):
 
     def _on_batch_canceled(self):
         self._proc_status.setText("Stopped.")
-        self._proc_status.setStyleSheet("color:#ffb86c;font-size:10px;")
+        theme.role(self._proc_status, "status_warning")
+        self._proc_status.setStyleSheet("font-size:10px;")
         self._btn_stop_process.setEnabled(False)
         self._clear_pending_signatures()
 
@@ -11003,7 +10997,8 @@ class Step0Page(QWidget):
         print(f"[Batch Error] ch={ch} p_idx={p_idx}\n{msg}")
         if ch == "__global__":
             self._proc_status.setText(f"Error (see terminal): {msg[:60]}")
-            self._proc_status.setStyleSheet("color:#ff6b6b;font-size:10px;")
+            theme.role(self._proc_status, "status_error")
+            self._proc_status.setStyleSheet("font-size:10px;")
             self._btn_stop_process.setEnabled(False)
             self._clear_pending_signatures()
 
@@ -11081,7 +11076,8 @@ class Step0Page(QWidget):
         if not_computed:
             status += f"  ({', '.join(not_computed)} not computed)"
         self._preview_status.setText(status)
-        self._preview_status.setStyleSheet("color:#6bffa0;font-size:10px;")
+        theme.role(self._preview_status, "status_success")
+        self._preview_status.setStyleSheet("font-size:10px;")
         self._update_decision_ui()
 
     # ══ 切换patch时直接从缓存取 ═══════════════════════════════════════
@@ -11479,7 +11475,8 @@ class Step0Page(QWidget):
         self._preview_status.setText(
             f"Preview ready for {self.current_channel} on {self._current_patch_label()}."
         )
-        self._preview_status.setStyleSheet("color:#aaa;font-size:10px;")
+        theme.role(self._preview_status, "caption")
+        self._preview_status.setStyleSheet("font-size:10px;")
 
     # ══ Patch变化时重新触发（如果通道已有结果）═══════════════════════
 
@@ -11816,7 +11813,8 @@ class Step0Page(QWidget):
             self._preview_status.setText(
                 "Select a channel and patch ROI to preview background correction."
             )
-            self._preview_status.setStyleSheet("color:#aaa;font-size:10px;")
+            theme.role(self._preview_status, "caption")
+            self._preview_status.setStyleSheet("font-size:10px;")
         self._preview_cache = {}
         scheduler = getattr(self, "_preload", None)
         if scheduler is not None:
@@ -13435,20 +13433,22 @@ class Step0Page(QWidget):
         if not report or not report.get("exists"):
             self._bg_corrected_status.setText(
                 "corrected_channels.zarr: not written.")
-            self._bg_corrected_status.setStyleSheet("color:#888;font-size:11px;")
+            theme.role(self._bg_corrected_status, "caption")
+            self._bg_corrected_status.setStyleSheet("font-size:11px;")
         elif report.get("non_empty"):
             n = report["n_channel_arrays"]
             self._bg_corrected_status.setText(
                 f"✓ corrected_channels.zarr written — {n} channel "
                 f"array{'s' if n != 1 else ''}.")
-            self._bg_corrected_status.setStyleSheet(
-                "color:#6bffa0;font-size:11px;font-weight:bold;")
+            theme.role(self._bg_corrected_status, "status_success")
+            self._bg_corrected_status.setStyleSheet("font-size:11px;font-weight:bold;")
         else:
             # No channels assigned -> a valid "no correction" choice, not an error.
             self._bg_corrected_status.setText(
                 "No background correction applied (no channels assigned). "
                 "Use Intensity for display mapping, or continue to Step1.")
-            self._bg_corrected_status.setStyleSheet("color:#888;font-size:11px;")
+            theme.role(self._bg_corrected_status, "caption")
+            self._bg_corrected_status.setStyleSheet("font-size:11px;")
 
     def _handoff_spec(self, config, zarr_path, remap_config_path=None):
         """Everything the writer needs, gathered on the GUI thread, as data.

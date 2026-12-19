@@ -86,7 +86,7 @@ class TissueNavigatorPopup(QtWidgets.QWidget):
         bar_lay.setContentsMargins(4, 2, 4, 2)
         bar_lay.setSpacing(6)
         self._bar_label = QtWidgets.QLabel("Tissue Navigator")
-        self._bar_label.setStyleSheet("color:#cdd;font-size:10px;")
+        self._bar_label.setStyleSheet("font-size:10px;")
         bar_lay.addWidget(self._bar_label, stretch=1)
         outer.addWidget(self._bar)
 
@@ -111,7 +111,7 @@ class TissueNavigatorPopup(QtWidgets.QWidget):
             "No image loaded — load data in Step0 to populate the tissue preview.")
         self._empty_hint.setWordWrap(True)
         self._empty_hint.setAlignment(Qt.AlignCenter)
-        self._empty_hint.setStyleSheet("color:#888;font-size:10px;")
+        self._empty_hint.setStyleSheet("font-size:10px;")
         outer.addWidget(self._empty_hint)
 
         self._install_overview_status_policy()

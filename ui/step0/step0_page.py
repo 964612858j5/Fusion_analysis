@@ -6023,7 +6023,10 @@ class Step0Page(QWidget):
         else:
             message = ("Patch edit is staged but was not published; Step1 is "
                        "locked until Step0 Save succeeds.")
-        self._set_geometry_status(f"⚠ {message}")
+        if reason == "roi_changed":
+            self._clear_geometry_status()
+        else:
+            self._set_geometry_status(f"⚠ {message}")
         task = dict(outcome.get("task") or {})
         self.handoff_invalidated.emit({
             "step0_manifest_path": manifest_path,

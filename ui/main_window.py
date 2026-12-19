@@ -1796,7 +1796,8 @@ class MainWindow(QMainWindow):
         for btn, mode in ((self._btn_step3_mode_overlay, STEP1_PREVIEW_OVERLAY),
                           (self._btn_step3_mode_fusion, STEP1_PREVIEW_FUSION)):
             btn.setCheckable(True)
-            btn.setStyleSheet(MODE_BUTTON_QSS)
+            theme_widgets.button(btn, "toggle", "padding:2px 10px;font-size:10px;")
+            btn.setStyleSheet(btn.styleSheet() + "QPushButton:checked{font-weight:bold;}")
             btn.clicked.connect(lambda _c, m=mode: self.set_preview_mode(m))
         self._btn_step3_mode_overlay.setToolTip(self._btn_mode_overlay.toolTip())
         self._btn_step3_mode_fusion.setToolTip(self._btn_mode_fusion.toolTip())
@@ -1812,7 +1813,8 @@ class MainWindow(QMainWindow):
         # styles, `Use`, `Load…` and the hint.
         self._step3_results_window()
         results = QPushButton("Results…")
-        results.setStyleSheet(MODE_BUTTON_QSS)
+        theme_widgets.button(results, "toggle", "padding:2px 10px;font-size:10px;")
+        results.setStyleSheet(results.styleSheet() + "QPushButton:checked{font-weight:bold;}")
         results.setToolTip("The segmentation results: tick the cell and nucleus masks to "
                            "draw, choose the one Step4 uses")
         results.clicked.connect(lambda _c=False: self._step3_show_results())
@@ -1827,7 +1829,6 @@ class MainWindow(QMainWindow):
 
         page.assemble(
             title_bar=title_bar, metrics=self._frame_metrics, free_tab_bar=_free_the_tab_bar,
-            frame_qss=channel_template.frame_qss(),
             header_widgets=(show_all, intensity), header_margins=header_margins,
             header_spacing=header_spacing, weight_widgets=(reset, load),
             mode_widgets=(self._tma_cores_button("step3"), self._exclusions_button("step3"),
@@ -2072,7 +2073,7 @@ class MainWindow(QMainWindow):
             btn = QPushButton("TMA cores")
             btn.setCheckable(True)
             btn.setChecked(True)
-            if which == "step1":
+            if which in ("step1", "step3"):
                 theme_widgets.button(btn, "toggle", "padding:2px 10px;font-size:10px;")
                 btn.setStyleSheet(btn.styleSheet() + "QPushButton:checked{font-weight:bold;}")
             else:
@@ -2143,7 +2144,7 @@ class MainWindow(QMainWindow):
             btn = QPushButton("Exclusions")
             btn.setCheckable(True)
             btn.setChecked(True)
-            if which == "step1":
+            if which in ("step1", "step3"):
                 theme_widgets.button(btn, "toggle", "padding:2px 10px;font-size:10px;")
                 btn.setStyleSheet(btn.styleSheet() + "QPushButton:checked{font-weight:bold;}")
             else:
@@ -9260,6 +9261,9 @@ class MainWindow(QMainWindow):
             if title:
                 step, _, caption = str(title).partition(" — ")
                 label.setText(theme_widgets.step_title_html(step, caption) if caption else str(title))
+        from .batch_step4_dialog import BatchStep4Dialog
+        for dialog in self.findChildren(BatchStep4Dialog):
+            dialog.refresh_theme()
         QtCore.QSettings("Block01", "Block01").setValue(theme.SETTINGS_KEY, name)
 
     def _update_busy_reason(self):

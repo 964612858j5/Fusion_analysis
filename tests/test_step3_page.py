@@ -58,14 +58,16 @@ def _window(app, tmp_path):
 # ── the page ──────────────────────────────────────────────────────────
 
 def test_the_page_is_step1_s_channels_frame_and_a_viewer_slot(app, tmp_path):
-    from block01.ui.step1_button_styles import MODE_BUTTON_QSS
     from block01.ui.step3_page import VIEWER_PENDING_TEXT
     from block01.ui.widgets.channel_dock import template as channel_template
     w, _saves = _window(app, tmp_path)
     try:
         page = w._step3
         boxes = [b for b in page.findChildren(QtWidgets.QGroupBox) if b.title() == "Channels"]
-        assert len(boxes) == 1 and boxes[0].styleSheet() == channel_template.frame_qss()
+        assert len(boxes) == 1 and boxes[0].property("ds") == "channel_frame"
+        expected = QtWidgets.QGroupBox()
+        channel_template.apply_frame_style(expected)
+        assert boxes[0].styleSheet() == expected.styleSheet()
         texts = {b.text() for b in page.findChildren(QtWidgets.QPushButton)}
         assert {"Intensity…", "Reset weights", "Load weights", "Overlay", "Fusion",
                 "Tissue Navigator"} <= texts
@@ -73,7 +75,8 @@ def test_the_page_is_step1_s_channels_frame_and_a_viewer_slot(app, tmp_path):
         assert w._step3_cb_all.text() == "Show all"
         # Step1's style sources
         assert w._step3_cb_all.styleSheet() == w._step0._cb_all.styleSheet()
-        assert w._btn_step3_mode_fusion.styleSheet() == MODE_BUTTON_QSS
+        assert w._btn_step3_mode_fusion.property("ds") == "toggle"
+        assert w._btn_step3_mode_fusion.styleSheet() == w._btn_mode_fusion.styleSheet()
         assert page.viewer_notice().text() == VIEWER_PENDING_TEXT
         # nothing of the old page
         assert not page.findChildren(QtWidgets.QTabWidget, "") or all(
@@ -88,6 +91,90 @@ def test_the_page_is_step1_s_channels_frame_and_a_viewer_slot(app, tmp_path):
         assert not row.spin.isHidden() and row.spin.isEnabled()
     finally:
         ds._close(w)
+
+
+def test_step3_channels_follow_theme_and_preserve_dark_background(app, tmp_path):
+    from block01.qt import QtGui
+    from block01.ui import theme
+    theme.apply(app, "dark")
+    w, _ = _window(app, tmp_path)
+    cold = None
+    try:
+        ds._in(w, 3)
+        box = next(b for b in w._step3.findChildren(QtWidgets.QGroupBox)
+                   if b.title() == "Channels")
+        buttons = {b.text(): b for b in box.findChildren(QtWidgets.QPushButton)}
+        dock = w._channel_dock
+        app.processEvents()
+        for button in (buttons["Reset weights"], buttons["Load weights"]):
+            assert button.palette().color(QtGui.QPalette.Button).name() == "#1c1c1c"
+            assert button.grab().toImage().pixelColor(4, 4).name() == "#1c1c1c"
+        assert dock.palette().color(QtGui.QPalette.Window).name() == "#1c1c1c"
+        channel_list = dock.findChild(QtWidgets.QListWidget)
+        assert channel_list.palette().color(QtGui.QPalette.Base).name() == "#1c1c1c"
+        fields = (dock.search, dock.row("CD3").spin)
+        def field_pixels():
+            return tuple(field.grab().toImage().pixelColor(5, 5).name()
+                         for field in fields)
+        assert field_pixels() == ("#1c1c1c", "#1c1c1c")
+        dark_size = buttons["Reset weights"].sizeHint()
+        theme.apply(app, "light")
+        app.processEvents()
+        light_pixels = field_pixels()
+        live = box.palette().color(QtGui.QPalette.WindowText).name()
+        (tmp_path / "cold").mkdir()
+        cold, _ = _window(app, tmp_path / "cold")
+        ds._in(cold, 3)
+        cold_fields = (cold._channel_dock.search, cold._channel_dock.row("CD3").spin)
+        assert light_pixels == tuple(field.grab().toImage().pixelColor(5, 5).name()
+                                     for field in cold_fields)
+        cold_box = next(b for b in cold._step3.findChildren(QtWidgets.QGroupBox)
+                        if b.title() == "Channels")
+        cold_box.ensurePolished()
+        assert live == cold_box.palette().color(QtGui.QPalette.WindowText).name() == "#4176e6"
+        theme.apply(app, "dark")
+        app.processEvents()
+        assert field_pixels() == ("#1c1c1c", "#1c1c1c")
+        assert buttons["Reset weights"].sizeHint() == dark_size
+    finally:
+        if cold is not None:
+            ds._close(cold)
+        ds._close(w)
+        theme.apply(app, "dark")
+
+
+def test_step0_workspace_editing_tag_keeps_baseline_contrast(app, tmp_path):
+    from block01.qt import QtCore, QtGui
+    from block01.ui import theme
+    from test_step3_step4_g3_theme import contrast
+    theme.apply(app, "light")
+    w, _ = _window(app, tmp_path)
+    seen = []
+    class Workspace:
+        def label(self):
+            return "Synthetic workspace"
+    def inspect_dialog():
+        dialog = app.activeModalWidget()
+        listing = dialog.findChild(QtWidgets.QListWidget)
+        image = listing.viewport().grab().toImage()
+        # The selected tag is actually painted in the baseline's gold; count
+        # antialiased pixels close to that colour as well as solid ones.
+        gold = QtGui.QColor("#e5c07b")
+        pixels = [image.pixelColor(x, y) for y in range(image.height())
+                  for x in range(image.width())]
+        seen.append((any(abs(c.red()-gold.red()) < 8 and
+                         abs(c.green()-gold.green()) < 8 and
+                         abs(c.blue()-gold.blue()) < 8 for c in pixels),
+                     contrast(gold, listing.palette().color(QtGui.QPalette.Highlight))))
+        dialog.reject()
+    try:
+        QtCore.QTimer.singleShot(0, inspect_dialog)
+        w._step0._choose_workspace([(Workspace(), None, "editing")])
+        assert seen and seen[0][0]
+        assert seen[0][1] >= 2.45
+    finally:
+        ds._close(w)
+        theme.apply(app, "dark")
 
 
 def test_show_all_is_step1_s_sweep(app, tmp_path):

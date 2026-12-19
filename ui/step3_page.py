@@ -23,6 +23,7 @@ from ..qt.QtWidgets import (
 )
 
 from .step_frame import StepFrame
+from .widgets.channel_dock import template as channel_template
 
 #: The viewer slot's notice when the whole-slide viewer is closed without a
 #: failure: the dataset moved (`_close_step3_viewer`); the next Step3 entry
@@ -45,7 +46,7 @@ class Step3Page(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     # ── built once, by the window ─────────────────────────────────────
-    def assemble(self, *, title_bar, metrics, free_tab_bar, frame_qss,
+    def assemble(self, *, title_bar, metrics, free_tab_bar,
                  header_widgets, header_margins, header_spacing,
                  weight_widgets, mode_widgets, mask_widgets=(), mask_hint=None,
                  corner_widget=None):
@@ -53,8 +54,7 @@ class Step3Page(QWidget):
 
         `title_bar` is Step1's kind of bar (name + Tissue Navigator);
         `metrics` / `free_tab_bar` are the page frame's (block A1b S1: the
-        same frame, so the same geometry, as Step1's page); `frame_qss` is the
-        `Channels` frame's; the widget lists are Step1's controls, already
+        same frame, so the same geometry, as Step1's page); the widget lists are Step1's controls, already
         connected to Step1's actions. `mask_widgets` and `mask_hint` open
         the viewer's top row (block 4c; the patch strip first, plan step 3);
         the hint takes the spare width. `corner_widget` (the run drop-down)
@@ -74,12 +74,12 @@ class Step3Page(QWidget):
         # then the dock's list (mounted at the end by the window).
         left = QWidget()
         left.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        left.setStyleSheet("background:#1c1c1c;")
+        left.setProperty("ds", "g3_channels")
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(0, 3, 0, 0)
         left_lay.setSpacing(4)
         box = QtWidgets.QGroupBox("Channels")
-        box.setStyleSheet(frame_qss)
+        channel_template.apply_frame_style(box)
         box_lay = QVBoxLayout(box)
         box_lay.setContentsMargins(4, 4, 4, 4)
         box_lay.setSpacing(4)
@@ -92,7 +92,7 @@ class Step3Page(QWidget):
         box_lay.addLayout(header)
         rule = QtWidgets.QFrame()
         rule.setFrameShape(QtWidgets.QFrame.HLine)
-        rule.setStyleSheet("color:#333;")
+        rule.setProperty("ds", "g3_rule")
         box_lay.addWidget(rule)
         weights = QHBoxLayout()
         weights.setSpacing(4)

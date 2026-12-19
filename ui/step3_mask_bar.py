@@ -12,7 +12,6 @@ Controls only: this module reads no file and decides nothing.
 from ..qt import QtCore, QtGui, QtWidgets
 from ..qt.QtCore import Qt, Signal
 
-from .step1_button_styles import MODE_BUTTON_QSS
 from .step3_label_binding import CELL, DEFAULT_STYLES, NUCLEUS
 
 LABELS = {CELL: "Cell mask", NUCLEUS: "Nucleus mask"}
@@ -106,10 +105,7 @@ class _TaggedItemDelegate(QtWidgets.QStyledItemDelegate):
 PRESET_COLOURS = ((0.0, 1.0, 0.0), (0.0, 0.8, 1.0), (1.0, 1.0, 0.0), (1.0, 0.0, 1.0),
                   (1.0, 0.6, 0.0), (1.0, 0.3, 0.3), (1.0, 1.0, 1.0))
 from .theme import widgets as _theme_widgets  # noqa: E402
-_TK = _theme_widgets.t()
-_PANEL_QSS = (f"QFrame{{background:{_TK['layer1']};color:{_TK['text2']};}}"
-              f"QLabel{{color:{_TK['text3']};font-size:10px;}}"
-              f"QCheckBox,QRadioButton{{color:{_TK['text2']};font-size:10px;}}")
+
 
 
 def _qcolor(rgb):
@@ -140,7 +136,8 @@ class MaskPanel(QtWidgets.QFrame):
         #: answers directly instead of opening a modal box.
         self.pick_custom_colour = lambda initial: QtWidgets.QColorDialog.getColor(
             initial, self, f"{LABELS[kind]} colour")
-        self.setStyleSheet(_PANEL_QSS)
+        self.setProperty("ds", "g3_mask_panel")
+        self.setStyleSheet("QLabel,QCheckBox,QRadioButton{font-size:10px;}")
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
@@ -157,7 +154,8 @@ class MaskPanel(QtWidgets.QFrame):
             colours.addWidget(btn)
             self.swatches.append((rgb, btn))
         self.custom = QtWidgets.QPushButton("Custom…")
-        self.custom.setStyleSheet(MODE_BUTTON_QSS)
+        _theme_widgets.button(self.custom, "toggle", "padding:2px 10px;font-size:10px;")
+        self.custom.setStyleSheet(self.custom.styleSheet() + "QPushButton:checked{font-weight:bold;}")
         self.custom.clicked.connect(self._custom_colour)
         colours.addWidget(self.custom)
         colours.addStretch()
@@ -247,7 +245,8 @@ class ElidedLabel(QtWidgets.QLabel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._full = ""
-        self.setStyleSheet("color:#e5c07b;font-size:10px;")
+        self.setProperty("ds", "g3_tag")
+        self.setStyleSheet("font-size:10px;")
         self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
 
     def set_full_text(self, text):

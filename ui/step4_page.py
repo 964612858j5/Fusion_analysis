@@ -27,8 +27,6 @@ from ..workers.feature_extract_worker import (
 # ══════════════════════════════════════════════════════════════════════
 
 
-#: the theme's colours for status and hint text (docs/v17_desktop_ui_plan.md §10)
-_TK = theme_widgets.t()
 
 class Step4Page(QWidget):
 
@@ -308,9 +306,8 @@ class Step4Page(QWidget):
 
         def _box(label, color):
             b = QGroupBox(label)
-            b.setStyleSheet(theme_widgets.panel_box_qss(
-                color, geometry="border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;",
-                title=""))
+            b.setProperty("ds", "g2_panel_" + color.lstrip("#"))
+            b.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
             return b
 
         def _file_row(parent_lay, label, placeholder, btn_slot):
@@ -347,17 +344,20 @@ class Step4Page(QWidget):
         slide_row = QHBoxLayout()
         slide_row.addWidget(QLabel('Slide:'))
         self._slide_lbl = QLabel('—')
-        self._slide_lbl.setStyleSheet(f'color:{_TK["text2"]};font-size:11px;')
+        self._slide_lbl.setProperty("ds", "g3_text2")
+        self._slide_lbl.setStyleSheet('font-size:11px;')
         self._slide_lbl.setToolTip("The run's own slide: intensities are read from it, and "
                                    "from Step 0's saved correction for corrected channels")
         slide_row.addWidget(self._slide_lbl, stretch=1)
         il.addLayout(slide_row)
         self._source_lbl = QLabel('')
-        self._source_lbl.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        self._source_lbl.setProperty("ds", "g3_text3")
+        self._source_lbl.setStyleSheet('font-size:10px;')
         il.addWidget(self._source_lbl)
         self._reason_lbl = QLabel('Choose a Step 2 result (its run folder).')
         self._reason_lbl.setWordWrap(True)
-        self._reason_lbl.setStyleSheet(f'color:{_TK["danger"]};font-size:11px;')
+        self._reason_lbl.setProperty("ds", "g3_danger")
+        self._reason_lbl.setStyleSheet('font-size:11px;')
         il.addWidget(self._reason_lbl)
         root.addWidget(inp)
 
@@ -375,7 +375,8 @@ class Step4Page(QWidget):
             arrow.setCheckable(True)
             arrow.setChecked(True)
             name = QLabel(title)
-            name.setStyleSheet('font-size:11px;font-weight:bold;color:#ddd;')
+            name.setProperty('ds', 'g3_group')
+            name.setStyleSheet('font-size:11px;font-weight:bold;')
             head.addWidget(arrow)
             head.addWidget(name)
             head.addStretch()
@@ -415,7 +416,8 @@ class Step4Page(QWidget):
         dl.setContentsMargins(24, 0, 0, 4)
         drow = QHBoxLayout()
         dlab = QLabel('Distribution (slow):')
-        dlab.setStyleSheet('font-size:11px;color:#ccc;')
+        dlab.setProperty('ds', 'g3_dist')
+        dlab.setStyleSheet('font-size:11px;')
         drow.addWidget(dlab)
         self._dist_checks = _checks(drow, [
             ('median', 'Median', False), ('p90', 'P90', False), ('p95', 'P95', False),
@@ -459,7 +461,8 @@ class Step4Page(QWidget):
             cb.setToolTip('Always computed / written')
         self._risk_lbl = QLabel('')
         self._risk_lbl.setWordWrap(True)
-        self._risk_lbl.setStyleSheet(f'color:{_TK["warning"]};font-size:11px;')
+        self._risk_lbl.setProperty("ds", "g3_warning")
+        self._risk_lbl.setStyleSheet('font-size:11px;')
         self._risk_lbl.setVisible(False)
         sl.addWidget(self._risk_lbl)
         root.addWidget(scope)
@@ -483,7 +486,8 @@ class Step4Page(QWidget):
         ol.addLayout(prefix_row)
 
         self._prefix_info = QLabel('')
-        self._prefix_info.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        self._prefix_info.setProperty("ds", "g3_text3")
+        self._prefix_info.setStyleSheet('font-size:10px;')
         ol.addWidget(self._prefix_info)
         self._prefix_edit.textChanged.connect(lambda _t: self._update_scope())
         root.addWidget(out)
@@ -491,22 +495,21 @@ class Step4Page(QWidget):
         # ── Progress ──────────────────────────────────────────────────
         self._prog_bar = QProgressBar()
         self._prog_bar.setRange(0, 100)
-        self._prog_bar.setStyleSheet(
-            'QProgressBar{border:1px solid #444;border-radius:3px;'
-            'text-align:center;color:#fff;height:18px;}'
-            'QProgressBar::chunk{background:#2a5;border-radius:3px;}'
-        )
+        self._prog_bar.setProperty('ds', 'g2_progress_bar')
+        self._prog_bar.setStyleSheet('QProgressBar{border-width:1px;border-style:solid;border-radius:3px;text-align:center;height:18px;}QProgressBar::chunk{border-radius:3px;}')
         root.addWidget(self._prog_bar)
 
         self._prog_lbl = QLabel('—')
-        self._prog_lbl.setStyleSheet(f'color:{_TK["text2"]};font-size:11px;padding:2px;')
+        self._prog_lbl.setProperty("ds", "g3_text2")
+        self._prog_lbl.setStyleSheet('font-size:11px;padding:2px;')
         self._prog_lbl.setWordWrap(True)
         root.addWidget(self._prog_lbl)
 
         # Block A6 (user ruling 2026-10-02, option b): a run handed over
         # while this page computes is opened when the extraction ends.
         self._pending_lbl = QLabel('')
-        self._pending_lbl.setStyleSheet(f'color:{_TK["warning"]};font-size:10px;padding:2px;')
+        self._pending_lbl.setProperty("ds", "g3_warning")
+        self._pending_lbl.setStyleSheet('font-size:10px;padding:2px;')
         self._pending_lbl.setWordWrap(True)
         self._pending_lbl.setVisible(False)
         root.addWidget(self._pending_lbl)
@@ -560,7 +563,8 @@ class Step4Page(QWidget):
         title_bar = self._title_bar_in
         if title_bar is None:
             title_bar = QLabel('Step 4 — Cell Feature Extraction')
-            title_bar.setStyleSheet('font-size:12px;font-weight:bold;color:#eee;'
+            title_bar.setProperty('ds', 'g3_title')
+            title_bar.setStyleSheet('font-size:12px;font-weight:bold;'
                                     'padding:4px 8px;')
         metrics = self._frame_metrics_in
         if metrics is None:

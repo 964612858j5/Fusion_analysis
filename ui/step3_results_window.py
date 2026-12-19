@@ -26,7 +26,6 @@ from ..qt import QtCore, QtGui, QtWidgets, is_checked
 from ..qt.QtCore import Qt, Signal
 
 from .theme import widgets as theme_widgets
-from .step1_button_styles import MODE_BUTTON_QSS
 from .step1_presegmentation.mask_layers import PALETTE
 from .step1_presegmentation.method_blocks import block_frame_qss
 from .step3_label_binding import CELL, DEFAULT_STYLES, KINDS, NUCLEUS
@@ -35,11 +34,7 @@ from .widgets.away_hider import floating_on_top_hint
 
 TICK_LABELS = {CELL: "Cells", NUCLEUS: "Nuclei"}
 NO_RESULTS_TEXT = "No segmentation results for this slide — run Step2"
-_GREY = "color:#999;font-size:10px;"
-_WARN = "color:#ffd166;font-size:10px;"
 
-
-_TK = theme_widgets.t()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -91,13 +86,13 @@ class ResultRow(QtWidgets.QFrame):
             self.btn_delete = QtWidgets.QToolButton(self)
             self.btn_delete.setText("×")
             self.btn_delete.setToolTip("Delete this run and everything made from it")
-            self.btn_delete.setStyleSheet(
-                theme_widgets.button_qss("danger", "border:none;font-weight:bold;", "QToolButton"))
+            theme_widgets.button(self.btn_delete, "danger", "border:none;font-weight:bold;")
             top.addWidget(self.btn_delete)
         self.title = QtWidgets.QLabel(info.title, self)
         self.title.setWordWrap(True)
         self.title.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
-        self.title.setStyleSheet(f"font-weight:bold;font-size:11px;color:{_TK['text2']};")
+        self.title.setProperty("ds", "g3_text2")
+        self.title.setStyleSheet("font-weight:bold;font-size:11px;")
         top.addWidget(self.title, 1)
         self.btn_use = QtWidgets.QPushButton("Use", self)
         self.btn_use.setMinimumWidth(52)
@@ -118,7 +113,8 @@ class ResultRow(QtWidgets.QFrame):
         self.ticks, self.swatches = {}, {}
         for kind in KINDS:
             tick = QtWidgets.QCheckBox(TICK_LABELS[kind], self)
-            tick.setStyleSheet(f"font-size:10px;color:{_TK['text2']};")
+            tick.setProperty("ds", "g3_text2")
+            tick.setStyleSheet("font-size:10px;")
             tick.setEnabled(kind in info.has)
             why = dict(info.reasons).get(kind)
             if kind not in info.has and why:
@@ -134,7 +130,8 @@ class ResultRow(QtWidgets.QFrame):
         lay.addLayout(ctl)
         self.status = QtWidgets.QLabel("", self)
         self.status.setWordWrap(True)
-        self.status.setStyleSheet(_GREY)
+        self.status.setProperty("ds", "g3_grey")
+        self.status.setStyleSheet("font-size:10px;")
         self.status.setVisible(False)
         lay.addWidget(self.status)
         self.set_in_use(False)
@@ -146,7 +143,8 @@ class ResultRow(QtWidgets.QFrame):
 
     def set_status(self, text, warn=False):
         self.status.setText(str(text or ""))
-        self.status.setStyleSheet(_WARN if warn else _GREY)
+        from . import theme
+        theme.set_flag(self.status, "ds", "g3_warn" if warn else "g3_grey")
         self.status.setVisible(bool(text))
 
 
@@ -171,7 +169,7 @@ class Step3ResultsWindow(QtWidgets.QWidget):
         # the window's own background only: a bare QWidget rule here reached
         # every button inside and took away the theme's hover (plan §10)
         self.setObjectName("step3ResultsWindow")
-        self.setStyleSheet(f"QWidget#step3ResultsWindow{{background:{_TK['layer1']};}}")
+        self.setProperty("ds", "g3_results")
         self.resize(420, 520)
         #: per entry key, for the session: {"ticks": {kind: bool}, "styles": {kind: MaskStyle}}
         self._state = {}
@@ -184,7 +182,8 @@ class Step3ResultsWindow(QtWidgets.QWidget):
         lay.setSpacing(4)
         top = QtWidgets.QHBoxLayout()
         self.load_button = QtWidgets.QPushButton("Load…")
-        self.load_button.setStyleSheet(MODE_BUTTON_QSS)
+        theme_widgets.button(self.load_button, "toggle", "padding:2px 10px;font-size:10px;")
+        self.load_button.setStyleSheet(self.load_button.styleSheet() + "QPushButton:checked{font-weight:bold;}")
         self.load_button.setToolTip("Load a Step2 result made on this slide (its run folder), "
                                     "from any project")
         self.load_button.clicked.connect(self.load_requested.emit)
@@ -213,7 +212,8 @@ class Step3ResultsWindow(QtWidgets.QWidget):
         self.scroll.setWidget(self._rows_host)
         lay.addWidget(self.scroll, 1)
         self.empty = QtWidgets.QLabel(NO_RESULTS_TEXT, self)
-        self.empty.setStyleSheet(_GREY)
+        self.empty.setProperty("ds", "g3_grey")
+        self.empty.setStyleSheet("font-size:10px;")
         self.empty.setWordWrap(True)
         lay.addWidget(self.empty)
         self._show_all_state()

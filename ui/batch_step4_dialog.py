@@ -16,7 +16,7 @@ import glob
 import os
 
 from ..qt.QtCore import Qt
-from ..qt.QtGui import QColor
+from ..qt.QtGui import QColor, QBrush
 from ..qt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
     QTableWidget, QTableWidgetItem, QCheckBox, QWidget, QFileDialog,
@@ -334,7 +334,7 @@ class BatchStep4Dialog(QDialog):
             status_item = QTableWidgetItem(str(status))
             status_item.setFlags(status_item.flags() & ~Qt.ItemIsEditable)
             if "done" in status:
-                status_item.setBackground(_BG_DONE)
+                self._colour_cell(status_item, _BG_DONE, status=True)
             self.table.setItem(row, COL_STATUS, status_item)
         finally:
             self._loading = False
@@ -365,7 +365,7 @@ class BatchStep4Dialog(QDialog):
                 continue
             path = item.text()
             ok = bool(path) and path != _NOT_FOUND and os.path.exists(path)
-            item.setBackground(_BG_CLEAR if ok else _BG_BAD)
+            self._colour_cell(item, _BG_CLEAR if ok else _BG_BAD)
 
     def _validate_all(self):
         for row in range(self.table.rowCount()):
@@ -561,6 +561,38 @@ class BatchStep4Dialog(QDialog):
         self._current_worker = None
         super().reject()
 
+    def _colour_cell(self, item, background, *, status=False):
+        blocked = self.table.blockSignals(True)
+        try:
+            light = theme_widgets.t()["name"] == "light"
+            if light and status and background.alpha():
+                colors = {
+                    _BG_DONE.name(): ("#d9efdf", "#18552e"),
+                    _BG_RUNNING.name(): ("#fff0c2", "#654900"),
+                    _BG_BAD.name(): ("#f9dada", "#812626"),
+                    _BG_SKIP.name(): ("#e8eaed", "#42464a"),
+                }
+                bg, fg = colors[background.name()]
+                item.setBackground(QColor(bg))
+                item.setForeground(QBrush(QColor(fg)))
+            else:
+                item.setBackground(background)
+                item.setForeground(QBrush(QColor("#ffffff")) if light and background.alpha() else QBrush())
+        finally:
+            self.table.blockSignals(blocked)
+
+    def refresh_theme(self):
+        # Reapply only table presentation; keep the user's rows and values.
+        blocked = self.table.blockSignals(True)
+        try:
+            self._validate_all()
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, COL_STATUS)
+                if item is not None:
+                    self._set_status(row, item.text())
+        finally:
+            self.table.blockSignals(blocked)
+
     def _set_status(self, row, text):
         item = self.table.item(row, COL_STATUS)
         if item is None:
@@ -569,12 +601,12 @@ class BatchStep4Dialog(QDialog):
             self.table.setItem(row, COL_STATUS, item)
         item.setText(text)
         if "error" in text:
-            item.setBackground(_BG_BAD)
+            self._colour_cell(item, _BG_BAD, status=True)
         elif "skipped" in text:
-            item.setBackground(_BG_SKIP)
+            self._colour_cell(item, _BG_SKIP, status=True)
         elif "done" in text:
-            item.setBackground(_BG_DONE)
+            self._colour_cell(item, _BG_DONE, status=True)
         elif "running" in text:
-            item.setBackground(_BG_RUNNING)
+            self._colour_cell(item, _BG_RUNNING, status=True)
         else:
-            item.setBackground(_BG_CLEAR)
+            self._colour_cell(item, _BG_CLEAR, status=True)

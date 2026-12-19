@@ -79,6 +79,9 @@ def stylesheet(t):
         panel_rules.append(f'QGroupBox[ds="g2_panel_{role}"]{{border-color:{_rgba(active, 0.55 if t["name"] == "light" else 0.45)};color:{active};}}')
         panel_rules.append(f'QGroupBox[ds="g2_s15_{role}"]{{border-color:{active};color:{active};}}')
     panels = "\n".join(panel_rules)
+    g3_dark_fields = ('QWidget[ds="g3_channels"] QWidget#ChannelDockRoot QLineEdit, '
+                      'QWidget[ds="g3_channels"] QWidget#ChannelDockRoot QDoubleSpinBox '
+                      '{ background:#1c1c1c; }') if t['name'] == 'dark' else ''
     return f"""
 {panels}
 QPushButton:!flat {{ background:{t['layer2']}; color:{t['text2']}; border:1px solid {t['border']};
@@ -105,6 +108,26 @@ QLabel[ds="step"]:hover {{ color:{t['text2']}; background:{t['hover']}; }}
 QLabel[ds="step"][on="1"] {{ color:{t['text']}; font-weight:bold;
     background:{t['active']}; }}
 QLabel[ds="stepsep"] {{ color:{t['caption']}; background:transparent; }}
+QWidget[ds="g3_channels"] {{ background:{'#fff' if t['name'] == 'light' else '#1c1c1c'}; }}
+QWidget[ds="g3_channels"] QWidget#ChannelDockRoot {{ background:{t['layer1'] if t['name'] == 'light' else '#1c1c1c'}; }}
+QWidget[ds="g3_channels"] QListWidget[ds="channel_list"] {{ background:{t['layer1'] if t['name'] == 'light' else '#1c1c1c'}; }}
+QWidget[ds="g3_channels"] QPushButton[ds="panel"] {{ background:{t['layer2'] if t['name'] == 'light' else '#1c1c1c'}; }}
+{g3_dark_fields}
+QFrame[ds="g3_rule"] {{ color:{'#aaa' if t['name'] == 'light' else '#333'}; }}
+QWidget[ds="g3_results"] {{ background:{t['layer1']}; }}
+QFrame[ds="g3_mask_panel"] {{ background:{t['layer1']};color:{t['text2']}; }}
+QFrame[ds="g3_mask_panel"] QLabel {{ color:{t['text3']}; background:{t['layer1']}; }}
+QFrame[ds="g3_mask_panel"] QRadioButton {{ color:{t['text2']}; }}
+QLabel[ds="g3_text2"], QCheckBox[ds="g3_text2"] {{ color:{t['text2']}; }}
+QLabel[ds="g3_text3"] {{ color:{t['text3']}; }}
+QLabel[ds="g3_danger"] {{ color:{t['danger']}; }}
+QLabel[ds="g3_warning"] {{ color:{'#965300' if t['name'] == 'light' else t['warning']}; }}
+QLabel[ds="g3_grey"] {{ color:{'#61666b' if t['name'] == 'light' else '#999'}; }}
+QLabel[ds="g3_warn"] {{ color:{'#965300' if t['name'] == 'light' else '#ffd166'}; }}
+QLabel[ds="g3_tag"] {{ color:{'#805000' if t['name'] == 'light' else '#e5c07b'}; }}
+QLabel[ds="g3_group"] {{ color:{'#31363b' if t['name'] == 'light' else '#ddd'}; }}
+QLabel[ds="g3_dist"] {{ color:{'#31363b' if t['name'] == 'light' else '#ccc'}; }}
+QLabel[ds="g3_title"] {{ color:{'#31363b' if t['name'] == 'light' else '#eee'}; }}
 QLabel[ds="g2_heading"] {{ color:{'#31363b' if t['name'] == 'light' else '#eee'}; background:{'#f1f3f5' if t['name'] == 'light' else '#1a1a1a'}; }}
 QLabel[ds="g2_prompt"] {{ color:{'#31363b' if t['name'] == 'light' else '#eee'}; }}
 QLabel[ds="g2_metrics"] {{ color:{'#31363b' if t['name'] == 'light' else '#ddd'}; background:{'#f1f3f5' if t['name'] == 'light' else '#111'}; }}

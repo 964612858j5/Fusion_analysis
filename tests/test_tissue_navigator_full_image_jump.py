@@ -367,7 +367,7 @@ def test_with_no_drawing_mode_the_middle_button_pans(app):
 
 def test_no_drawing_mode_hides_both_tool_panels_and_says_so(app):
     panel = _panel(None)
-    assert panel._roi_ctrl.isHidden() and panel._patch_ctrl.isHidden()
+    assert panel._roi_ctrl.isHidden()
     assert panel.hint.isHidden()
 
 

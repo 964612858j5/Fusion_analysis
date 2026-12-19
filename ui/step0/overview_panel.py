@@ -1532,11 +1532,6 @@ class OverviewPanel(QWidget):
         # dataset is the panel's camera again) and by the double-click
         # reset (the user handing it back).
         self._thumbnail_camera_touched = False
-        self._mode_hint = (
-            "Left-drag = Draw ROI/Patch  |  Scroll-wheel/Middle-drag = Pan  "
-            "|  Scroll = Zoom  |  Double-click = Reset",
-            "caption")
-
         self._setup_ui()
         if not lazy:
             self._load_overview()
@@ -1560,14 +1555,15 @@ class OverviewPanel(QWidget):
         lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(3)
 
-        # ── Hint label ────────────────────────────────────────────────
-        self.hint = QLabel(
-            "Left-drag = Draw ROI/Patch  |  Scroll-wheel/Middle-drag = Pan  "
-            "|  Scroll = Zoom  |  Double-click = Reset"
-        )
+        # ── Notice label ──────────────────────────────────────────────
+        # Shows only notices (a refused ROI, a Save in progress, a read
+        # error). The usage instructions that used to sit here were removed
+        # (user ruling 2026-12-19).
+        self.hint = QLabel("")
         self.hint.setAlignment(Qt.AlignCenter)
         theme.role(self.hint, "caption")
         self.hint.setStyleSheet("font-size:10px;")
+        self.hint.hide()
         lay.addWidget(self.hint)
 
         # ── pyqtgraph canvas ──────────────────────────────────────────
@@ -1675,7 +1671,7 @@ class OverviewPanel(QWidget):
         sl_row = QHBoxLayout()
         for label, slot, role in [
             ("📂 Load ROIs",  self.load_rois,  "panel"),
-            ("✕ Clear ROIs", self.clear_rois, "danger"),
+            # "✕ Clear ROIs" removed (user ruling 2026-12-19)
         ]:
             btn = QPushButton(label)
             theme_widgets.button(btn, role, "font-size:10px;padding:2px 5px;")
@@ -1686,16 +1682,8 @@ class OverviewPanel(QWidget):
         self._roi_ctrl.setVisible(False)
         lay.addWidget(self._roi_ctrl)
 
-        # ── Patch controls (shown in Patch mode) ─────────────────────
-        self._patch_ctrl = QWidget()
-        pc = QHBoxLayout(self._patch_ctrl)
-        pc.setContentsMargins(0, 0, 0, 0)
-        btn_clr_p = QPushButton("✕ Clear Patches")
-        theme_widgets.button(btn_clr_p, "danger", "font-size:11px;padding:2px;")
-        btn_clr_p.clicked.connect(self.clear_patches)
-        pc.addWidget(btn_clr_p)
-        pc.addStretch()
-        lay.addWidget(self._patch_ctrl)
+        # No Patch-mode control row: "Clear Patches" was removed (user
+        # ruling 2026-12-19); patches are deleted from the Patches list.
 
     # ── Overview loading ──────────────────────────────────────────────
 
@@ -2273,21 +2261,6 @@ class OverviewPanel(QWidget):
         # _btn_roi / _btn_patch 已从 OverviewPanel 移除，
         # 模式切换状态由 Step0Page 工具栏按钮负责，这里只更新内部状态和UI
         self._roi_ctrl.setVisible(mode == 'roi')
-        self._patch_ctrl.setVisible(mode == 'patch')
-        if mode == 'roi':
-            self._mode_hint = (
-                "Left-click = Add vertex (inside an existing ROI: jump there)  |  "
-                "Enter/Right-click = Close ROI  |  Z = Undo  |  D = Delete  "
-                "|  Scroll = Zoom  |  Middle-drag = Pan  |  Double-click = Reset",
-                "status_success")
-        elif mode is None:
-            self._mode_hint = ("", "")
-        else:
-            self._mode_hint = (
-                "Left-drag = Add Patch  |  Right-click = Delete last  |  Click a "
-                "patch's edge or label = Adjust it  "
-                "|  Scroll = Zoom  |  Right-drag = Pan  |  Double-click = Reset",
-                "caption")
         self._refresh_hint()
         # Abort any in-progress polygon when switching away
         if mode != 'roi' and self._cur_pts:
@@ -3156,23 +3129,12 @@ class OverviewPanel(QWidget):
         self.hint.show()
 
     def _refresh_hint(self):
-        """The hint says what the NEXT click will do -- so while a patch is
-        under adjustment it says that, and not what the mode button says."""
+        """Clear a notice. No usage instructions are shown (user ruling
+        2026-12-19), so with no notice the row is hidden."""
         if not hasattr(self, "hint"):
             return
-        idx = self._selected_patch_idx
-        if 0 <= idx < len(self._patches):
-            self.hint.setText(
-                f"Adjusting {self.patch_name(idx)} — drag = Move  |  handles = Resize  |  "
-                f"Del = Remove  |  click elsewhere to finish"
-            )
-            theme.role(self.hint, "status_warning")
-            self.hint.show()
-            return
-        text, role = getattr(self, "_mode_hint", ("", "caption"))
-        self.hint.setText(text)
-        theme.role(self.hint, role or "caption")
-        self.hint.setVisible(bool(text))
+        self.hint.setText("")
+        self.hint.hide()
 
     def _update_info(self):
         lines = []

@@ -128,16 +128,13 @@ def test_tissue_navigator_buttons_take_their_roles_and_keep_their_size(app, them
     panel = ovp.OverviewPanel(_Loader(), "DAPI", lazy=True)
     try:
         by_text = {b.text(): b for b in panel.findChildren(QtWidgets.QPushButton)}
-        want = {"📂 Load ROIs": ("panel", "#4d96ff"),
-                "✕ Clear ROIs": ("danger", "#c44")}
+        want = {"📂 Load ROIs": ("panel", "#4d96ff")}
+        assert "✕ Clear ROIs" not in by_text   # removed (user ruling 2026-12-19)
         for text, (role, old) in want.items():
             _is(by_text[text], role, "font-size:10px;padding:2px 5px;")
             _same_size(by_text[text], f"QPushButton{{color:{old};font-size:10px;"
                                       f"border:1px solid {old};border-radius:3px;padding:2px 5px;}}")
-        clr = by_text["✕ Clear Patches"]
-        _is(clr, "danger", "font-size:11px;padding:2px;")
-        _same_size(clr, "QPushButton{color:#c44;font-size:11px;border:1px solid #c44;"
-                        "border-radius:3px;padding:2px;}")
+        assert "✕ Clear Patches" not in by_text   # removed (user ruling 2026-12-19)
     finally:
         panel.close()
 

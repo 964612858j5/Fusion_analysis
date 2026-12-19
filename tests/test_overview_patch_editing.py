@@ -298,16 +298,17 @@ def test_entering_the_adjust_state_changes_no_patch(app):
     assert seen == [], "selection is a view state, not an edit"
 
 
-def test_the_hint_says_which_patch_is_being_adjusted(app):
+def test_adjusting_a_patch_shows_no_usage_line(app):
+    """Usage instructions were removed (user ruling 2026-12-19)."""
     panel = _panel()
     panel.add_patch_rect(*P1)
-    mode_hint = panel.hint.text()
 
     panel._select_patch_artist(0)
-    assert "Adjusting P1" in panel.hint.text()
+    assert panel.is_adjusting_patch()
+    assert panel.hint.text() == "" and panel.hint.isHidden()
 
     panel._select_patch_artist(-1)
-    assert panel.hint.text() == mode_hint
+    assert panel.hint.text() == "" and panel.hint.isHidden()
 
 
 # ── 3. leaving the adjust state ──────────────────────────────────────────

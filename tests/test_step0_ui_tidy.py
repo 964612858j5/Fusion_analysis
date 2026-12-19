@@ -151,15 +151,18 @@ def test_notice_clears_after_successful_roi_and_patch(app):
         panel.close()
 
 
-def test_default_patch_hint_survives_first_load(app):
+def test_no_usage_instructions_after_first_load(app):
+    """Usage instructions were removed (user ruling 2026-12-19)."""
     from test_tissue_navigator_popup import _shown_popup, _load_overview
     popup = _shown_popup(app)
     try:
         panel = popup.overview
         assert panel._mode == 'patch'
         _load_overview(app, panel)
-        assert panel.hint.isVisible()
-        assert 'Left-drag' in panel.hint.text()
+        assert not panel.hint.isVisible()
+        assert panel.hint.text() == ''
+        panel._set_mode('roi')
+        assert not panel.hint.isVisible() and 'Enter' not in panel.hint.text()
     finally:
         popup.close()
 
@@ -194,18 +197,18 @@ def test_save_unlock_and_patch_removal_restore_hint(app):
         page._roi_list.itemDoubleClicked.emit(page._roi_list.item(0))
         assert 'ROI rename is unavailable' in panel.hint.text()
         page._set_save_enabled(True)
-        assert 'Left-drag' in panel.hint.text()
+        assert panel.hint.text() == '' and panel.hint.isHidden()
 
         panel._show_notice('old rejection')
         panel._remove_last_patch()
         assert not panel._patches
-        assert 'Left-drag' in panel.hint.text()
+        assert panel.hint.text() == '' and panel.hint.isHidden()
 
         panel._add_patch(100, 200, 100, 200, 10, 20, 10, 20, None)
         panel._show_notice('old rejection')
         panel.clear_patches()
         assert not panel._patches
-        assert 'Left-drag' in panel.hint.text()
+        assert panel.hint.text() == '' and panel.hint.isHidden()
     finally:
         page.close()
 

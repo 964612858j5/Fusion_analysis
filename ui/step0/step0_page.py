@@ -1755,7 +1755,7 @@ class Step0Page(QWidget):
             label = FULL_IMAGE_SOURCE_LABELS[source]
             btn_m = QPushButton(label)
             btn_m.setCheckable(True)
-            theme_widgets.button(btn_m, "seg", "border-left-width:0px;padding:2px 10px;font-size:10px;border-radius:0px;")
+            theme_widgets.button(btn_m, "seg", "padding:2px 10px;padding-left:9px;font-size:10px;border-radius:0px;")
             btn_m.setStyleSheet(btn_m.styleSheet() + "QPushButton:checked{font-weight:bold;}")
             btn_m.setToolTip(FULL_IMAGE_SOURCE_TIPS[source])
             btn_m.clicked.connect(

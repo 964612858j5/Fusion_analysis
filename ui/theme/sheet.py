@@ -84,6 +84,7 @@ def stylesheet(t):
                       '{ background:#1c1c1c; }') if t['name'] == 'dark' else ''
     return f"""
 {panels}
+QPushButton[ds="patch_color"][roi_current="1"]:checked {{ border-color:{'#111111' if t['name'] == 'light' else '#ffffff'}; }}
 QPushButton:!flat {{ background:{t['layer2']}; color:{t['text2']}; border:1px solid {t['border']};
     border-radius:{r_sm}px; padding:3px 10px; }}
 QPushButton:!flat:hover {{ background:{t['layer3']}; color:{t['text']}; }}

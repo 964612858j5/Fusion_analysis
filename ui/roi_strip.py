@@ -91,7 +91,9 @@ class RoiStrip(_StripHolder):
                 button.setProperty("ds", "patch_color")
                 qss = patch_button_qss(roi.get('color') or '#61afef')
                 if i == active:
-                    qss += 'QPushButton:checked{border:2px solid #111111;}'
+                    button.setProperty("roi_current", "1")
+                    qss = qss.replace(f'border:1px solid {roi.get("color") or "#61afef"};',
+                                      'border-width:2px;border-style:solid;')
                 button.setStyleSheet(qss)
                 button.setChecked(enabled[i])
                 button.clicked.connect(lambda _=False, idx=i: self.chosen.emit(idx))

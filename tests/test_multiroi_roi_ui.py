@@ -36,7 +36,7 @@ def test_step0_blocks_follow_click_rules_and_outline(app, tmp_path, monkeypatch)
         assert all(b.isCheckable() and (b.width(), b.height()) == (42, 22) for b in strip.buttons)
         assert not any(b.text() == '×' for b in strip.findChildren(QtWidgets.QPushButton))
         assert all(b.isChecked() for b in strip.buttons)
-        assert 'border:2px solid #111111' in strip.buttons[0].styleSheet()
+        assert strip.buttons[0].property('roi_current') == '1'
         assert '#61afef' in strip.buttons[0].styleSheet()
         ids = [w._roi_id(r) for r in rois]
         assert w._step0_active_roi_id == ids[0]

@@ -54,9 +54,8 @@ class ResultGridPanel(QWidget):
         hdr = QHBoxLayout()
         self.phase_lbl = QLabel("③ Search Results (click column header to select params)")
         self.phase_lbl.setAlignment(Qt.AlignCenter)
-        self.phase_lbl.setStyleSheet(
-            "font-weight:bold;font-size:13px;color:#ddd;"
-        )
+        self.phase_lbl.setProperty("ds", "g2_ddd")
+        self.phase_lbl.setStyleSheet("font-weight:bold;font-size:13px;")
         hdr.addWidget(self.phase_lbl, stretch=1)
 
         hdr.addWidget(QLabel("Alpha:"))
@@ -68,7 +67,8 @@ class ResultGridPanel(QWidget):
         hdr.addWidget(self.alpha_slider)
         self.alpha_lbl = QLabel(f"{self._alpha}%")
         self.alpha_lbl.setFixedWidth(34)
-        self.alpha_lbl.setStyleSheet("color:#aaa;font-size:10px;")
+        self.alpha_lbl.setProperty("ds", "g2_aaa")
+        self.alpha_lbl.setStyleSheet("font-size:10px;")
         hdr.addWidget(self.alpha_lbl)
 
         self.chk_outline = QCheckBox("Outline")
@@ -88,13 +88,8 @@ class ResultGridPanel(QWidget):
 
         self.btn_fullscreen = QPushButton("⛶ Fullscreen View")
         self.btn_fullscreen.setEnabled(False)
-        self.btn_fullscreen.setStyleSheet(
-            "QPushButton{background:#335;color:#8cf;"
-            "border:1px solid #8cf;border-radius:3px;"
-            "font-size:11px;padding:3px 8px;}"
-            "QPushButton:hover{background:#446;}"
-            "QPushButton:disabled{background:#222;color:#444;}"
-        )
+        self.btn_fullscreen.setProperty("ds", "g2_fullscreen")
+        self.btn_fullscreen.setStyleSheet("QPushButton{border-width:1px;border-style:solid;border-radius:3px;font-size:11px;padding:3px 8px;}")
         self.btn_fullscreen.clicked.connect(self._open_fullscreen)
         hdr.addWidget(self.btn_fullscreen)
         lay.addLayout(hdr)
@@ -113,10 +108,8 @@ class ResultGridPanel(QWidget):
 
         self.sel_lbl = QLabel("Not selected")
         self.sel_lbl.setAlignment(Qt.AlignCenter)
-        self.sel_lbl.setStyleSheet(
-            "color:#4af;font-size:11px;padding:3px;"
-            "border:1px solid #4af;border-radius:3px;"
-        )
+        self.sel_lbl.setProperty("ds", "g2_selection")
+        self.sel_lbl.setStyleSheet("font-size:11px;padding:3px;border-width:1px;border-style:solid;border-radius:3px;")
         lay.addWidget(self.sel_lbl)
 
     def setup_grid(self, n_patches, param_list, phase_desc):
@@ -153,21 +146,15 @@ class ResultGridPanel(QWidget):
             lbl.setAlignment(Qt.AlignCenter)
             lbl.setWordWrap(True)
             lbl.setFixedWidth(W + 4)
-            lbl.setStyleSheet(
-                "font-size:10px;color:#ccc;padding:2px;"
-                "border:1px solid #444;border-radius:3px;"
-            )
+            lbl.setProperty("ds", "g2_grid_header")
+            lbl.setStyleSheet("font-size:10px;padding:2px;border-width:1px;border-style:solid;border-radius:3px;")
             self.grid_lay.addWidget(lbl, 0, col + 1)
 
             # Select button (last row)
             btn = QPushButton("Select")
             btn.setFixedWidth(W + 4)
-            btn.setStyleSheet(
-                "QPushButton{background:#333;color:#aaa;"
-                "border:1px solid #555;border-radius:3px;"
-                "font-size:11px;padding:2px;}"
-                "QPushButton:hover{background:#445;color:#fff;}"
-            )
+            btn.setProperty("ds", "g2_select")
+            btn.setStyleSheet("QPushButton{border-width:1px;border-style:solid;border-radius:3px;font-size:11px;padding:2px;}")
             btn.clicked.connect(lambda _, c=col: self._select(c))
             self._col_btns.append(btn)
             self.grid_lay.addWidget(btn, n_patches + 1, col + 1)
@@ -295,19 +282,12 @@ class ResultGridPanel(QWidget):
         params = self._params[col]
         for i, btn in enumerate(self._col_btns):
             if i == col:
-                btn.setStyleSheet(
-                    "QPushButton{background:#246;color:#fff;"
-                    "border:2px solid #4af;border-radius:3px;"
-                    "font-size:11px;padding:2px;font-weight:bold;}"
-                )
+                btn.setProperty("ds", "g2_selected")
+                btn.setStyleSheet("QPushButton{border-width:2px;border-style:solid;border-radius:3px;font-size:11px;padding:2px;font-weight:bold;}")
                 btn.setText("✓ Selected")
             else:
-                btn.setStyleSheet(
-                    "QPushButton{background:#333;color:#aaa;"
-                    "border:1px solid #555;border-radius:3px;"
-                    "font-size:11px;padding:2px;}"
-                    "QPushButton:hover{background:#445;color:#fff;}"
-                )
+                btn.setProperty("ds", "g2_select")
+                btn.setStyleSheet("QPushButton{border-width:1px;border-style:solid;border-radius:3px;font-size:11px;padding:2px;}")
                 btn.setText("Select")
         self.sel_lbl.setText("Selected: " + self._pstr(params))
         self.param_selected.emit(params)
@@ -463,7 +443,8 @@ class ImageZoomDialog(QtWidgets.QDialog):
         bar.addWidget(self.alpha_slider)
         self.alpha_lbl = QLabel(f"{self._alpha}%")
         self.alpha_lbl.setFixedWidth(36)
-        self.alpha_lbl.setStyleSheet("color:#aaa;font-size:10px;")
+        self.alpha_lbl.setProperty("ds", "g2_aaa")
+        self.alpha_lbl.setStyleSheet("font-size:10px;")
         bar.addWidget(self.alpha_lbl)
 
         self.chk_outline = QCheckBox("Outline")
@@ -483,7 +464,8 @@ class ImageZoomDialog(QtWidgets.QDialog):
         bar.addStretch()
 
         hint = QLabel("Scroll=Zoom  Drag=Pan  Double-click=Reset")
-        hint.setStyleSheet("color:#555;font-size:10px;")
+        hint.setProperty("ds", "g2_hint")
+        hint.setStyleSheet("font-size:10px;")
         bar.addWidget(hint)
 
         btn_close = QPushButton("✕ Close")
@@ -642,7 +624,8 @@ class ResultViewWindow(QMainWindow):
         # ── Title bar ───────────────────────────────────────────────
         hdr = QHBoxLayout()
         ttl = QLabel(self._phase_desc)
-        ttl.setStyleSheet("font-size:14px;font-weight:bold;color:#eee;padding:2px;")
+        ttl.setProperty("ds", "g2_prompt")
+        ttl.setStyleSheet("font-size:14px;font-weight:bold;padding:2px;")
         hdr.addWidget(ttl, stretch=1)
 
         hdr.addWidget(QLabel("Alpha:"))
@@ -654,7 +637,8 @@ class ResultViewWindow(QMainWindow):
         hdr.addWidget(self.alpha_slider)
         self.alpha_lbl = QLabel(f"{self._alpha}%")
         self.alpha_lbl.setFixedWidth(36)
-        self.alpha_lbl.setStyleSheet("color:#aaa;font-size:10px;")
+        self.alpha_lbl.setProperty("ds", "g2_aaa")
+        self.alpha_lbl.setStyleSheet("font-size:10px;")
         hdr.addWidget(self.alpha_lbl)
 
         self.chk_outline = QCheckBox("Outline")
@@ -673,7 +657,8 @@ class ResultViewWindow(QMainWindow):
         hdr.addWidget(self.chk_dapi)
 
         hint = QLabel("Click image to zoom")
-        hint.setStyleSheet("color:#555;font-size:10px;")
+        hint.setProperty("ds", "g2_hint")
+        hint.setStyleSheet("font-size:10px;")
         hdr.addWidget(hint)
 
         btn_close = QPushButton("✕  Close")
@@ -689,9 +674,10 @@ class ResultViewWindow(QMainWindow):
         # ── Scrollable grid (pure QLabel — no pyqtgraph overhead) ───
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea{border:none;background:#0d0d0d;}")
+        scroll.setProperty("ds", "g2_grid_surface")
+        scroll.setStyleSheet("QScrollArea{border:none;}")
         grid_w = QWidget()
-        grid_w.setStyleSheet("background:#0d0d0d;")
+        grid_w.setProperty("ds", "g2_grid_surface")
         self._grid_lay = QtWidgets.QGridLayout(grid_w)
         self._grid_lay.setSpacing(8)
         scroll.setWidget(grid_w)
@@ -705,10 +691,8 @@ class ResultViewWindow(QMainWindow):
             lbl.setAlignment(Qt.AlignCenter)
             lbl.setWordWrap(True)
             lbl.setFixedWidth(W + 8)
-            lbl.setStyleSheet(
-                "font-size:11px;color:#ccc;padding:4px;"
-                "background:#1c1c1c;border:1px solid #444;border-radius:3px;"
-            )
+            lbl.setProperty("ds", "g2_grid_header_fill")
+            lbl.setStyleSheet("font-size:11px;padding:4px;border-width:1px;border-style:solid;border-radius:3px;")
             self._grid_lay.addWidget(lbl, 0, col + 1)
 
         # Rows: each patch

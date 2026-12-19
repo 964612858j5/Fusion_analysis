@@ -68,7 +68,6 @@ from .step_frame import FRAME_TAB_QSS, StepFrame, StepFrameMetrics, free_tab_bar
 
 
 #: the theme's colours for status and hint text (docs/v17_desktop_ui_plan.md §10)
-_TK = theme_widgets.t()
 
 class _CompactCombo(QComboBox):
     """Sized by a short minimum instead of its longest item (block L2): the
@@ -343,11 +342,11 @@ class Step2Page(QWidget):
         # The TMA cores over the overview (docs/f5_tma_display_plan.md part 2):
         # the switch, and the source of the last Save's cores (set by the
         # main window: the same as Step1's).
-        from .step1_button_styles import MODE_BUTTON_QSS
         self.btn_tma_cores = QPushButton("TMA cores")
         self.btn_tma_cores.setCheckable(True)
         self.btn_tma_cores.setChecked(True)
-        self.btn_tma_cores.setStyleSheet(MODE_BUTTON_QSS)
+        theme_widgets.button(self.btn_tma_cores, "toggle", "padding:2px 10px;font-size:10px;")
+        self.btn_tma_cores.setStyleSheet(self.btn_tma_cores.styleSheet() + "QPushButton:checked{font-weight:bold;}")
         self.btn_tma_cores.setToolTip("Show the TMA cores: green = analysed by this run, "
                                       "yellow = not analysed; during a run amber = being segmented, "
                                       "filled green = done, red = failed.\n"
@@ -359,7 +358,8 @@ class Step2Page(QWidget):
         self.btn_exclusions = QPushButton("Exclusions")
         self.btn_exclusions.setCheckable(True)
         self.btn_exclusions.setChecked(True)
-        self.btn_exclusions.setStyleSheet(MODE_BUTTON_QSS)
+        theme_widgets.button(self.btn_exclusions, "toggle", "padding:2px 10px;font-size:10px;")
+        self.btn_exclusions.setStyleSheet(self.btn_exclusions.styleSheet() + "QPushButton:checked{font-weight:bold;}")
         self.btn_exclusions.setToolTip("Show the Regions exclusions (blur, fold, ...), hatched: "
                                        "those of the run on screen, else of the last Regions Save.")
         self.btn_exclusions.setVisible(False)
@@ -382,7 +382,8 @@ class Step2Page(QWidget):
             self._exclusion_items, self.btn_exclusions.isChecked, to_view=self._ov_map)
 
         self._ov_status = QLabel('No zarr loaded')
-        self._ov_status.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        self._ov_status.setProperty("ds", "g2_text3")
+        self._ov_status.setStyleSheet('font-size:10px;')
         self._ov_status.setAlignment(Qt.AlignCenter)
         self._ov_status.setWordWrap(True)
         ll.addWidget(self._ov_status)
@@ -390,18 +391,16 @@ class Step2Page(QWidget):
         # Progress text
         ll.addWidget(self._lbl('Progress', bold=True))
         self._prog_lbl = QLabel('—')
-        self._prog_lbl.setStyleSheet(
-            'color:#ccc;font-size:11px;padding:4px;'
-            'background:#111;border-radius:3px;'
-        )
+        self._prog_lbl.setProperty('ds', 'g2_progress')
+        self._prog_lbl.setStyleSheet('font-size:11px;padding:4px;border-radius:3px;')
         self._prog_lbl.setWordWrap(True)
         ll.addWidget(self._prog_lbl)
         # Block A6 (user ruling 2026-10-02): a run started for another
         # workspace / dataset is still computing, or has just finished: said
         # here, with where it writes. Its numbers are never shown above.
         self._old_run_lbl = QLabel('')
-        self._old_run_lbl.setStyleSheet(
-            'color:#e5c07b;font-size:10px;padding:2px 4px;')
+        self._old_run_lbl.setProperty('ds', 'g2_old_warning')
+        self._old_run_lbl.setStyleSheet('font-size:10px;padding:2px 4px;')
         self._old_run_lbl.setWordWrap(True)
         self._old_run_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self._old_run_lbl.setVisible(False)
@@ -409,15 +408,13 @@ class Step2Page(QWidget):
 
         self._prog_bar = QProgressBar()
         self._prog_bar.setRange(0, 100)
-        self._prog_bar.setStyleSheet(
-            'QProgressBar{border:1px solid #444;border-radius:3px;'
-            'text-align:center;color:#fff;height:16px;}'
-            'QProgressBar::chunk{background:#2a5;border-radius:3px;}'
-        )
+        self._prog_bar.setProperty('ds', 'g2_progress_bar')
+        self._prog_bar.setStyleSheet('QProgressBar{border-width:1px;border-style:solid;border-radius:3px;text-align:center;height:16px;}QProgressBar::chunk{border-radius:3px;}')
         ll.addWidget(self._prog_bar)
 
         self._cells_lbl = QLabel('Total cells detected: —')
-        self._cells_lbl.setStyleSheet(f'color:{_TK["text3"]};font-size:11px;')
+        self._cells_lbl.setProperty("ds", "g2_text3")
+        self._cells_lbl.setStyleSheet('font-size:11px;')
         ll.addWidget(self._cells_lbl)
 
         # ── THE public Channels panel's host ──────────────────────────
@@ -447,7 +444,8 @@ class Step2Page(QWidget):
 
         # Data input
         inp_box = QGroupBox('Input Data')
-        inp_box.setStyleSheet(self._box_style('#61afef'))
+        inp_box.setProperty('ds', 'g2_panel_61afef')
+        inp_box.setStyleSheet(theme_widgets.neutral_box_qss(geometry='border-radius:5px;margin-top:16px;font-weight:bold;font-size:11px;'))
         inl = QVBoxLayout(inp_box)
 
         # Block RM (§5): the Step1 results (fuse runs) of the chain being
@@ -503,7 +501,8 @@ class Step2Page(QWidget):
         inl.addWidget(btn_load)
 
         self._zarr_info = QLabel('—')
-        self._zarr_info.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        self._zarr_info.setProperty("ds", "g2_text3")
+        self._zarr_info.setStyleSheet('font-size:10px;')
         self._zarr_info.setWordWrap(True)
         inl.addWidget(self._zarr_info)
         rl.addWidget(inp_box)
@@ -512,7 +511,8 @@ class Step2Page(QWidget):
 
         # Tile grid
         tile_box = QGroupBox('Tile Grid (for segmentation)')
-        tile_box.setStyleSheet(self._box_style('#e5c07b'))
+        tile_box.setProperty('ds', 'g2_panel_e5c07b')
+        tile_box.setStyleSheet(theme_widgets.neutral_box_qss(geometry='border-radius:5px;margin-top:16px;font-weight:bold;font-size:11px;'))
         til = QVBoxLayout(tile_box)
 
         self._auto_tile_strategy = QCheckBox('Auto tile strategy')
@@ -521,7 +521,8 @@ class Step2Page(QWidget):
         til.addWidget(self._auto_tile_strategy)
 
         self._tile_suggestion_lbl = QLabel('Suggested: —')
-        self._tile_suggestion_lbl.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        self._tile_suggestion_lbl.setProperty("ds", "g2_text3")
+        self._tile_suggestion_lbl.setStyleSheet('font-size:10px;')
         self._tile_suggestion_lbl.setWordWrap(True)
         til.addWidget(self._tile_suggestion_lbl)
 
@@ -577,18 +578,21 @@ class Step2Page(QWidget):
         self._skip_btn_row.setVisible(False)
         til.addWidget(self._skip_btn_row)
         self._skip_hint_lbl = QLabel('')
-        self._skip_hint_lbl.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        self._skip_hint_lbl.setProperty("ds", "g2_text3")
+        self._skip_hint_lbl.setStyleSheet('font-size:10px;')
         self._skip_hint_lbl.setWordWrap(True)
         self._skip_hint_lbl.setVisible(False)
         til.addWidget(self._skip_hint_lbl)
 
         self._tile_ram_lbl = QLabel('')
-        self._tile_ram_lbl.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        self._tile_ram_lbl.setProperty("ds", "g2_text3")
+        self._tile_ram_lbl.setStyleSheet('font-size:10px;')
         til.addWidget(self._tile_ram_lbl)
 
         # While a run computes: which grid shows its progress.
         self._run_grid_lbl = QLabel('')
-        self._run_grid_lbl.setStyleSheet(f'color:{_TK["warning"]};font-size:10px;')
+        self._run_grid_lbl.setProperty('ds', 'g2_run_warning')
+        self._run_grid_lbl.setStyleSheet('font-size:10px;')
         self._run_grid_lbl.setVisible(False)
         til.addWidget(self._run_grid_lbl)
 
@@ -602,7 +606,8 @@ class Step2Page(QWidget):
 
         # Segmentation params
         cp_box = QGroupBox('Segmentation Parameters')
-        cp_box.setStyleSheet(self._box_style('#c678dd'))
+        cp_box.setProperty('ds', 'g2_panel_c678dd')
+        cp_box.setStyleSheet(theme_widgets.neutral_box_qss(geometry='border-radius:5px;margin-top:16px;font-weight:bold;font-size:11px;'))
         cpl = QVBoxLayout(cp_box)
 
         def _param_row(label, widget):
@@ -641,8 +646,9 @@ class Step2Page(QWidget):
 
         self._resolved_param_edit = QtWidgets.QLineEdit()
         self._resolved_param_edit.setReadOnly(True)
+        self._resolved_param_edit.setProperty('ds', 'g2_resolved_path')
         self._resolved_param_edit.setPlaceholderText('Resolved parameter JSON path')
-        self._resolved_param_edit.setStyleSheet('font-size:10px;color:#aaa;')
+        self._resolved_param_edit.setStyleSheet('font-size:10px;')
         r, self._resolved_param_label, _ = _param_row('Resolved path:', self._resolved_param_edit)
         cpl.addLayout(r)
 
@@ -660,10 +666,8 @@ class Step2Page(QWidget):
 
         # Cellpose 4.0.1+: model_type is ignored — only cpsam is used
         self._cp_model_lbl = _ElidedLabel('cpsam  (Cellpose 4.0.1+: only model, model_type ignored)')
-        self._cp_model_lbl.setStyleSheet(
-            'color:#fa8;font-size:11px;padding:2px 4px;'
-            'background:#221;border-radius:3px;'
-        )
+        self._cp_model_lbl.setProperty('ds', 'g2_notice')
+        self._cp_model_lbl.setStyleSheet('font-size:11px;padding:2px 4px;border-radius:3px;')
         r, self._cp_model_label, _ = _param_row('Model:', self._cp_model_lbl)
         cpl.addLayout(r)
 
@@ -777,7 +781,8 @@ class Step2Page(QWidget):
             return w
 
         self._mesmer_section = QLabel('Mesmer parameters')
-        self._mesmer_section.setStyleSheet('color:#56b6c2;font-size:11px;font-weight:bold;padding-top:4px;')
+        self._mesmer_section.setProperty('ds', 'g2_teal')
+        self._mesmer_section.setStyleSheet('font-size:11px;font-weight:bold;padding-top:4px;')
         cpl.addWidget(self._mesmer_section)
         self._mesmer_widgets.append(self._mesmer_section)
         # The parameters Step1's table has for Mesmer (block M); the input and
@@ -803,7 +808,8 @@ class Step2Page(QWidget):
         self._mesmer_min_size.setRange(0, 100000)
         self._mesmer_min_size.setValue(0)
         self._method_hint = QLabel('')
-        self._method_hint.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        self._method_hint.setProperty("ds", "g2_text3")
+        self._method_hint.setStyleSheet('font-size:10px;')
         self._method_hint.setWordWrap(True)
         cpl.addWidget(self._method_hint)
 
@@ -813,7 +819,8 @@ class Step2Page(QWidget):
 
         # Output settings
         out_box = QGroupBox('Output')
-        out_box.setStyleSheet(self._box_style('#98c379'))
+        out_box.setProperty('ds', 'g2_panel_98c379')
+        out_box.setStyleSheet(theme_widgets.neutral_box_qss(geometry='border-radius:5px;margin-top:16px;font-weight:bold;font-size:11px;'))
         outl = QVBoxLayout(out_box)
 
         outr = QHBoxLayout()
@@ -832,7 +839,8 @@ class Step2Page(QWidget):
             'Global: global_mask.zarr | global_mask.ome.tiff | global_dapi.ome.tiff\n'
             'Per-tile: tile_masks/tile_r*_c*_dapi.ome.tiff | tile_r*_c*_raw_mask.ome.tiff'
         )
-        out_info.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        out_info.setProperty("ds", "g2_text3")
+        out_info.setStyleSheet('font-size:10px;')
         out_info.setWordWrap(True)      # block L2: fits the shared column
         outl.addWidget(out_info)
         rl.addWidget(out_box)
@@ -841,7 +849,8 @@ class Step2Page(QWidget):
         # Block L2 (user ruling 2026-09-25): a short title; the long one is its tooltip.
         rec_box = QGroupBox('Recovery from .npy')
         rec_box.setToolTip('Recovery Mode (merge from saved .npy files)')
-        rec_box.setStyleSheet(self._box_style('#e06c75'))
+        rec_box.setProperty('ds', 'g2_panel_e06c75')
+        rec_box.setStyleSheet(theme_widgets.neutral_box_qss(geometry='border-radius:5px;margin-top:16px;font-weight:bold;font-size:11px;'))
         rec_box.setCheckable(True)
         rec_box.setChecked(False)
         recl = QVBoxLayout(rec_box)
@@ -850,7 +859,8 @@ class Step2Page(QWidget):
             'Use this if a previous run saved tile masks to disk.\n'
             'Select the directory containing tile_r_c.npy files.'
         )
-        rec_info.setStyleSheet(f'color:{_TK["text3"]};font-size:10px;')
+        rec_info.setProperty("ds", "g2_text3")
+        rec_info.setStyleSheet('font-size:10px;')
         rec_info.setWordWrap(True)      # block L2: fits the shared column
         recl.addWidget(rec_info)
 
@@ -917,7 +927,8 @@ class Step2Page(QWidget):
         title_bar = self._title_bar_in
         if title_bar is None:
             title_bar = QLabel('Step 2 — Segmentation & Merge')
-            title_bar.setStyleSheet('font-size:12px;font-weight:bold;color:#eee;'
+            title_bar.setProperty('ds', 'g2_prompt')
+            title_bar.setStyleSheet('font-size:12px;font-weight:bold;'
                                     'padding:4px 8px;')
         metrics = self._frame_metrics_in
         if metrics is None:
@@ -959,17 +970,12 @@ class Step2Page(QWidget):
     def _lbl(text, bold=False):
         l = QLabel(text)
         l.setAlignment(Qt.AlignCenter)
-        s = 'font-size:12px;color:#ddd;background:#1a1a1a;padding:3px;'
+        l.setProperty('ds', 'g2_tile_label')
+        s = 'font-size:12px;padding:3px;'
         if bold:
             s += 'font-weight:bold;'
         l.setStyleSheet(s)
         return l
-
-    @staticmethod
-    def _box_style(color):
-        # margin-top + positioned ::title so the title sits in the border gap and
-        # is never occluded by the first body widget (styled-QGroupBox title bug).
-        return theme_widgets.panel_box_qss(color)
 
     # ── zarr loading ──────────────────────────────────────────────────
 

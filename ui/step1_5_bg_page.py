@@ -73,35 +73,33 @@ class Step15BackgroundCorrectionPage(QWidget):
 
         title = QLabel('Step 1.5 — Background Correction')
         title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet(
-            'font-size:16px;font-weight:bold;color:#eee;'
-            'background:#1a1a1a;padding:6px;border-radius:4px;'
-        )
+        title.setProperty('ds', 'g2_heading')
+        title.setStyleSheet('font-size:16px;font-weight:bold;padding:6px;border-radius:4px;')
         root.addWidget(title)
 
         choice_box = QGroupBox('Start')
-        choice_box.setStyleSheet(self._box_style('#d19a66'))
+        choice_box.setProperty('ds', 'g2_s15_d19a66')
+        choice_box.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
         cl = QVBoxLayout(choice_box)
         prompt = QLabel('Do background correction?')
-        prompt.setStyleSheet('color:#eee;font-size:13px;font-weight:bold;')
+        prompt.setProperty('ds', 'g2_prompt')
+        prompt.setStyleSheet('font-size:13px;font-weight:bold;')
         cl.addWidget(prompt)
         choice_row = QHBoxLayout()
         self._choice_yes = QPushButton('Yes')
         self._choice_no = QPushButton('No')
         for btn, color in ((self._choice_yes, '#4fa36d'), (self._choice_no, '#a35f5f')):
             btn.setCheckable(True)
-            btn.setStyleSheet(
-                f'QPushButton{{background:#1a1a1a;color:{color};border:1px solid {color};'
-                'border-radius:4px;padding:6px 16px;font-weight:bold;}'
-                f'QPushButton:checked{{background:{color};color:#111;}}'
-            )
+            btn.setProperty('ds', 'g2_yes' if btn is self._choice_yes else 'g2_no')
+            btn.setStyleSheet('QPushButton{border-width:1px;border-style:solid;border-radius:4px;padding:6px 16px;font-weight:bold;}')
             choice_row.addWidget(btn)
         choice_row.addStretch()
         cl.addLayout(choice_row)
         self._choice_yes.clicked.connect(lambda checked: self._on_bg_choice('yes') if checked else None)
         self._choice_no.clicked.connect(lambda checked: self._on_bg_choice('no') if checked else None)
         self._choice_status = QLabel('Choose Yes or No to unlock the rest of this step.')
-        self._choice_status.setStyleSheet('color:#aaa;font-size:10px;')
+        self._choice_status.setProperty("ds", "g2_aaa")
+        self._choice_status.setStyleSheet('font-size:10px;')
         self._choice_status.setWordWrap(True)
         cl.addWidget(self._choice_status)
         root.addWidget(choice_box)
@@ -121,29 +119,30 @@ class Step15BackgroundCorrectionPage(QWidget):
         ll.setSpacing(6)
 
         self._selection_box = QGroupBox('Channel Selection')
-        self._selection_box.setStyleSheet(self._box_style('#61afef'))
+        self._selection_box.setProperty('ds', 'g2_s15_61afef')
+        self._selection_box.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
         chl = QVBoxLayout(self._selection_box)
         ch_note = QLabel(
             'Select non-DAPI channels to process. Each row controls its own compute method. '
             'The nucleus/DAPI channel stays locked and always saves as original.'
         )
         ch_note.setWordWrap(True)
-        ch_note.setStyleSheet('color:#aaa;font-size:10px;')
+        ch_note.setProperty("ds", "g2_aaa")
+        ch_note.setStyleSheet('font-size:10px;')
         chl.addWidget(ch_note)
         self._cb_all = QCheckBox('All non-DAPI')
         self._cb_all.stateChanged.connect(self._on_select_all_changed)
         chl.addWidget(self._cb_all)
         self._channel_list = QtWidgets.QListWidget()
-        self._channel_list.setStyleSheet(
-            'QListWidget{background:#111;border:1px solid #333;border-radius:4px;}'
-            'QListWidget::item:selected{background:#1f2f3f;}'
-        )
+        self._channel_list.setProperty('ds', 'g2_list')
+        self._channel_list.setStyleSheet('QListWidget{border-radius:4px;}')
         self._channel_list.currentRowChanged.connect(self._on_channel_row_changed)
         chl.addWidget(self._channel_list, stretch=1)
         ll.addWidget(self._selection_box, stretch=3)
 
         self._param_box = QGroupBox('Method Parameters')
-        self._param_box.setStyleSheet(self._box_style('#e5c07b'))
+        self._param_box.setProperty('ds', 'g2_s15_e5c07b')
+        self._param_box.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
         ml = QVBoxLayout(self._param_box)
         self._tophat_value = QLabel()
         self._tophat_slider = QSlider(Qt.Horizontal)
@@ -169,15 +168,14 @@ class Step15BackgroundCorrectionPage(QWidget):
         self._cucim_warn = QLabel(warn_text)
         self._cucim_warn.setWordWrap(True)
         self._cucim_warn.setVisible(not CUCIM_AVAILABLE)
-        self._cucim_warn.setStyleSheet(
-            'color:#ffb86c;font-size:10px;background:#2a1f14;'
-            'border:1px solid #704b1f;border-radius:4px;padding:6px;'
-        )
+        self._cucim_warn.setProperty('ds', 'warning_notice')
+        self._cucim_warn.setStyleSheet('font-size:10px;border-radius:4px;padding:6px;')
         ml.addWidget(self._cucim_warn)
         ll.addWidget(self._param_box)
 
         self._process_box = QGroupBox('Process Controls')
-        self._process_box.setStyleSheet(self._box_style('#98c379'))
+        self._process_box.setProperty('ds', 'g2_s15_98c379')
+        self._process_box.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
         pl = QVBoxLayout(self._process_box)
         proc_row = QHBoxLayout()
         self._btn_process = QPushButton('Process')
@@ -194,26 +192,27 @@ class Step15BackgroundCorrectionPage(QWidget):
         self._bg_pbar = QProgressBar()
         self._bg_pbar.setRange(0, 100)
         self._bg_pbar.setValue(0)
-        self._bg_pbar.setStyleSheet(
-            'QProgressBar{border:1px solid #4a9;border-radius:3px;background:#111;}'
-            'QProgressBar::chunk{background:#4a9;border-radius:2px;}'
-        )
+        self._bg_pbar.setProperty('ds', 'g2_s15_progress')
+        self._bg_pbar.setStyleSheet('QProgressBar{border-width:1px;border-style:solid;border-radius:3px;}QProgressBar::chunk{border-radius:2px;}')
         pl.addWidget(self._bg_pbar)
         self._bg_start_status = QLabel('Waiting for your choice above.')
-        self._bg_start_status.setStyleSheet('color:#aaa;font-size:10px;')
+        self._bg_start_status.setProperty("ds", "g2_aaa")
+        self._bg_start_status.setStyleSheet('font-size:10px;')
         self._bg_start_status.setWordWrap(True)
         pl.addWidget(self._bg_start_status)
         ll.addWidget(self._process_box)
 
         patch_box = QGroupBox('Patch ROI')
-        patch_box.setStyleSheet(self._box_style('#56b6c2'))
+        patch_box.setProperty('ds', 'g2_s15_56b6c2')
+        patch_box.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
         pbl = QVBoxLayout(patch_box)
         self._patch_buttons_row = QHBoxLayout()
         self._patch_buttons_row.setSpacing(4)
         pbl.addLayout(self._patch_buttons_row)
         self._patch_info = QLabel('No patch ROI available yet. Draw a patch in Step 1 first.')
         self._patch_info.setWordWrap(True)
-        self._patch_info.setStyleSheet('color:#888;font-size:10px;')
+        self._patch_info.setProperty("ds", "g2_888")
+        self._patch_info.setStyleSheet('font-size:10px;')
         pbl.addWidget(self._patch_info)
         ll.addWidget(patch_box)
 
@@ -225,7 +224,8 @@ class Step15BackgroundCorrectionPage(QWidget):
         rl.setSpacing(6)
 
         self._comparison_box = QGroupBox('Comparison')
-        self._comparison_box.setStyleSheet(self._box_style('#c678dd'))
+        self._comparison_box.setProperty('ds', 'g2_s15_c678dd')
+        self._comparison_box.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
         pvl = QVBoxLayout(self._comparison_box)
         top_row = QHBoxLayout()
         self._preview_vbs = []
@@ -235,7 +235,8 @@ class Step15BackgroundCorrectionPage(QWidget):
             col = QVBoxLayout()
             lbl = QLabel(title_text)
             lbl.setAlignment(Qt.AlignCenter)
-            lbl.setStyleSheet('color:#ddd;font-size:11px;font-weight:bold;')
+            lbl.setProperty("ds", "g2_ddd")
+            lbl.setStyleSheet('font-size:11px;font-weight:bold;')
             gv = pg.GraphicsLayoutWidget()
             gv.setBackground('#111')
             vb = gv.addViewBox()
@@ -258,7 +259,8 @@ class Step15BackgroundCorrectionPage(QWidget):
         self._preview_status = QLabel('Comparison is locked until the first batch run finishes or is stopped.')
         self._preview_status.setAlignment(Qt.AlignCenter)
         self._preview_status.setWordWrap(True)
-        self._preview_status.setStyleSheet('color:#aaa;font-size:10px;')
+        self._preview_status.setProperty("ds", "g2_aaa")
+        self._preview_status.setStyleSheet('font-size:10px;')
         pvl.addWidget(self._preview_status)
 
         # ── 遮罩层：叠在comparison_box上，locked时显示 ─────────────────
@@ -291,18 +293,21 @@ class Step15BackgroundCorrectionPage(QWidget):
         rl.addWidget(comparison_container, stretch=3)
 
         self._metrics_box = QGroupBox('Quantitative Metrics')
-        self._metrics_box.setStyleSheet(self._box_style('#56b6c2'))
+        self._metrics_box.setProperty('ds', 'g2_s15_56b6c2')
+        self._metrics_box.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
         metl = QVBoxLayout(self._metrics_box)
         self._metrics_original = QLabel('Original  → SNR: —  BG-CV: —')
         self._metrics_tophat = QLabel('TopHat    → SNR: —  BG-CV: —')
         self._metrics_cucim = QLabel('cucim     → SNR: —  BG-CV: —')
         for lbl in (self._metrics_original, self._metrics_tophat, self._metrics_cucim):
-            lbl.setStyleSheet('color:#ddd;font-size:11px;background:#111;padding:4px;border-radius:3px;')
+            lbl.setProperty("ds", "g2_metrics")
+            lbl.setStyleSheet('font-size:11px;padding:4px;border-radius:3px;')
             metl.addWidget(lbl)
         rl.addWidget(self._metrics_box)
 
         self._decision_box = QGroupBox('Decision')
-        self._decision_box.setStyleSheet(self._box_style('#e06c75'))
+        self._decision_box.setProperty('ds', 'g2_s15_e06c75')
+        self._decision_box.setStyleSheet('QGroupBox{border-width:1px;border-style:solid;border-radius:5px;margin-top:4px;font-weight:bold;font-size:11px;}')
         dl = QVBoxLayout(self._decision_box)
         self._decision_group = QButtonGroup(self)
         self._dec_top = QRadioButton('Use TopHat result')
@@ -313,16 +318,14 @@ class Step15BackgroundCorrectionPage(QWidget):
             self._decision_group.addButton(rb)
             dl.addWidget(rb)
         self._apply_btn = QPushButton('Apply to this channel')
-        self._apply_btn.setStyleSheet(
-            'QPushButton{background:#255;color:white;border-radius:4px;padding:6px 12px;font-weight:bold;}'
-            'QPushButton:hover{background:#377;}'
-            'QPushButton:disabled{background:#333;color:#555;}'
-        )
+        self._apply_btn.setProperty('ds', 'g2_apply')
+        self._apply_btn.setStyleSheet('QPushButton{border-radius:4px;padding:6px 12px;font-weight:bold;}')
         self._apply_btn.clicked.connect(self._apply_current_channel_decision)
         dl.addWidget(self._apply_btn)
         self._decision_status = QLabel('Decisions are available after review unlocks.')
         self._decision_status.setWordWrap(True)
-        self._decision_status.setStyleSheet('color:#aaa;font-size:10px;')
+        self._decision_status.setProperty("ds", "g2_aaa")
+        self._decision_status.setStyleSheet('font-size:10px;')
         dl.addWidget(self._decision_status)
         rl.addWidget(self._decision_box)
 
@@ -336,20 +339,15 @@ class Step15BackgroundCorrectionPage(QWidget):
 
         nav = QHBoxLayout()
         self._btn_back = QPushButton('← Back to Step 1')
-        self._btn_back.setStyleSheet(
-            'QPushButton{color:#fa8;border:1px solid #fa8;border-radius:4px;padding:6px 16px;}'
-            'QPushButton:hover{background:#321;}'
-        )
+        self._btn_back.setProperty('ds', 'g2_back')
+        self._btn_back.setStyleSheet('QPushButton{border-width:1px;border-style:solid;border-radius:4px;padding:6px 16px;}')
         self._btn_back.clicked.connect(self.go_back.emit)
         nav.addWidget(self._btn_back)
         nav.addStretch()
 
         self._btn_continue = QPushButton('Save && Continue →')
-        self._btn_continue.setStyleSheet(
-            'QPushButton{background:#2a5;color:white;border-radius:4px;'
-            'padding:7px 22px;font-size:13px;font-weight:bold;}'
-            'QPushButton:hover{background:#3b6;}'
-        )
+        self._btn_continue.setProperty('ds', 'g2_continue')
+        self._btn_continue.setStyleSheet('QPushButton{border-radius:4px;padding:7px 22px;font-size:13px;font-weight:bold;}')
         self._btn_continue.clicked.connect(self._save_and_continue)
         nav.addWidget(self._btn_continue)
         root.addLayout(nav)
@@ -359,17 +357,11 @@ class Step15BackgroundCorrectionPage(QWidget):
         self._set_state('pre_choice')
 
     @staticmethod
-    def _box_style(color):
-        return (
-            f'QGroupBox{{border:1px solid {color};border-radius:5px;'
-            f'margin-top:4px;font-weight:bold;color:{color};font-size:11px;}}'
-        )
-
-    @staticmethod
     def _hint_label(text):
         lbl = QLabel(text)
         lbl.setWordWrap(True)
-        lbl.setStyleSheet('color:#888;font-size:10px;')
+        lbl.setProperty("ds", "g2_888")
+        lbl.setStyleSheet('font-size:10px;')
         return lbl
 
     def set_context(self, loader, output_dir, patches, nucleus_channel):
@@ -441,17 +433,17 @@ class Step15BackgroundCorrectionPage(QWidget):
             cb.stateChanged.connect(lambda state, name=ch: self._on_channel_checked(name, state))
             lay.addWidget(cb)
             label = QLabel(ch if not is_nucleus else f'{ch}  (locked)')
-            label.setStyleSheet('color:#ddd;font-size:11px;')
+            label.setProperty("ds", "g2_ddd")
+            label.setStyleSheet('font-size:11px;')
             lay.addWidget(label, stretch=1)
             combo = QComboBox()
             combo.addItems(['TopHat', 'cucim', 'Both', 'Original'])
             combo.setFixedWidth(72)
             combo.setEnabled(not is_nucleus)
+            combo.setProperty('ds', 'g2_s15_combo')
             combo.setStyleSheet(
-                'QComboBox{background:#1a1a1a;color:#ddd;border:1px solid #444;'
-                'border-radius:3px;padding:1px 2px;font-size:10px;}'
+                'QComboBox{border-width:1px;border-style:solid;border-radius:3px;padding:1px 2px;font-size:10px;}'
                 'QComboBox::drop-down{border:none;}'
-                'QComboBox:disabled{color:#555;}'
             )
             combo.currentTextChanged.connect(lambda txt, name=ch: self._on_channel_method_changed(name, txt))
             lay.addWidget(combo)
@@ -518,8 +510,13 @@ class Step15BackgroundCorrectionPage(QWidget):
             else:
                 txt, color, bg = 'idle', '#777', ''
         row["badge"].setText(txt)
-        row["badge"].setStyleSheet(f'color:{color};font-size:10px;font-weight:bold;')
-        row["row_widget"].setStyleSheet(bg)
+        badge_role = ('excluded' if ch == self.nucleus_channel else
+                      status if status in ('running', 'done', 'stopped', 'failed') else
+                      'queued' if st.get('checked') else 'idle')
+        row["badge"].setProperty('ds', 'g2_badge_' + badge_role)
+        row["badge"].setStyleSheet('font-size:10px;font-weight:bold;')
+        row["row_widget"].setProperty('ds', 'g2_row_' + badge_role if bg else '')
+        row["row_widget"].setStyleSheet('border-radius:3px;' if bg else '')
 
     def _rebuild_patch_buttons(self):
         while self._patch_buttons_row.count():
@@ -541,8 +538,9 @@ class Step15BackgroundCorrectionPage(QWidget):
             btn.setCheckable(True)
             btn.setFixedSize(44, 22)
             color = patch_color(self.patches[i], i)
+            btn.setProperty('ds', 'g2_choice')
             btn.setStyleSheet(
-                f'QPushButton{{color:{color};border:1px solid {color};border-radius:3px;background:#1a1a1a;font-size:10px;font-weight:bold;}}'
+                f'QPushButton{{color:{color};border:1px solid {color};border-radius:3px;font-size:10px;font-weight:bold;}}'
                 f'QPushButton:checked{{background:{color};color:#111;}}'
             )
             btn.clicked.connect(lambda _checked, idx=i: self._select_patch(idx))
@@ -590,7 +588,8 @@ class Step15BackgroundCorrectionPage(QWidget):
             self._show_current_channel()
         elif self._bg_state == 'selection_ready':
             self._preview_status.setText('Process selected channels first. Comparison is still locked.')
-            self._preview_status.setStyleSheet('color:#aaa;font-size:10px;')
+            self._preview_status.setProperty("ds", "g2_aaa")
+            self._preview_status.setStyleSheet('font-size:10px;')
 
     def _update_decision_ui(self):
         ch = self.current_channel
@@ -624,9 +623,11 @@ class Step15BackgroundCorrectionPage(QWidget):
 
     def _refresh_slider_labels(self):
         self._tophat_value.setText(f'disk_radius: {self._tophat_slider.value()}')
-        self._tophat_value.setStyleSheet('color:#ddd;font-size:11px;')
+        self._tophat_value.setProperty("ds", "g2_ddd")
+        self._tophat_value.setStyleSheet('font-size:11px;')
         self._cucim_value.setText(f'sigma: {self._cucim_slider.value()}')
-        self._cucim_value.setStyleSheet('color:#ddd;font-size:11px;')
+        self._cucim_value.setProperty("ds", "g2_ddd")
+        self._cucim_value.setStyleSheet('font-size:11px;')
 
     def _on_params_changed(self):
         self._refresh_slider_labels()
@@ -721,7 +722,8 @@ class Step15BackgroundCorrectionPage(QWidget):
         elif skipped:
             self._choice_status.setText('Background correction is skipped. All channels will remain original.')
             self._preview_status.setText('Background correction skipped. Comparison is intentionally disabled.')
-            self._preview_status.setStyleSheet('color:#aaa;font-size:10px;')
+            self._preview_status.setProperty("ds", "g2_aaa")
+            self._preview_status.setStyleSheet('font-size:10px;')
 
         self._btn_continue.setEnabled(review_enabled or skipped)
         self._update_process_controls()
@@ -877,7 +879,8 @@ class Step15BackgroundCorrectionPage(QWidget):
         else:
             self._metrics_cucim.setText(self._metric_text('cucim', payload.get('cucim_metrics') or {"snr": 0.0, "bg_cv": 0.0}))
         self._preview_status.setText(f'{ch}  {self._current_patch_label()}')
-        self._preview_status.setStyleSheet('color:#aaa;font-size:10px;')
+        self._preview_status.setProperty("ds", "g2_aaa")
+        self._preview_status.setStyleSheet('font-size:10px;')
 
     def _cache_payload(self, ch, patch_idx, payload):
         self._preview_cache[(ch, patch_idx)] = payload
@@ -911,9 +914,8 @@ class Step15BackgroundCorrectionPage(QWidget):
             "is never saved as a marker channel. Mask overlay is available only in Step3 "
             "review/QC.")
         note.setWordWrap(True)
-        note.setStyleSheet(
-            "color:#cdd;background:#202830;border:1px solid #2c3e50;"
-            "border-radius:4px;padding:4px;font-size:10px;")
+        note.setProperty('ds', 'g2_s15_note')
+        note.setStyleSheet("border-width:1px;border-style:solid;border-radius:4px;padding:4px;font-size:10px;")
         lay.addWidget(note)
 
         self._cond_workbench = ChannelWorkbench()
@@ -935,9 +937,8 @@ class Step15BackgroundCorrectionPage(QWidget):
         btn_load.clicked.connect(self._sync_step15_to_workbench)
         bar.addWidget(btn_load)
         btn_save = QPushButton('Save remap config (Step1.5)')
-        btn_save.setStyleSheet(
-            "QPushButton{background:#255;color:white;border-radius:3px;padding:4px;}"
-            "QPushButton:hover{background:#377;}")
+        btn_save.setProperty('ds', 'g2_apply')
+        btn_save.setStyleSheet("QPushButton{border-radius:3px;padding:4px;}")
         btn_save.clicked.connect(self._save_step15_remap_config)
         bar.addWidget(btn_save)
         bar.addStretch()
@@ -1139,7 +1140,8 @@ class Step15BackgroundCorrectionPage(QWidget):
         self._channel_state[ch]['status'] = 'running'
         self._refresh_channel_row(ch)
         self._preview_status.setText(f'Computing {ch} across all patches on demand…')
-        self._preview_status.setStyleSheet('color:#e5c07b;font-size:10px;')
+        self._preview_status.setProperty('ds', 'g2_old_warning')
+        self._preview_status.setStyleSheet('font-size:10px;')
         self._channel_list.setEnabled(False)
         self._lazy_worker = BatchProcessWorker(
             self.loader,
@@ -1214,7 +1216,8 @@ class Step15BackgroundCorrectionPage(QWidget):
         self._bg_pbar.setValue(0)
         self._bg_start_status.setText(f'Processing {len(methods)} channel(s) across {len(self.patches)} patch(es)…')
         self._preview_status.setText('Batch processing started. Comparison will unlock after the run completes or is stopped.')
-        self._preview_status.setStyleSheet('color:#e5c07b;font-size:10px;')
+        self._preview_status.setProperty('ds', 'g2_old_warning')
+        self._preview_status.setStyleSheet('font-size:10px;')
         self._batch_worker = BatchProcessWorker(
             self.loader,
             self.patches,

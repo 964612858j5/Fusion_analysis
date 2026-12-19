@@ -148,14 +148,16 @@ class SearchCtrlPanel(QWidget):
         exp_row.addStretch()
         method_lay.addLayout(exp_row)
         self._method_hint = QLabel("")
-        self._method_hint.setStyleSheet("color:#999;font-size:10px;")
+        self._method_hint.setProperty("ds", "g2_999")
+        self._method_hint.setStyleSheet("font-size:10px;")
         self._method_hint.setWordWrap(True)
         self._method_hint.setMaximumHeight(36)
         method_lay.addWidget(self._method_hint)
         self._dapi_only_note = QLabel(
             "Segmentation uses DAPI only. Fusion panel remains available for preview/QC."
         )
-        self._dapi_only_note.setStyleSheet("color:#8fb8ff;font-size:10px;")
+        self._dapi_only_note.setProperty("ds", "g2_blue")
+        self._dapi_only_note.setStyleSheet("font-size:10px;")
         self._dapi_only_note.setWordWrap(True)
         self._dapi_only_note.setMaximumHeight(36)
         method_lay.addWidget(self._dapi_only_note)
@@ -164,24 +166,18 @@ class SearchCtrlPanel(QWidget):
 
         # ── Load existing params ───────────────────────────────────────
         load_box = QGroupBox("Load existing cellpose_params.json")
-        load_box.setStyleSheet(
-            "QGroupBox{border:1px solid #666;border-radius:4px;margin-top:16px;"
-            "font-weight:bold;color:#ccc;font-size:11px;}"
-            "QGroupBox::title{subcontrol-origin:margin;subcontrol-position:"
-            "top left;left:8px;padding:0 4px;}"
-        )
+        load_box.setProperty("ds", "g2_search_box")
+        load_box.setStyleSheet("QGroupBox{border-width:1px;border-style:solid;border-radius:4px;margin-top:16px;font-weight:bold;font-size:11px;}QGroupBox::title{subcontrol-origin:margin;subcontrol-position:top left;left:8px;padding:0 4px;}")
         ll = QVBoxLayout(load_box)
         load_row = QHBoxLayout()
         self.btn_load_params = QPushButton("📂 Browse…")
-        self.btn_load_params.setStyleSheet(
-            "QPushButton{color:#4d96ff;font-size:11px;"
-            "border:1px solid #4d96ff;border-radius:3px;padding:3px 8px;}"
-            "QPushButton:hover{background:#1a2a4a;}"
-        )
+        self.btn_load_params.setProperty("ds", "g2_browse")
+        self.btn_load_params.setStyleSheet("QPushButton{font-size:11px;border-width:1px;border-style:solid;border-radius:3px;padding:3px 8px;}")
         self.btn_load_params.clicked.connect(self._load_params_file)
         load_row.addWidget(self.btn_load_params)
         self._loaded_lbl = QLabel("No file loaded")
-        self._loaded_lbl.setStyleSheet("color:#888;font-size:10px;")
+        self._loaded_lbl.setProperty("ds", "g2_888")
+        self._loaded_lbl.setStyleSheet("font-size:10px;")
         self._loaded_lbl.setWordWrap(True)
         load_row.addWidget(self._loaded_lbl, stretch=1)
         ll.addLayout(load_row)
@@ -191,12 +187,8 @@ class SearchCtrlPanel(QWidget):
         man_box = QGroupBox("Manual / direct method parameters")
         self._manual_box = man_box
         man_box.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
-        man_box.setStyleSheet(
-            "QGroupBox{border:1px solid #666;border-radius:4px;margin-top:16px;"
-            "font-weight:bold;color:#ccc;font-size:11px;}"
-            "QGroupBox::title{subcontrol-origin:margin;subcontrol-position:"
-            "top left;left:8px;padding:0 4px;}"
-        )
+        man_box.setProperty("ds", "g2_search_box")
+        man_box.setStyleSheet("QGroupBox{border-width:1px;border-style:solid;border-radius:4px;margin-top:16px;font-weight:bold;font-size:11px;}QGroupBox::title{subcontrol-origin:margin;subcontrol-position:top left;left:8px;padding:0 4px;}")
         ml = QVBoxLayout(man_box)
         ml.setContentsMargins(8, 4, 8, 4)    # compact: ~2/3 the old height
         ml.setSpacing(2)
@@ -248,11 +240,8 @@ class SearchCtrlPanel(QWidget):
         lay.insertWidget(1, self.mesmer_params_panel)
 
         self.btn_use_manual = QPushButton("✓ Use These Params")
-        self.btn_use_manual.setStyleSheet(
-            "QPushButton{background:#444;color:#ccc;"
-            "border-radius:4px;padding:4px;font-size:11px;}"
-            "QPushButton:hover{background:#258;color:white;}"
-        )
+        self.btn_use_manual.setProperty("ds", "g2_manual")
+        self.btn_use_manual.setStyleSheet("QPushButton{border-radius:4px;padding:4px;font-size:11px;}")
         self.btn_use_manual.clicked.connect(self._use_manual_params)
         ml.addWidget(self.btn_use_manual)
 
@@ -277,12 +266,8 @@ class SearchCtrlPanel(QWidget):
             QtWidgets.QSizePolicy.Expanding,
             QtWidgets.QSizePolicy.Preferred,
         )
-        self.mesmer_params_panel.setStyleSheet(
-            "QGroupBox{border:1px solid #56b6c2;border-radius:4px;margin-top:16px;"
-            "font-weight:bold;color:#56b6c2;font-size:11px;}"
-            "QGroupBox::title{subcontrol-origin:margin;subcontrol-position:top left;"
-            "left:8px;padding:0 4px;}"
-        )
+        self.mesmer_params_panel.setProperty("ds", "g2_s15_56b6c2")
+        self.mesmer_params_panel.setStyleSheet("QGroupBox{border-width:1px;border-style:solid;border-radius:4px;margin-top:16px;font-weight:bold;font-size:11px;}QGroupBox::title{subcontrol-origin:margin;subcontrol-position:top left;left:8px;padding:0 4px;}")
         outer = QVBoxLayout(self.mesmer_params_panel)
         grid = QtWidgets.QGridLayout()
         outer.addLayout(grid)
@@ -290,7 +275,8 @@ class SearchCtrlPanel(QWidget):
         def add(row, label, widget):
             lbl = QLabel(label)
             lbl.setMinimumWidth(130)
-            lbl.setStyleSheet("font-size:10px;color:#bbb;")
+            lbl.setProperty("ds", "g2_bbb")
+            lbl.setStyleSheet("font-size:10px;")
             widget.setMinimumHeight(18)
             grid.addWidget(lbl, row, 0)
             grid.addWidget(widget, row, 1)
@@ -392,7 +378,8 @@ class SearchCtrlPanel(QWidget):
                 f"✓ {os.path.basename(path)}  "
                 f"diam={d}  flow={fl}  prob={cp}"
             )
-            self._loaded_lbl.setStyleSheet("color:#4c4;font-size:10px;")
+            self._loaded_lbl.setProperty("ds", "g2_loaded")
+            self._loaded_lbl.setStyleSheet("font-size:10px;")
             data = {
                 "params":             dict(p.get("params") or {}),
                 "diameter":           d if d > 0 else None,
@@ -465,7 +452,8 @@ class SearchCtrlPanel(QWidget):
         self._loaded_lbl.setText(
             f"✓ Manual  method={params.get('method')}  diam={d}  flow={fl}  prob={cp}"
         )
-        self._loaded_lbl.setStyleSheet("color:#fa8;font-size:10px;")
+        self._loaded_lbl.setProperty("ds", "g2_loaded_warn")
+        self._loaded_lbl.setStyleSheet("font-size:10px;")
         self.params_ready.emit(params)
 
     # ── Called by MainWindow ──────────────────────────────────────────

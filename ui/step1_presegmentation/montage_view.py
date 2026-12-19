@@ -18,7 +18,8 @@ import pyqtgraph as pg
 from ...qt import QtCore, QtGui, QtWidgets
 
 from ...viewer import request_planning as planning
-from ..step1_button_styles import MODE_BUTTON_QSS, layer_button_qss
+from ..step1_button_styles import LAYER_COLORS
+from ..theme import widgets as theme_widgets
 from . import mask_layers
 
 GAP_FRACTION = 0.06            # the gap between patches, of the median side
@@ -243,7 +244,8 @@ class MontageView(QtWidgets.QWidget):
         group = QtWidgets.QButtonGroup(self)
         for b, mode in ((self.btn_overlay, "overlay"), (self.btn_fusion, "fusion")):
             b.setCheckable(True)
-            b.setStyleSheet(MODE_BUTTON_QSS)             # the Viewer's own look
+            theme_widgets.button(b, "toggle", "padding:2px 10px;font-size:10px;")
+            b.setStyleSheet(b.styleSheet() + "QPushButton:checked{font-weight:bold;}")
             group.addButton(b)
             bar.addWidget(b)
             b.clicked.connect(lambda _c, m=mode: self.mode_requested.emit(m))
@@ -256,7 +258,9 @@ class MontageView(QtWidgets.QWidget):
         self.btn_show_nucleus = QtWidgets.QPushButton("DAPI", self)
         for b, layer in ((self.btn_show_fusion, "membrane"), (self.btn_show_nucleus, "nucleus")):
             b.setCheckable(True)
-            b.setStyleSheet(layer_button_qss(layer))
+            theme_widgets.button(b, "toggle", "padding:2px 10px;font-size:10px;")
+            color = LAYER_COLORS[layer]
+            b.setStyleSheet(b.styleSheet() + f"QPushButton:checked{{background:{color};color:#fff;font-weight:bold;border:1px solid {color};}}QPushButton:checked:hover{{background:{color};}}")
             b.setChecked(True)
             b.toggled.connect(lambda _on: self.layers_changed.emit())
             bar.addWidget(b)
@@ -274,7 +278,8 @@ class MontageView(QtWidgets.QWidget):
         lay.addWidget(self.gv)
         self.empty = QtWidgets.QLabel("No patches to show.", self)
         self.empty.setAlignment(QtCore.Qt.AlignCenter)
-        self.empty.setStyleSheet("color:#888;")
+        self.empty.setProperty("ds", "g2_888")
+        self.empty.setStyleSheet("")
         lay.addWidget(self.empty)
         self.layout_table = MontageLayout([])
         self._images = []

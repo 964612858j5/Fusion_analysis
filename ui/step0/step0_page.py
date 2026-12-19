@@ -5970,6 +5970,8 @@ class Step0Page(QWidget):
 
     def _on_geometry_persist_published(self, outcome):
         """The worker put a new manifest on disk. Announce THAT, and only it."""
+        if (outcome.get("task") or {}).get("dataset_gen") != self._dataset_gen:
+            return
         self._geometry_persist_state = "published"
         # Nothing of the corrected output changed -- a patch edit does not
         # touch it and no longer rescans it -- so there is no report to apply
@@ -6793,6 +6795,7 @@ class Step0Page(QWidget):
         # generation (including signals Qt has already queued) is dropped
         # from this line on.
         self._dataset_gen += 1
+        self._geometry_revision = 0
         # Block A7 (U9): the first full image of this slide is a jump.
         self._camera_seed_pending = True
         # Anything queued for persistence describes the PREVIOUS slide's
@@ -12169,9 +12172,18 @@ class Step0Page(QWidget):
         if published is None:
             raise ValueError("no committed Step0 result")
         _dir, _manifest_path, zarr_path, config, manifest = published
+        try:
+            manifest_revision = int(manifest.get("geometry_revision") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("invalid geometry revision") from None
+        if manifest_revision < 0:
+            raise ValueError("invalid geometry revision")
         roi_path, patch_path = step0_handoff.manifest_geometry_paths(manifest, ws.step0_dir)
-        saved_rois = workspace_session._load(roi_path) or []
-        saved_patches = workspace_session._load(patch_path) or []
+        saved_rois = workspace_session._load(roi_path)
+        saved_patches = workspace_session._load(patch_path)
+        geometry_loaded = isinstance(saved_rois, list) and isinstance(saved_patches, list)
+        saved_rois = saved_rois or []
+        saved_patches = saved_patches or []
         full = (manifest.get("analysis_region_type") == "full_wsi"
                 or ws.region_type == "full_wsi")
         if not full and roi_group_overlaps(saved_rois):
@@ -12207,7 +12219,8 @@ class Step0Page(QWidget):
                                        list(self._roi_model.patches), False)
         self._feed_popup_from_model()
         self._on_patches_changed(list(self._roi_model.patches))
-        self.adopt_published_geometry_revision(manifest)
+        restored_gen = int(self._dataset_gen)
+        restored_revision = self.adopt_published_geometry_revision(manifest)
 
         # The workspace Save writes, and the region it was saved with.
         self._roi_context = workspace_session.open_context(ws)
@@ -12243,6 +12256,22 @@ class Step0Page(QWidget):
         self._remerge_draft_on_accept = draft if draft is not None else {}
         self._rm_after_restore(ws, config, manifest, saved_rois, _manifest_path,
                                zarr_path, corrected)
+        # Only a completed restore of the still-current, unedited published
+        # geometry can confirm the existing worker's baseline.
+        worker = getattr(self, "_geometry_persist_worker", None)
+        if (worker is not None and geometry_loaded
+                and self._dataset_gen == restored_gen
+                and self._geometry_revision == restored_revision == manifest_revision):
+            # The same file comparison the worker uses: the geometry on screen
+            # must be exactly the published one (a restore can differ from it).
+            try:
+                rois = self._standard_rois()
+                same = step0_handoff.geometry_matches(
+                    ws.step0_dir, rois, self._standard_patches(rois))
+            except Exception:                               # noqa: BLE001
+                same = False
+            if same:
+                worker.adopt_authoritative_publish(restored_gen, manifest_revision)
 
     def _apply_correction_config_to_ui(self, config):
         """Sliders, per-channel parameters and decisions from `config`."""

@@ -96,6 +96,8 @@ def test_roi_selection_updates_intensity_title_and_all_closed(tmp_path, monkeypa
 def test_two_roi_controls_use_local_pixels_and_keep_edits(tmp_path, monkeypatch):
     import numpy as np
     import tifffile
+    from block01.core.display_mapping import seed_display_range
+    from block01.core.channel_remap import compute_qupath_auto_minmax
     from block01.qt import QtWidgets
     from test_step1_preseg_run_ui import _window
     from test_multiroi_roi_ui import _rois
@@ -119,11 +121,12 @@ def test_two_roi_controls_use_local_pixels_and_keep_edits(tmp_path, monkeypatch)
         wb.set_active_channel("CD3")
         app.processEvents()
         assert wb._histogram._data_range == pytest.approx((10, 118))
+        expected_auto = compute_qupath_auto_minmax(wb._raw["CD3"], saturation=wb._auto_saturation, exclude_zero=False)
         wb._btn_auto.click()
-        assert wb._sp_max.value() < 200
+        assert (wb._sp_min.value(), wb._sp_max.value()) == pytest.approx(expected_auto, abs=0.05)
         wb._btn_reset.click()
-        assert wb._sp_min.value() == pytest.approx(10)
-        assert wb._sp_max.value() == pytest.approx(118)
+        assert wb._sp_min.value() == pytest.approx(seed_display_range(image)[0], abs=0.05)
+        assert wb._sp_max.value() == pytest.approx(seed_display_range(image)[1], abs=0.05)
         wb._sp_min.setValue(20)
         wb._sp_max.setValue(110)
         wb._sp_gamma.setValue(1.4)
@@ -133,8 +136,8 @@ def test_two_roi_controls_use_local_pixels_and_keep_edits(tmp_path, monkeypatch)
         wb._btn_auto.click()
         assert wb._sp_min.value() >= 300
         wb._btn_reset.click()
-        assert wb._sp_min.value() == pytest.approx(300)
-        assert wb._sp_max.value() == pytest.approx(408)
+        assert wb._sp_min.value() == pytest.approx(seed_display_range(image)[0], abs=0.05)
+        assert wb._sp_max.value() == pytest.approx(seed_display_range(image)[1], abs=0.05)
         wb._sp_min.setValue(310)
         wb._sp_gamma.setValue(0.7)
         page._roi_strip.buttons[0].click()
@@ -191,7 +194,7 @@ def test_patch_choice_opens_owning_roi_in_both_steps(tmp_path, monkeypatch):
         w.close()
 
 
-def test_old_roi_seed_arriving_after_switch_is_discarded(tmp_path, monkeypatch):
+def test_slide_seed_arriving_after_roi_switch_is_used(tmp_path, monkeypatch):
     import threading
     import time
     import numpy as np
@@ -226,7 +229,7 @@ def test_old_roi_seed_arriving_after_switch_is_discarded(tmp_path, monkeypatch):
             app.processEvents()
             time.sleep(.005)
         app.processEvents()
-        assert w._display.state.mapping("CD3") is None
+        assert w._display.state.mapping("CD3") == pytest.approx((*original(image), 1.0))
     finally:
         release.set()
         w.close()
@@ -255,7 +258,7 @@ def test_tiny_roi_without_overview_samples_keeps_window(tmp_path, monkeypatch):
         wb = page._cond_workbench
         before = (wb._sp_min.value(), wb._sp_max.value())
         assert not wb._btn_auto.isEnabled()
-        assert not wb._btn_reset.isEnabled()
+        assert wb._btn_reset.isEnabled()
         assert not wb._roi_samples_hint.isHidden()
         wb._btn_auto.click()
         wb._btn_reset.click()
@@ -313,7 +316,11 @@ def test_first_save_handoff_keeps_the_current_roi_window(tmp_path, monkeypatch):
         assert w.step0_done
         saved = load_channel_remap_config(page._step0_conditioning_config_path())
         assert set(saved["rois"]) == {w._roi_id(roi) for roi in rois}
-        assert saved["rois"][w._roi_id(rois[2])]["channels"]["CD3"]["min"] >= 40
+        from block01.core.display_mapping import seed_display_range
+        slide_window = seed_display_range(np.arange(1001 * 999, dtype=np.float32).reshape(1001, 999))
+        for ch in ("DAPI", "CD3", "CD8"):
+            params = saved["rois"][w._roi_id(rois[2])]["channels"][ch]
+            assert (params["min"], params["max"]) == pytest.approx(slide_window)
         assert any("remap: A CD3; B CD3" in str(message) for message in notices)
         r2_saved = saved["rois"][w._roi_id(rois[1])]
         assert r2_saved["channels"]["CD3"]["min"] == pytest.approx(expected[0])
@@ -576,12 +583,13 @@ def test_switch_to_unsampled_roi_then_apply_and_save_reports_missing_pixels(tmp_
         wb._sp_min.setValue(10)
         page._roi_strip.buttons[1].click()
         assert wb._raw.get("CD3") is None
-        assert page.display.state.mapping("CD3") is None
+        from block01.core.display_mapping import seed_display_range
+        assert page.display.state.mapping("CD3") == pytest.approx((*seed_display_range(np.arange(256, dtype=np.float32).reshape(16, 16)), 1.0))
         assert not wb._btn_auto.isEnabled()
         page._roi_strip.buttons[0].click()
         page._apply_roi_menu.actions()[0].trigger()
-        assert not page._persist_step0_remap_config()
-        assert warnings and "calibration pixels" in warnings[-1]
+        assert page._persist_step0_remap_config()
+        assert not warnings
     finally:
         w.close()
 
@@ -657,6 +665,146 @@ def test_save_button_reports_an_unsampled_applied_roi(tmp_path, monkeypatch):
         page._cond_workbench.set_active_channel("CD3")
         page._apply_roi_menu.actions()[0].trigger()
         page._btn_continue.click()
-        assert warnings and any("calibration pixels" in warning for warning in warnings)
+        assert not warnings
+        assert w.step0_done
+    finally:
+        w.close()
+def test_unadjusted_roi_windows_share_slide_seed_and_closed_keeps_display(tmp_path, monkeypatch):
+    import numpy as np
+    import tifffile
+    from block01.qt import QtWidgets
+    from block01.core.display_mapping import seed_display_range
+    from test_step1_preseg_run_ui import _window
+    from test_multiroi_roi_ui import _rois
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={"axes": "CYX"})
+        image = np.arange(128 * 128, dtype=np.float32).reshape(128, 128)
+        for ch in ("DAPI", "CD3"):
+            page.install_tissue_lowres(ch, page.tissue_dataset_token(), image)
+        page._rebuild_channel_list()
+        rois = _rois()[:2]
+        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        page.overview.set_rois_and_patches(rois, [], full_wsi_mode=False)
+        page._analysis_region_mode = "roi"
+        w._sync_step0_roi_blocks()
+        w._display.show_intensity("CD3")
+        wb = page._cond_workbench
+        wb.set_active_channel("CD3")
+        first_pixels = wb._raw["CD3"].copy()
+        first = {ch: w._display.state.mapping(ch, nucleus=(ch == "DAPI")) for ch in ("DAPI", "CD3")}
+        page._roi_strip.buttons[1].click()
+        assert not np.array_equal(first_pixels, wb._raw["CD3"])
+        assert {ch: w._display.state.mapping(ch, nucleus=(ch == "DAPI")) for ch in first} == first
+        assert first["CD3"] == pytest.approx((*seed_display_range(image), 1))
+        wb._sp_min.setValue(100)
+        edited = w._display.state.mapping("CD3")
+        page._roi_strip.buttons[0].click()
+        assert w._display.state.mapping("CD3") == first["CD3"]
+        page._roi_strip.buttons[1].click()
+        assert w._display.state.mapping("CD3") == edited
+        wb._btn_reset.click()
+        assert w._display.state.mapping("CD3") == pytest.approx(first["CD3"])
+        assert "CD3" not in page._records()["user_adjusted"]
+        page._roi_strip.buttons[0].click()
+        page._roi_strip.buttons[0].click()
+        before = {ch: w._display.state.mapping(ch, nucleus=(ch == "DAPI")) for ch in first}
+        page._roi_strip.buttons[1].click()
+        assert page.intensity_roi_key() is None
+        assert {ch: w._display.state.mapping(ch, nucleus=(ch == "DAPI")) for ch in first} == before
+        assert not wb._inspector.isEnabled()
+        page._roi_strip.buttons[0].click()
+        assert w._display.state.mapping("CD3") == first["CD3"]
+    finally:
+        w.close()
+
+
+def test_roi_switch_before_opening_intensity_keeps_all_seeded_windows(tmp_path, monkeypatch):
+    import numpy as np
+    import tifffile
+    from block01.qt import QtWidgets
+    from block01.core.display_mapping import seed_display_range
+    from test_step1_preseg_run_ui import _window
+    from test_multiroi_roi_ui import _rois
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={"axes": "CYX"})
+        image = np.arange(128 * 128, dtype=np.float32).reshape(128, 128)
+        for ch in ("DAPI", "CD3"):
+            page.install_tissue_lowres(ch, page.tissue_dataset_token(), image)
+            lo, hi = seed_display_range(image)
+            w._display.state.fill_seed(ch, lo, hi, 1.0, nucleus=(ch == "DAPI"))
+        keys = [("DAPI", False), ("DAPI", True), ("CD3", False)]
+        snapshot = lambda: {key: w._display.state.mapping(key[0], nucleus=key[1]) for key in keys}
+        expected = snapshot()
+        assert all(value is not None for value in expected.values())
+        observed = []
+        w._display.state.mapping_changed.connect(lambda _ch: observed.append(snapshot()))
+        rois = _rois()[:2]
+        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        page.overview.set_rois_and_patches(rois, [], full_wsi_mode=False)
+        page._analysis_region_mode = "roi"
+        w._sync_step0_roi_blocks()
+        page._roi_strip.buttons[1].click()
+        page._roi_strip.buttons[0].click()
+        page._roi_strip.buttons[0].click()
+        page._roi_strip.buttons[1].click()
+        assert page.intensity_roi_key() is None
+        assert snapshot() == expected
+        assert all(s == expected for s in observed)
+        page._roi_strip.buttons[0].click()
+        w._display.show_intensity("CD3")
+        wb = page._cond_workbench
+        wb._sp_min.setValue(100)
+        edited = snapshot()[('CD3', False)]
+        page._roi_strip.buttons[1].click()
+        assert snapshot() == expected
+        page._roi_strip.buttons[0].click()
+        assert snapshot()[('CD3', False)] == edited
+        assert snapshot()[('DAPI', True)] == expected[('DAPI', True)]
+    finally:
+        w.close()
+
+
+def test_unsampled_roi_enables_reset_when_overview_arrives(tmp_path, monkeypatch):
+    import numpy as np
+    import tifffile
+    from block01.core.display_mapping import seed_display_range
+    from block01.qt import QtWidgets
+    from test_step1_preseg_run_ui import _window
+    from test_multiroi_roi_ui import _rois
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={"axes": "CYX"})
+        roi = dict(_rois()[0], bbox_fullres=[1, 2, 1, 2], polygon_fullres=[[1, 1], [2, 1], [2, 2], [1, 2]])
+        page._roi_model.adopt(rois=[roi], patches=[], full_wsi_mode=False)
+        page.overview.set_rois_and_patches([roi], [], full_wsi_mode=False)
+        page._analysis_region_mode = "roi"
+        w._sync_step0_roi_blocks()
+        page._rebuild_channel_list()
+        w._display.show_intensity("CD3")
+        wb = page._cond_workbench
+        assert not wb._btn_reset.isEnabled()
+        image = np.arange(256, dtype=np.float32).reshape(16, 16)
+        page.install_tissue_lowres("CD3", page.tissue_dataset_token(), image)
+        page.wake_intensity_pixels("CD3")
+        assert not wb._btn_auto.isEnabled()
+        assert wb._btn_reset.isEnabled()
+        lo, hi = seed_display_range(image)
+        w._display.state.fill_seed("CD3", lo, hi, 1.0)
+        wb._sp_gamma.setValue(1.3)
+        assert w._display.state.mapping("CD3")[2] == pytest.approx(1.3)
+        wb._btn_reset.click()
+        assert w._display.state.mapping("CD3") == pytest.approx((lo, hi, 1.0))
+        assert "CD3" not in page._records()["user_adjusted"]
     finally:
         w.close()

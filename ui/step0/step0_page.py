@@ -1640,7 +1640,9 @@ class Step0Page(QWidget):
         self._cond_workbench.set_pixel_provider(
             self._workbench_pixels_async)
         self._cond_workbench.set_display_seed_provider(
-            lambda _name, arr: seed_display_range(arr))
+            lambda name, _arr: self._seed_display_mapping(name))
+        self._cond_workbench._btn_reset.clicked.disconnect(self._cond_workbench._on_reset)
+        self._cond_workbench._btn_reset.clicked.connect(self._reset_intensity_window)
         self._preview_provider.stage_invalidated.connect(
             self._on_stage_invalidated)
         self._cond_workbench.params_changed.connect(
@@ -4348,9 +4350,24 @@ class Step0Page(QWidget):
                 for name in list(wb._raw):
                     wb._raw[name] = self._workbench_pixels_async(name)
                 wb._raw_range.clear()
-            self._install_windows(SHARED_TABLE, saved.get("params", {}),
-                                  user=saved.get("user_adjusted", set()), replace=True)
-            if wb is not None:
+            if key is not None:
+                params = dict(saved.get("params", {}))
+                current = self._records(SHARED_TABLE)
+                channels = set(self._conditioning_channels()) | set(params)
+                channels.update(ch for ch, _nucleus in self.display.state.mappings())
+                for ch in channels:
+                    if ch in params:
+                        continue
+                    held = window_tables.get(current, ch)
+                    if held is not None and ch not in current["user_adjusted"]:
+                        params[ch] = dict(held)
+                        continue
+                    lo, hi, real = self._seed_display_mapping(ch, strict=True, fetch=False)
+                    if real:
+                        params[ch] = window_tables.window_params(lo, hi, 1.0, auto=True)
+                self._install_windows(SHARED_TABLE, params,
+                                      user=saved.get("user_adjusted", set()), replace=True)
+            if wb is not None and key is not None:
                 self._restore_editor_windows(seed_missing=key is not None)
             self._update_roi_sample_hint()
         else:
@@ -4367,6 +4384,27 @@ class Step0Page(QWidget):
             win.setWindowTitle(title)
         self._intensity_title = title
         self._update_roi_sample_hint()
+
+    def _reset_intensity_window(self):
+        wb = self._cond_workbench
+        ch = wb.active_channel()
+        if not ch or self.intensity_roi_key() is None:
+            return
+        if self.intensity_roi_key() == "full_wsi":
+            wb._on_reset()
+            return
+        lo, hi, real = self._seed_display_mapping(ch, strict=True)
+        if not real:
+            return
+        records = self._records(SHARED_TABLE)
+        window_tables.put(records, ch, window_tables.window_params(lo, hi, 1.0, auto=True), user=False)
+        records["user_adjusted"].discard(ch)
+        state = self.display.state
+        state.set_mapping(ch, lo, hi, 1.0, origin="reset", persist=False)
+        if ch == self.nucleus_channel:
+            state.set_mapping(ch, lo, hi, 1.0, nucleus=True, origin="reset", persist=False)
+        self._sync_editor(SHARED_TABLE, ch)
+        self.rm_save_shared_windows()
 
     def _update_roi_sample_hint(self):
         wb = getattr(self, "_cond_workbench", None)
@@ -4390,9 +4428,9 @@ class Step0Page(QWidget):
         available = arr is not None and np.asarray(arr).size > 0
         hint = "" if available else "No overview pixels inside this ROI yet."
         wb._btn_auto.setEnabled(bool(available))
-        wb._btn_reset.setEnabled(bool(available))
+        wb._btn_reset.setEnabled(self._slide_lowres_array(wb.active_channel(), blocking=False, resident_only=True) is not None)
         wb._btn_auto.setToolTip(hint)
-        wb._btn_reset.setToolTip(hint)
+        wb._btn_reset.setToolTip("")
         wb._active_lbl.setToolTip(hint)
         wb._roi_samples_hint.setVisible(not available)
 
@@ -4516,6 +4554,7 @@ class Step0Page(QWidget):
             return False
         arr = self._roi_intensity_samples(arr)
         if arr is None:
+            self._update_roi_sample_hint()
             return False
         try:
             delivered = bool(wb.deliver_pixels(channel, arr))
@@ -4899,7 +4938,7 @@ class Step0Page(QWidget):
             wb = getattr(self, "_cond_workbench", None)
             raw = (getattr(wb, "_raw", {}) or {}).get(ch) if wb and roi is None else None
             if raw is None:
-                raw = self._roi_intensity_samples(self._slide_lowres_array(ch), roi) if roi is not None else self._workbench_pixels(ch)
+                raw = self._slide_lowres_array(ch) if roi is not None else self._workbench_pixels(ch)
             if raw is None:
                 raise RuntimeError(
                     f"no Intensity calibration pixels are available for {ch!r}")
@@ -5086,7 +5125,7 @@ class Step0Page(QWidget):
         on-screen seed (`fill_seed`; its persistence files Step0's record and
         syncs the editor), or None when the overview is not here yet (its read
         is asked for, in the background)."""
-        arr = self._roi_intensity_samples(self._slide_lowres_array(ch, blocking=False))
+        arr = self._slide_lowres_array(ch, blocking=False)
         if arr is None:
             return None
         lo, hi = seed_display_range(arr)
@@ -5187,7 +5226,7 @@ class Step0Page(QWidget):
             for ch in self._conditioning_channels():
                 if ch in channels:
                     continue
-                arr = self._roi_intensity_samples(self._slide_lowres_array(ch, blocking=blocking), roi)
+                arr = self._slide_lowres_array(ch, blocking=blocking)
                 if arr is None or not np.asarray(arr).size:
                     missing.append(f"{rid}:{ch}")
                     continue
@@ -5647,8 +5686,8 @@ class Step0Page(QWidget):
         weaker, older request -- do not duplicate a read already in flight.
         """
         try:
-            arr = self._workbench_pixels(channel, blocking=blocking,
-                                         resident_only=resident_only)
+            arr = self._slide_lowres_array(channel, blocking=blocking,
+                                           resident_only=resident_only)
         except Exception as exc:
             print(f"[Step0] no pixels to seed a display window for {channel}: {exc}")
             return None
@@ -9133,7 +9172,10 @@ class Step0Page(QWidget):
         windows = {}
         for ch in list(wb._params):
             p = window_tables.get(records, ch)
-            if seed_missing and p is None and wb._raw.get(ch) is not None:
+            if (seed_missing and p is None and
+                    (wb._raw.get(ch) is not None or
+                     (self.intensity_roi_key() != "full_wsi" and
+                      self._slide_lowres_array(ch, blocking=False, resident_only=True) is not None))):
                 held = self.display.state.mapping(ch)
                 if held is not None:
                     window_tables.put_seed(records, ch, *held)
@@ -9368,7 +9410,7 @@ class Step0Page(QWidget):
         # yields the provisional answer below (which is deliberately NOT
         # cached), Block01's read thread fetches it, and its own seed thread
         # works the window out and writes it to the shared state.
-        arr = self._roi_intensity_samples(self._slide_lowres_array(ch, blocking=False, resident_only=True))
+        arr = self._slide_lowres_array(ch, blocking=False, resident_only=True)
         if arr is None:
             if fetch:
                 self.display.ensure_lowres([ch])
@@ -9376,7 +9418,7 @@ class Step0Page(QWidget):
             if payload is not None and self.intensity_roi_key() == "full_wsi":
                 arr = self._payload_array(
                     payload, "nucleus" if nucleus else "original")
-        if arr is None:
+        if arr is None and self.intensity_roi_key() == "full_wsi":
             # The Intensity window's own pixels -- the whole slide's overview
             # read, already in memory. Same rule over the same picture, so a
             # channel the window has loaded is never left provisional.

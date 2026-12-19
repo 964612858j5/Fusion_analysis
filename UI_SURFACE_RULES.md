@@ -48,6 +48,8 @@ row, and the duplicate Tissue Preview button in the step bar.
 
 * **Step1 Generate transition** (V3, user ruling 2026-12-18) -- when multiple ROIs are generated together, Generate continues to use the one set of intensity windows frozen by Save Fusion Settings. Per-ROI Generate windows are deferred to V5/V9a.
 
+* **Step0 ROI Intensity defaults** (V3-fix, user ruling 2026-12-18) -- every unadjusted ROI channel uses the same automatic window from the whole-slide overview. Manual edits, Auto and Apply to create an ROI's own channel window; Reset restores the whole-slide default. Histograms and Auto use only pixels in the current ROI, and Auto is unavailable when it has no overview samples. Save writes complete windows for every ROI and reports only adjusted channels. With all ROIs closed the last display windows remain in use; Intensity editing, Auto, Reset and Apply are disabled until an ROI is opened.
+
 * **Step1 row** -- `tick | swatch | name | weight slider + spin`. The tick is
   ONE command: show the channel **and** put it into the fusion; a channel with
   no weight answer enters at 1.0. There is no second participation control.

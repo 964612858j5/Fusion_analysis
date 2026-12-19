@@ -9,14 +9,11 @@ says why in the row itself.
 """
 
 from ...qt import QtCore, QtGui, QtWidgets, is_checked
+from .. import theme
 
 from ...utils import segmentation_param_schema as ps
 from . import mask_layers
 from .method_blocks import block_frame_qss
-
-_GREY = "color:#999;font-size:10px;"
-_WARN = "color:#ffd166;font-size:10px;"
-_BAD = "color:#ff6b6b;font-size:10px;"
 
 
 class ResultRow(QtWidgets.QFrame):
@@ -53,7 +50,8 @@ class ResultRow(QtWidgets.QFrame):
                  if spec.key != "split_cells_by_nuclei"]
         self.params = QtWidgets.QLabel(" · ".join(parts), self)
         self.params.setWordWrap(True)
-        self.params.setStyleSheet(_GREY)
+        theme.role(self.params, "g2_999")
+        self.params.setStyleSheet("font-size:10px;")
         lay.addWidget(self.params)
         self.status = QtWidgets.QLabel("", self)
         self.status.setWordWrap(True)
@@ -140,7 +138,8 @@ class ResultRow(QtWidgets.QFrame):
 
     def show_state(self, text, level, can_use, in_use):
         self.status.setText(text)
-        self.status.setStyleSheet({"bad": _BAD, "warn": _WARN}.get(level, _GREY))
+        theme.role(self.status, {"bad": "g2_bad", "warn": "g2_warn"}.get(level, "g2_999"))
+        self.status.setStyleSheet("font-size:10px;")
         self.btn_use.setText("In use" if in_use else "Use")
         self.btn_use.setEnabled(bool(can_use) and not in_use)
         self.setStyleSheet(block_frame_qss("resultBlock", "#6fcf97" if in_use else "#555"))
@@ -186,7 +185,8 @@ class ResultsPanel(QtWidgets.QWidget):
         lay.addLayout(row)
         self.summary = QtWidgets.QLabel("No run yet.", self)
         self.summary.setWordWrap(True)
-        self.summary.setStyleSheet(_GREY)
+        theme.role(self.summary, "g2_999")
+        self.summary.setStyleSheet("font-size:10px;")
         lay.addWidget(self.summary)
         # The boxes scroll when there are more than the column can hold: a
         # box squeezed below its height is unreadable (seen with a short tab).

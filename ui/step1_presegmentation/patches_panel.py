@@ -170,6 +170,8 @@ class PatchTile(QtWidgets.QFrame):
 
     def _restyle(self):
         c = self._color
+        self.setProperty("ds", "g2_patch")
+        self.setProperty("checked", "1" if self._checked else "0")
         if self._checked:
             self.setStyleSheet(
                 f"QFrame#patchTile{{background:{c};border:1px solid {c};border-radius:3px;}}"
@@ -180,9 +182,10 @@ class PatchTile(QtWidgets.QFrame):
                 f"QToolButton:hover{{background:{_danger()};color:#FFFFFF;border-radius:2px;}}"
                 f"QToolButton:pressed{{background:{_danger(dark=True)};color:#FFFFFF;}}")
         else:
+            text = theme_widgets.t()['text'] if theme_widgets.t()['name'] == 'light' else c
             self.setStyleSheet(
-                f"QFrame#patchTile{{background:#1a1a1a;border:1px solid {c};border-radius:3px;}}"
-                f"QLabel{{color:{c};font-size:10px;font-weight:bold;}}")
+                f"QFrame#patchTile{{border:1px solid {c};border-radius:3px;}}"
+                f"QLabel{{color:{text};font-size:10px;font-weight:bold;}}")
         # The `×` belongs to ticked tiles only (user ruling).
         self._close.setVisible(self._checked)
 
@@ -243,7 +246,8 @@ class PatchesPanel(QtWidgets.QWidget):
 
         self._empty = QtWidgets.QLabel(EMPTY_HINT, self)
         self._empty.setWordWrap(True)
-        self._empty.setStyleSheet("color:#888;font-size:11px;")
+        self._empty.setProperty("ds", "g2_888")
+        self._empty.setStyleSheet("font-size:11px;")
         outer.addWidget(self._empty)
 
         row = QtWidgets.QHBoxLayout()
@@ -254,7 +258,8 @@ class PatchesPanel(QtWidgets.QWidget):
             b.setStyleSheet("font-size:11px;")
             row.addWidget(b)
         self._count = QtWidgets.QLabel("", self)
-        self._count.setStyleSheet("color:#bbb;font-size:11px;")
+        self._count.setProperty("ds", "g2_bbb")
+        self._count.setStyleSheet("font-size:11px;")
         self._count.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         # The count takes the rest of the row, right-aligned, and gives way
         # rather than widening the channel column: its width does not count

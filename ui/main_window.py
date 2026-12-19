@@ -1146,13 +1146,15 @@ class MainWindow(QMainWindow):
         # code that writes them needs no guard; the height goes to the
         # Channels frame above.
         self._fusion_settings_label = QLabel("Unsaved fusion changes", left)
-        self._fusion_settings_label.setStyleSheet("color:#f4c45e;font-size:10px;")
+        self._fusion_settings_label.setProperty("ds", "g2_fusion_unsaved")
+        self._fusion_settings_label.setStyleSheet("font-size:10px;")
         self._fusion_settings_label.setVisible(False)
 
         self.roi_status = QLabel("No ROI loaded", left)
         self.roi_status.setAlignment(Qt.AlignCenter)
         self.roi_status.setWordWrap(True)
-        self.roi_status.setStyleSheet("color:#888;font-size:10px;")
+        self.roi_status.setProperty("ds", "g2_888")
+        self.roi_status.setStyleSheet("font-size:10px;")
         self.roi_status.setVisible(False)
 
         # LEFT COLUMN = two tabs. `Channels` is the column above; `Method &
@@ -1185,7 +1187,8 @@ class MainWindow(QMainWindow):
                           (self._btn_mode_fusion, STEP1_PREVIEW_FUSION)):
             btn.setCheckable(True)
             # one definition, shared with the Pre-seg Results montage's pair
-            btn.setStyleSheet(MODE_BUTTON_QSS)
+            theme_widgets.button(btn, "toggle", "padding:2px 10px;font-size:10px;")
+            btn.setStyleSheet(btn.styleSheet() + "QPushButton:checked{font-weight:bold;}")
             btn.clicked.connect(lambda _c, m=mode: self.set_preview_mode(m))
         self._btn_mode_overlay.setToolTip(
             "Show the ticked channels in their own colours, using the Intensity "
@@ -1248,14 +1251,16 @@ class MainWindow(QMainWindow):
         self.patch_cache_status.setWordWrap(False)
         self.patch_cache_status.setFixedHeight(18)
         self.patch_cache_status.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.patch_cache_status.setStyleSheet("color:#777;font-size:10px;padding:0px;")
+        self.patch_cache_status.setProperty("ds", "g2_777")
+        self.patch_cache_status.setStyleSheet("font-size:10px;padding:0px;")
         self.patch_cache_status.setVisible(False)
 
         status_row = sel_row
         self.prev_status = _TerminalStatus(
             "Please define a patch in Step 0 first", parent=pw)
         self.prev_status.setAlignment(Qt.AlignCenter)
-        self.prev_status.setStyleSheet("color:#777;font-size:10px;")
+        self.prev_status.setProperty("ds", "g2_777")
+        self.prev_status.setStyleSheet("font-size:10px;")
         self.prev_status.setWordWrap(False)
         self.prev_status.setFixedHeight(22)
         self.prev_status.setVisible(False)
@@ -1497,7 +1502,8 @@ class MainWindow(QMainWindow):
         self.btn_save.clicked.connect(self._save)
         self._force_dapi_zarr = QCheckBox("force_overwrite_zarr")
         self._force_dapi_zarr.setChecked(False)
-        self._force_dapi_zarr.setStyleSheet("color:#aaa;font-size:10px;")
+        self._force_dapi_zarr.setProperty("ds", "g2_aaa")
+        self._force_dapi_zarr.setStyleSheet("font-size:10px;")
         self._force_dapi_zarr.setToolTip("Regenerate Step1 fused/DAPI input zarr even when existing metadata matches.")
         bot.addWidget(self.btn_save)
         bot.addWidget(self._force_dapi_zarr)
@@ -1510,11 +1516,8 @@ class MainWindow(QMainWindow):
         self._fusion_pbar = QProgressBar()
         self._fusion_pbar.setRange(0, 100)
         self._fusion_pbar.setValue(0)
-        self._fusion_pbar.setStyleSheet(
-            "QProgressBar{border:1px solid #444;border-radius:3px;"
-            "text-align:center;color:#fff;height:18px;}"
-            "QProgressBar::chunk{background:#2a5;border-radius:3px;}"
-        )
+        self._fusion_pbar.setProperty("ds", "g2_progress_bar")
+        self._fusion_pbar.setStyleSheet("QProgressBar{border-width:1px;border-style:solid;border-radius:3px;text-align:center;height:18px;}QProgressBar::chunk{border-radius:3px;}")
         fbl.addWidget(self._fusion_pbar)
 
         # Its words go to the terminal (block L1, user ruling 2026-09-25):
@@ -1522,7 +1525,8 @@ class MainWindow(QMainWindow):
         # hidden, and never shown.
         self._fusion_lbl = _TerminalStatus("", tag="Step1-Fusion")
         self._fusion_lbl.setAlignment(Qt.AlignCenter)
-        self._fusion_lbl.setStyleSheet("color:#aaa;font-size:10px;")
+        self._fusion_lbl.setProperty("ds", "g2_aaa")
+        self._fusion_lbl.setStyleSheet("font-size:10px;")
         self._fusion_lbl.setWordWrap(True)
         fbl.addWidget(self._fusion_lbl)
 
@@ -2068,7 +2072,11 @@ class MainWindow(QMainWindow):
             btn = QPushButton("TMA cores")
             btn.setCheckable(True)
             btn.setChecked(True)
-            btn.setStyleSheet(MODE_BUTTON_QSS)
+            if which == "step1":
+                theme_widgets.button(btn, "toggle", "padding:2px 10px;font-size:10px;")
+                btn.setStyleSheet(btn.styleSheet() + "QPushButton:checked{font-weight:bold;}")
+            else:
+                btn.setStyleSheet(MODE_BUTTON_QSS)
             btn.setToolTip(TMA_CORES_TIPS[which])
             btn.setVisible(False)
             btn.toggled.connect(lambda _on, w=which: self._on_tma_cores_toggled(w))
@@ -2135,7 +2143,11 @@ class MainWindow(QMainWindow):
             btn = QPushButton("Exclusions")
             btn.setCheckable(True)
             btn.setChecked(True)
-            btn.setStyleSheet(MODE_BUTTON_QSS)
+            if which == "step1":
+                theme_widgets.button(btn, "toggle", "padding:2px 10px;font-size:10px;")
+                btn.setStyleSheet(btn.styleSheet() + "QPushButton:checked{font-weight:bold;}")
+            else:
+                btn.setStyleSheet(MODE_BUTTON_QSS)
             btn.setToolTip(EXCLUSIONS_TIPS[which])
             btn.setVisible(False)
             btn.toggled.connect(lambda _on, w=which: self._on_exclusions_toggled(w))
@@ -9240,6 +9252,9 @@ class MainWindow(QMainWindow):
                 button.setStyleSheet(button.styleSheet().replace(
                     f"QPushButton:hover{{background:{old_hover};}}",
                     f"QPushButton:hover{{background:{new_hover};}}"))
+        from .step1_presegmentation.patches_panel import PatchTile
+        for tile in self.findChildren(PatchTile):
+            tile._restyle()
         for label in self.findChildren(QLabel):
             title = label.property("block01_step_title")
             if title:
@@ -11100,11 +11115,13 @@ class MainWindow(QMainWindow):
             if dirty:
                 why = self.__dict__.get("_fusion_unsaved_why")
                 label.setText("Unsaved fusion changes" + (f" \u2014 {why}" if why else ""))
-                label.setStyleSheet("color:#f4c45e;font-size:10px;")
+                theme.role(label, "g2_fusion_unsaved")
+                label.setStyleSheet("font-size:10px;")
             else:
                 snapshot = self._committed_fusion_settings() or {}
                 label.setText(f"Fusion settings saved · {snapshot.get('hash', '')[:8]}")
-                label.setStyleSheet("color:#6bffa0;font-size:10px;")
+                theme.role(label, "g2_fusion_saved")
+                label.setStyleSheet("font-size:10px;")
         button = getattr(self, "_btn_save_fusion_settings", None)
         if button is not None:
             button.setEnabled(dirty)

@@ -66,13 +66,21 @@ def palette(t):
 
 def stylesheet(t):
     r_sm, r_md = T.RADIUS_SM, T.RADIUS_MD
-    from .widgets import button_qss
+    from .widgets import button_qss, _LIGHT_ACCENT, _rgba
     roles = "\n".join(
         button_qss(role, cls=f'{cls}[ds="{role}"]', _tokens=t)
         for cls in ("QPushButton", "QToolButton")
         for role in ("panel", "run", "danger", "ghost", "toggle", "seg")
     )
+    panel_rules = []
+    for color, light in _LIGHT_ACCENT.items():
+        active = light if t['name'] == 'light' else color
+        role = color[1:]
+        panel_rules.append(f'QGroupBox[ds="g2_panel_{role}"]{{border-color:{_rgba(active, 0.55 if t["name"] == "light" else 0.45)};color:{active};}}')
+        panel_rules.append(f'QGroupBox[ds="g2_s15_{role}"]{{border-color:{active};color:{active};}}')
+    panels = "\n".join(panel_rules)
     return f"""
+{panels}
 QPushButton:!flat {{ background:{t['layer2']}; color:{t['text2']}; border:1px solid {t['border']};
     border-radius:{r_sm}px; padding:3px 10px; }}
 QPushButton:!flat:hover {{ background:{t['layer3']}; color:{t['text']}; }}
@@ -97,6 +105,80 @@ QLabel[ds="step"]:hover {{ color:{t['text2']}; background:{t['hover']}; }}
 QLabel[ds="step"][on="1"] {{ color:{t['text']}; font-weight:bold;
     background:{t['active']}; }}
 QLabel[ds="stepsep"] {{ color:{t['caption']}; background:transparent; }}
+QLabel[ds="g2_heading"] {{ color:{'#31363b' if t['name'] == 'light' else '#eee'}; background:{'#f1f3f5' if t['name'] == 'light' else '#1a1a1a'}; }}
+QLabel[ds="g2_prompt"] {{ color:{'#31363b' if t['name'] == 'light' else '#eee'}; }}
+QLabel[ds="g2_metrics"] {{ color:{'#31363b' if t['name'] == 'light' else '#ddd'}; background:{'#f1f3f5' if t['name'] == 'light' else '#111'}; }}
+QLabel[ds="g2_progress"] {{ color:{'#31363b' if t['name'] == 'light' else '#ccc'}; background:{'#f1f3f5' if t['name'] == 'light' else '#111'}; }}
+QLabel[ds="g2_notice"] {{ color:{'#965300' if t['name'] == 'light' else '#fa8'}; background:{'#fff4e5' if t['name'] == 'light' else '#221'}; }}
+QListWidget[ds="g2_list"] {{ background:{'#fff' if t['name'] == 'light' else '#111'}; border:1px solid {'#aaa' if t['name'] == 'light' else '#333'}; }}
+QListWidget[ds="g2_list"]::item:selected {{ background:{'#d8e6fa' if t['name'] == 'light' else '#1f2f3f'}; }}
+QPushButton[ds="g2_choice"] {{ background:{'#f1f3f5' if t['name'] == 'light' else '#1a1a1a'}; }}
+QLabel[ds="g2_hint"] {{ color:{'#61666b' if t['name'] == 'light' else '#555'}; }}
+QLabel[ds="g2_blue"] {{ color:{'#245cbb' if t['name'] == 'light' else '#8fb8ff'}; }}
+QLabel[ds="g2_selection"] {{ color:{'#245cbb' if t['name'] == 'light' else '#4af'}; border-color:{'#245cbb' if t['name'] == 'light' else '#4af'}; }}
+QLabel[ds="g2_grid_header"] {{ color:{'#31363b' if t['name'] == 'light' else '#ccc'}; border-color:{'#999' if t['name'] == 'light' else '#444'}; }}
+QLabel[ds="g2_grid_header_fill"] {{ color:{'#31363b' if t['name'] == 'light' else '#ccc'}; background:{'#f1f3f5' if t['name'] == 'light' else '#1c1c1c'}; border-color:{'#999' if t['name'] == 'light' else '#444'}; }}
+QWidget[ds="g2_grid_surface"] {{ background:{'#fff' if t['name'] == 'light' else '#0d0d0d'}; }}
+QPushButton[ds="g2_select"] {{ background:{'#f1f3f5' if t['name'] == 'light' else '#333'}; color:{'#31363b' if t['name'] == 'light' else '#aaa'}; border-color:{'#888' if t['name'] == 'light' else '#555'}; }}
+QPushButton[ds="g2_select"]:hover {{ background:{'#d8e6fa' if t['name'] == 'light' else '#445'}; color:{'#0f1115' if t['name'] == 'light' else '#fff'}; }}
+QPushButton[ds="g2_selected"] {{ background:#246;color:#fff;border-color:#4af; }}
+QPushButton[ds="g2_fullscreen"] {{ background:{'#e9f1ff' if t['name'] == 'light' else '#335'};color:{'#245cbb' if t['name'] == 'light' else '#8cf'};border-color:{'#245cbb' if t['name'] == 'light' else '#8cf'}; }}
+QPushButton[ds="g2_fullscreen"]:hover {{ background:{'#d8e6fa' if t['name'] == 'light' else '#446'}; }}
+QPushButton[ds="g2_fullscreen"]:disabled {{ background:{'#f1f3f5' if t['name'] == 'light' else '#222'};color:{'#81858c' if t['name'] == 'light' else '#444'}; }}
+QGroupBox[ds="g2_search_box"] {{ border-color:{'#888' if t['name'] == 'light' else '#666'}; color:{'#31363b' if t['name'] == 'light' else '#ccc'}; }}
+QLabel[ds="g2_777"] {{ color:{'#61666b' if t['name'] == 'light' else '#777'}; }}
+QCheckBox[ds="g2_aaa"] {{ color:{'#61666b' if t['name'] == 'light' else '#aaa'}; }}
+QComboBox[ds="g2_s15_combo"] {{ background:{'#fff' if t['name'] == 'light' else '#1a1a1a'}; color:{'#31363b' if t['name'] == 'light' else '#ddd'}; border-color:{'#999' if t['name'] == 'light' else '#444'}; }}
+QComboBox[ds="g2_s15_combo"]:disabled {{ color:{'#81858c' if t['name'] == 'light' else '#555'}; }}
+QLabel[ds="g2_s15_note"] {{ color:{'#314656' if t['name'] == 'light' else '#cdd'}; background:{'#eaf2f8' if t['name'] == 'light' else '#202830'}; border-color:{'#8aa8bc' if t['name'] == 'light' else '#2c3e50'}; }}
+QLabel[ds="g2_badge_running"] {{ color:{'#965300' if t['name'] == 'light' else '#e5c07b'}; }}
+QLabel[ds="g2_badge_done"] {{ color:{'#16723a' if t['name'] == 'light' else '#6bffa0'}; }}
+QLabel[ds="g2_badge_stopped"] {{ color:{'#965300' if t['name'] == 'light' else '#ffb86c'}; }}
+QLabel[ds="g2_badge_failed"] {{ color:{'#b02020' if t['name'] == 'light' else '#ff6b6b'}; }}
+QLabel[ds="g2_badge_queued"] {{ color:{'#245c88' if t['name'] == 'light' else '#8ecae6'}; }}
+QLabel[ds="g2_badge_idle"] {{ color:{'#61666b' if t['name'] == 'light' else '#777'}; }}
+QLabel[ds="g2_badge_excluded"] {{ color:{'#61666b' if t['name'] == 'light' else '#666'}; }}
+QWidget[ds="g2_row_running"] {{ background:{'#fff4dc' if t['name'] == 'light' else '#2a2416'}; }}
+QWidget[ds="g2_row_done"] {{ background:{'#e5f4e8' if t['name'] == 'light' else '#2a2a2a'}; }}
+QWidget[ds="g2_row_stopped"] {{ background:{'#fff4e5' if t['name'] == 'light' else '#2a2016'}; }}
+QWidget[ds="g2_row_failed"] {{ background:{'#ffebeb' if t['name'] == 'light' else '#2a1616'}; }}
+QLabel[ds="g2_old_warning"] {{ color:{'#965300' if t['name'] == 'light' else '#e5c07b'}; }}
+QLabel[ds="g2_teal"] {{ color:{'#1f6e78' if t['name'] == 'light' else '#56b6c2'}; }}
+QLabel[ds="g2_loaded"] {{ color:{'#16723a' if t['name'] == 'light' else '#4c4'}; }}
+QLabel[ds="g2_loaded_warn"] {{ color:{'#965300' if t['name'] == 'light' else '#fa8'}; }}
+QProgressBar[ds="g2_progress_bar"] {{ color:{'#111' if t['name'] == 'light' else '#fff'};border-color:{'#888' if t['name'] == 'light' else '#444'}; }}
+QProgressBar[ds="g2_progress_bar"]::chunk {{ background:#2a5; }}
+QProgressBar[ds="g2_s15_progress"] {{ background:{'#fff' if t['name'] == 'light' else '#111'};border-color:#4a9; }}
+QProgressBar[ds="g2_s15_progress"]::chunk {{ background:#4a9; }}
+QPushButton[ds="g2_apply"] {{ background:{'#e3f2f1' if t['name'] == 'light' else '#255'};color:{'#165b58' if t['name'] == 'light' else 'white'}; }}
+QPushButton[ds="g2_apply"]:hover {{ background:{'#c6e8e5' if t['name'] == 'light' else '#377'}; }}
+QPushButton[ds="g2_apply"]:disabled {{ background:{'#f1f3f5' if t['name'] == 'light' else '#333'};color:{'#81858c' if t['name'] == 'light' else '#555'}; }}
+QPushButton[ds="g2_back"] {{ color:{'#965300' if t['name'] == 'light' else '#fa8'};border-color:{'#965300' if t['name'] == 'light' else '#fa8'}; }}
+QPushButton[ds="g2_back"]:hover {{ background:{'#fff4e5' if t['name'] == 'light' else '#321'}; }}
+QLabel[ds="g2_run_warning"] {{ color:{'#965300' if t['name'] == 'light' else t['warning']}; }}
+QLineEdit[ds="g2_resolved_path"] {{ color:{t['text'] if t['name'] == 'light' else '#aaa'}; }}
+QPushButton[ds="g2_browse"] {{ color:{'#245cbb' if t['name'] == 'light' else '#4d96ff'};border-color:{'#245cbb' if t['name'] == 'light' else '#4d96ff'}; }}
+QPushButton[ds="g2_browse"]:hover {{ background:{'#e9f1ff' if t['name'] == 'light' else '#1a2a4a'}; }}
+QPushButton[ds="g2_manual"] {{ background:{'#e9eef6' if t['name'] == 'light' else '#444'};color:{'#31363b' if t['name'] == 'light' else '#ccc'}; }}
+QPushButton[ds="g2_manual"]:hover {{ background:#258;color:white; }}
+QLabel[ds="g2_fusion_unsaved"] {{ color:{'#965300' if t['name'] == 'light' else '#f4c45e'}; }}
+QLabel[ds="g2_fusion_saved"] {{ color:{'#16723a' if t['name'] == 'light' else '#6bffa0'}; }}
+QPushButton[ds="g2_yes"] {{ color:{'#247342' if t['name'] == 'light' else '#4fa36d'};border-color:{'#247342' if t['name'] == 'light' else '#4fa36d'};background:{'#f1f3f5' if t['name'] == 'light' else '#1a1a1a'}; }}
+QPushButton[ds="g2_yes"]:checked {{ background:#4fa36d;color:#111; }}
+QPushButton[ds="g2_no"] {{ color:{'#914646' if t['name'] == 'light' else '#a35f5f'};border-color:{'#914646' if t['name'] == 'light' else '#a35f5f'};background:{'#f1f3f5' if t['name'] == 'light' else '#1a1a1a'}; }}
+QPushButton[ds="g2_no"]:checked {{ background:#a35f5f;color:#111; }}
+QPushButton[ds="g2_continue"] {{ background:{'#18783f' if t['name'] == 'light' else '#2a5'};color:white; }}
+QPushButton[ds="g2_continue"]:hover {{ background:{'#126b38' if t['name'] == 'light' else '#3b6'}; }}
+QLabel[ds="g2_bbb"] {{ color:{'#52575c' if t['name'] == 'light' else '#bbb'}; }}
+QLabel[ds="g2_aaa"] {{ color:{'#61666b' if t['name'] == 'light' else '#aaa'}; }}
+QLabel[ds="g2_999"] {{ color:{'#61666b' if t['name'] == 'light' else '#999'}; }}
+QLabel[ds="g2_888"] {{ color:{'#61666b' if t['name'] == 'light' else '#888'}; }}
+QLabel[ds="g2_ddd"] {{ color:{'#31363b' if t['name'] == 'light' else '#ddd'}; }}
+QLabel[ds="g2_warn"] {{ color:{'#965300' if t['name'] == 'light' else '#ffd166'}; }}
+QLabel[ds="g2_bad"] {{ color:{'#b02020' if t['name'] == 'light' else '#ff6b6b'}; }}
+QLabel[ds="g2_text3"] {{ color:{t['text3']}; }}
+QLabel[ds="g2_tile_label"] {{ color:{'#31363b' if t['name'] == 'light' else '#ddd'}; background:{'#f1f3f5' if t['name'] == 'light' else '#1a1a1a'}; }}
+QFrame[ds="g2_patch"][checked="0"] {{ background:{'#f1f3f5' if t['name'] == 'light' else '#1a1a1a'}; }}
 QLabel[ds="caption"] {{ color:{t['text3']}; background:transparent; }}
 QLabel[ds="accent_caption"] {{ color:{t['accent']}; background:transparent; }}
 QLabel[ds="text_caption"] {{ color:{t['text']}; background:transparent; }}

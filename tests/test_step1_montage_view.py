@@ -732,19 +732,29 @@ def test_leaving_out_the_signal_or_the_nucleus_changes_only_the_montages_picture
 
 
 def test_the_montages_buttons_look_like_the_viewers(app, tmp_path, monkeypatch):
-    from block01.ui.step1_button_styles import MODE_BUTTON_QSS, layer_button_qss
     w = _window(app, tmp_path, monkeypatch, _Provider())
     try:
         view = w._preseg_montage
-        # the very same look as the Viewer's Overlay / Fusion
-        assert w._btn_mode_overlay.styleSheet() == MODE_BUTTON_QSS
-        assert view.btn_overlay.styleSheet() == view.btn_fusion.styleSheet() == MODE_BUTTON_QSS
-        # the layer toggles: the same shape, their own colours, not the mode look
+        # The Viewer and montage use the same live theme role and metrics.
+        for b in (w._btn_mode_overlay, view.btn_overlay, view.btn_fusion):
+            assert b.property("ds") == "toggle"
+            assert b.styleSheet() == w._btn_mode_overlay.styleSheet()
+            assert "font-size:10px" in b.styleSheet()
+            assert "padding:2px 10px" in b.styleSheet()
+        # The role's full neutral, hover, pressed, checked and disabled look,
+        # including its radius, is supplied by the application stylesheet.
+        from block01.ui import theme
+        from block01.ui.theme.widgets import button_qss
+        role_style = button_qss("toggle", cls='QPushButton[ds="toggle"]')
+        assert "border-radius:6px" in role_style
+        assert role_style in theme.stylesheet(theme.tokens.THEMES[theme.current_name()])
+        # Layer toggles keep their data colours while their neutral state follows the theme.
+        from block01.ui.step1_button_styles import LAYER_COLORS
         for b, layer in ((view.btn_show_fusion, "membrane"), (view.btn_show_nucleus, "nucleus")):
-            qss = b.styleSheet()
-            assert qss == layer_button_qss(layer) and qss != MODE_BUTTON_QSS
-            for part in ("border-radius:6px", "font-size:10px", "padding:2px 10px"):
-                assert part in qss
+            assert b.property("ds") == "toggle"
+            assert LAYER_COLORS[layer] in b.styleSheet()
+            assert "font-size:10px" in b.styleSheet()
+            assert "padding:2px 10px" in b.styleSheet()
         assert view.btn_show_fusion.styleSheet() != view.btn_show_nucleus.styleSheet()
     finally:
         w.close()

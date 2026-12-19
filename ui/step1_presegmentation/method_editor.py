@@ -47,7 +47,8 @@ class MethodEditorDialog(QtWidgets.QDialog):
         outer.addWidget(self._form_host)
 
         self.count_label = QtWidgets.QLabel("", self)
-        self.count_label.setStyleSheet("color:#bbb;")
+        self.count_label.setProperty("ds", "g2_bbb")
+        self.count_label.setStyleSheet("")
         outer.addWidget(self.count_label)
 
         self.buttons = QtWidgets.QDialogButtonBox(
@@ -101,7 +102,8 @@ class MethodEditorDialog(QtWidgets.QDialog):
                 spec, [spec.default] if spec.fixed else (start.get(spec.key) or [spec.default])))
             edit.setReadOnly(spec.fixed)
             err = QtWidgets.QLabel("", self._form_host)
-            err.setStyleSheet("color:#ff6b6b;font-size:10px;")
+            err.setProperty("ds", "g2_bad")
+            err.setStyleSheet("font-size:10px;")
             err.setWordWrap(True)
             box = QtWidgets.QWidget(self._form_host)
             col = QtWidgets.QVBoxLayout(box)
@@ -110,7 +112,8 @@ class MethodEditorDialog(QtWidgets.QDialog):
             col.addWidget(edit)
             if spec.note:
                 hint = QtWidgets.QLabel(spec.note, box)
-                hint.setStyleSheet("color:#888;font-size:10px;")
+                hint.setProperty("ds", "g2_888")
+                hint.setStyleSheet("font-size:10px;")
                 col.addWidget(hint)
             col.addWidget(err)
             self._form.addRow(spec.describe() + ":", box)
@@ -126,13 +129,15 @@ class MethodEditorDialog(QtWidgets.QDialog):
         except ps.ParamError as exc:
             self._values.pop(key, None)
             err.setText(str(exc))
-            err.setStyleSheet("color:#ff6b6b;font-size:10px;")
+            err.setProperty("ds", "g2_bad")
+            err.setStyleSheet("font-size:10px;")
         else:
             self._values[key] = vals
             err.setText("")
             if note:
                 # A tidy-up, not a refusal: said, but it does not block Save.
-                err.setStyleSheet("color:#ffd166;font-size:10px;")
+                err.setProperty("ds", "g2_warn")
+                err.setStyleSheet("font-size:10px;")
                 err.setText(note)
         self._refresh()
 

@@ -21,7 +21,6 @@ import tifffile
 import zarr
 
 from ...qt import QtWidgets, QtCore, QtGui
-from ...qt import flag_value
 from ...qt.QtCore import Qt, QRectF, QThread, Signal
 from ...qt.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -1031,24 +1030,7 @@ PATCH_BORDER_TOL_PX = 4.0
 PATCH_BORDER_TOL_OV = 1.5
 
 
-# ── the middle-drag pan's diagnostics and its one tolerance ──────────
-#
-# MID_PAN_BLANK_MOVE_TOLERANCE is NOT a delay and NOT a distance
-# threshold: it does not decide WHEN a drag may start (a drag starts at
-# its press and pans on its first move, always). It decides only how much
-# missing evidence is allowed to accumulate before an open gesture is
-# presumed abandoned -- how many consecutive moves that carry NO button
-# information at all may pass, AFTER the platform has once reported the
-# middle button down in this same gesture, before we conclude the release
-# was never delivered. One such move is an anomaly; a run of them with a
-# platform that has proven it can report the button is a lost release.
-MID_PAN_BLANK_MOVE_TOLERANCE = 2
-
-# The one diagnostic switch, default off. Set BLOCK01_MIDPAN_DEBUG=1 in the
-# environment of a REAL desktop run to get one line per middle-button event
-# on stderr; see `_mid_pan_log`. It is read per event rather than captured
-# at import so it can be turned on for a single run without a code change,
-# and so the tests can drive it.
+# Middle-drag diagnostics.
 MID_PAN_DEBUG_ENV = "BLOCK01_MIDPAN_DEBUG"
 
 # Where the readout goes. stderr is where it has always gone, and on a real
@@ -1070,23 +1052,6 @@ def _truthy(name):
     return os.environ.get(name, "") not in ("", "0", "false", "no")
 
 
-# A drag that never reaches the screen and a drag that never reaches the
-# code look identical to the hand holding the mouse. These two bound the
-# extra measurements that tell them apart, and both are inert unless the
-# switch above is on:
-#
-#   * MID_PAN_LOOP_GAP_MS -- the GUI thread is asked every 5 ms whether it
-#     is still there. A silence longer than this is the event loop being
-#     unavailable, which means the NEXT mouse event was late before it was
-#     ever handled: the pointer's own timeline, not the pan's.
-#   * MID_PAN_PAINT_WINDOW_MS -- viewport repaints are logged only while a
-#     gesture is open and for this long after it closes. A camera that
-#     moved on every move while the picture arrived hundreds of ms later is
-#     a drawing problem; the same lines during idle browsing would be noise
-#     and permanent overhead.
-MID_PAN_LOOP_GAP_MS = 25.0
-MID_PAN_PAINT_WINDOW_MS = 500.0
-
 _MID_PAN_LOG_FILE = None            # (path, handle) for the current run
 
 
@@ -1097,15 +1062,8 @@ def _mid_pan_debug_enabled():
 def _mid_pan_log_sink(line):
     """Get one diagnostic line out of the gesture as cheaply as possible.
 
-    When the middle-drag log and the performance timeline name the SAME file,
-    the line goes to `perf_trace`'s single background writer: a bounded,
-    lock-guarded append on this thread, formatted and written elsewhere. It
-    used to `print(..., flush=True)` AND write the file with a flush, on the
-    thread handling the mouse -- and a mouse move is a high-frequency event,
-    so that put terminal rendering and file I/O inside the gesture it was
-    measuring. The line keeps the `time.monotonic()` stamp it was built with,
-    so the timeline still says when the event happened rather than when it
-    reached the disk.
+    When the middle-drag log and performance timeline name the same file,
+    use the timeline's background writer.
 
     With its own file it writes that file directly, and stderr is then OFF
     unless BLOCK01_MIDPAN_STDERR asks for it. With no file at all, stderr is
@@ -1150,34 +1108,6 @@ def _mid_pan_log_sink(line):
             pass
 
 
-def _mid_pan_button_name(buttons):
-    try:
-        buttons = flag_value(buttons)
-    except (TypeError, ValueError):
-        return repr(buttons)
-    if not buttons:
-        return "NoButton"
-    names = []
-    for bit, name in ((flag_value(Qt.LeftButton), "Left"),
-                      (flag_value(Qt.RightButton), "Right"),
-                      (flag_value(Qt.MiddleButton), "Middle")):
-        if buttons & bit:
-            names.append(name)
-            buttons &= ~bit
-    if buttons:
-        names.append(hex(buttons))
-    return "|".join(names)
-
-
-def _mid_pan_widget_name(w):
-    if w is None:
-        return "None"
-    try:
-        return f"{type(w).__name__}@{hex(id(w))}"
-    except Exception:                                       # noqa: BLE001
-        return "<unreadable>"
-
-
 def _view_range_moved(before, after, rel=1e-9):
     """Did the camera actually go somewhere between these two view ranges?
 
@@ -1200,48 +1130,14 @@ def _view_range_moved(before, after, rel=1e-9):
 #  Overview Panel  (ROI polygon + Patch rectangle dual-mode)
 # ══════════════════════════════════════════════════════════════════════
 
-class _MidPanReleaseWatch(QtCore.QObject):
-    """The application-wide half of the middle-drag pan, alive only while a
-    drag is.
+class _NavigatorGraphicsLayoutWidget(pg.GraphicsLayoutWidget):
+    """Keep the panel's viewport filter when Qt replaces the viewport."""
 
-    One job: see the RELEASE, wherever it is delivered. The viewport's own
-    filter sees it whenever Qt's implicit grab holds, and that is the normal
-    case -- but a grab that was refused, transferred, or broken by a popup
-    sends the release to whatever is under the cursor instead, and a gesture
-    that ends only on a release it never receives is a gesture that sticks.
-    Because the drag no longer ends itself on the first move that fails to
-    carry the button, this is what guarantees it ends at all.
-
-    Installed on the application at the press and removed at the cancel, so
-    it filters nothing at all when no middle button is down. Parented to the
-    panel, so a panel that is torn down takes it with it and Qt removes a
-    destroyed filter itself: there is no path on which it outlives the
-    thing it speaks for.
-    """
-
-    def __init__(self, panel):
-        super().__init__(panel)
-        self._panel = panel
-
-    def eventFilter(self, obj, event):
-        panel = self._panel
-        try:
-            t = event.type()
-        except RuntimeError:                                # noqa: BLE001
-            return False
-        try:
-            if t == QtCore.QEvent.MouseButtonRelease:
-                if event.button() == Qt.MiddleButton:
-                    panel._mid_pan_log("app-release", event, obj=obj)
-                    panel._middle_pan_cancel(
-                        "the release, caught by the application filter")
-            elif t in (QtCore.QEvent.MouseMove,
-                       QtCore.QEvent.MouseButtonPress):
-                panel._mid_pan_check_viewport()
-        except RuntimeError:                                # noqa: BLE001
-            pass
-        # Never consumed: this filter watches, it does not answer.
-        return False
+    def setViewport(self, widget):
+        super().setViewport(widget)
+        panel = getattr(self, "_navigator_panel", None)
+        if panel is not None:
+            widget.installEventFilter(panel)
 
 
 class _PanViewBox(pg.ViewBox):
@@ -1567,7 +1463,8 @@ class OverviewPanel(QWidget):
         lay.addWidget(self.hint)
 
         # ── pyqtgraph canvas ──────────────────────────────────────────
-        self.gview = pg.GraphicsLayoutWidget()
+        self.gview = _NavigatorGraphicsLayoutWidget()
+        self.gview._navigator_panel = self
         self.gview.setBackground("#111")
         self.gview.setMinimumSize(240, 260)
         self.gview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -1580,66 +1477,8 @@ class OverviewPanel(QWidget):
         self.img_item = pg.ImageItem()
         self.vb.addItem(self.img_item)
 
-        # The middle-drag pan's whole state.
-        #
-        # `_mid_pan_last` is the last point the gesture was seen at, in
-        # SCENE coordinates, or None when no middle press is being held.
-        # Scene and not view coordinates -- see `_middle_pan_move`, which
-        # is where that distinction is the whole correctness of the
-        # gesture.
-        #
-        # `_mid_pan_grab` is the widget this panel called `grabMouse()` on,
-        # or None. The two are set and cleared together, and the grab is
-        # what makes the gesture reliable: see `_middle_pan_press`.
-        #
-        # `_mid_pan_confirmed` remembers that the platform has, at least
-        # once during THIS gesture, reported the middle button down in a
-        # move. Until it has, a move carrying no buttons at all says
-        # nothing -- see `_middle_pan_move`.
-        #
-        # `_mid_pan_blank` counts consecutive such uninformative moves.
-        #
-        # `_mid_pan_watch` is the application-wide filter that catches the
-        # release wherever it lands; installed for the gesture's lifetime
-        # only.
+        # Last pointer position in scene coordinates, or no anchor.
         self._mid_pan_last = None
-        self._mid_pan_grab = None
-        self._mid_pan_confirmed = False
-        self._mid_pan_blank = 0
-        self._mid_pan_watch = None
-        self._mid_pan_seq = 0
-        self._mid_pan_t0 = None
-        # Diagnostic-only bookkeeping. All of it stays None/False unless
-        # BLOCK01_MIDPAN_DEBUG is on: `_mid_pan_step_t` is when the camera
-        # last moved (so the next repaint can be dated from it),
-        # `_mid_pan_step_painted` whether that step has reached the screen,
-        # `_mid_pan_closed_t` when the last gesture ended (the paint window
-        # outlives it deliberately -- a picture that arrives after the
-        # release is exactly the symptom), and `_mid_pan_gap_*` the GUI
-        # thread's own heartbeat.
-        self._mid_pan_step_t = None
-        self._mid_pan_step_painted = False
-        self._mid_pan_closed_t = None
-        self._mid_pan_gap_timer = None
-        self._mid_pan_gap_last = None
-        # `_mid_pan_prev_arr` / `_mid_pan_prev_ts` are the previous middle
-        # move's arrival time here and the platform's own timestamp ON that
-        # event. The pair is the only thing that separates a hand that
-        # paused from an event that was late: a pause moves both by the
-        # same amount, a delivery stall moves only the arrival.
-        self._mid_pan_prev_arr = None
-        self._mid_pan_prev_ts = None
-        # The scene position this gesture's press was taken at, kept for
-        # the whole gesture: it is the coordinate the platform replays
-        # when the pointer grab is established, and the only position a
-        # move that reports no buttons is refused for.
-        #
-        # `_mid_pan_steps` counts the camera steps this gesture has made.
-        # The replay was measured undoing the FIRST step and never a
-        # later one, so the count -- not a time window -- is what bounds
-        # the refusal to the grab-establishment phase it was seen in.
-        self._mid_pan_press_scene = None
-        self._mid_pan_steps = 0
 
         self.gview.viewport().installEventFilter(self)
         self.gview.installEventFilter(self)
@@ -3309,693 +3148,52 @@ class OverviewPanel(QWidget):
 
     # ── Event filter ─────────────────────────────────────────────────
 
-    # ── the middle-drag pan ───────────────────────────────────────────
-    #
-    # Three short handlers rather than one, so that "a press starts it, each
-    # move pans once, the release ends it" is a property of the code and not
-    # of a state machine that has to be read to be believed.
-
-    #: A press this soon after the open gesture's own, at (almost) the same
-    #: place, is its replay, not a new gesture.
-    MID_PAN_REPLAY_S = 0.05
-    MID_PAN_REPLAY_PX = 3.0
-
-    def _mid_pan_is_replay(self, event):
-        t0 = getattr(self, "_mid_pan_t0", None)
-        start = getattr(self, "_mid_pan_press_scene", None)
-        if t0 is None or start is None or time.monotonic() - t0 > self.MID_PAN_REPLAY_S:
-            return False
-        pos = self._mid_pan_scene_pos(event)
-        try:
-            return abs(pos.x() - start.x()) <= self.MID_PAN_REPLAY_PX \
-                and abs(pos.y() - start.y()) <= self.MID_PAN_REPLAY_PX
-        except AttributeError:
-            return False
-
-    def _middle_pan_press(self, event):
-        """Open the gesture. From here until the release this viewport owns
-        the pointer, and no other branch of the filter runs for it.
-
-        The gesture is OPEN from the moment this anchor is recorded, and
-        from nothing else. `_mid_pan_last` is set BEFORE the grab is
-        attempted and is not conditional on it, so a press whose grab is
-        refused -- the offscreen platform says so out loud, and a
-        real X server can refuse or transfer one at any moment -- still
-        starts a drag that the moves and the release complete. That
-        ordering is the whole fix for "the middle button only pans after I
-        left-click first": the gesture now depends on this viewport's own
-        press, not on a process-wide singleton some popup owns.
-
-        `grabMouse()` is then an ENHANCEMENT, taken best-effort: it routes
-        moves and the release here even after the cursor has left the
-        window, which is what a drag that runs off the edge of a small
-        thumbnail needs. Failure to take it costs that and nothing else.
-
-        The grabbed widget is REMEMBERED rather than re-derived at release
-        time: `gview.viewport()` can be replaced under us (Qt does it when
-        a viewport is swapped), and releasing a different widget than the
-        one that was grabbed would leave the grab standing forever, which
-        is a frozen application. Anything that ends the gesture goes
-        through `_middle_pan_cancel`, which releases exactly what it took.
-        """
-        # A REPLAYED press of the gesture already open (the button is still
-        # down; the real X logs show one ~6-8 ms after about a fifth of the
-        # presses): kept as it is -- restarting would move the anchor and
-        # re-take the grab, and the first step would be applied twice.
-        if self._mid_pan_last is not None and self._mid_pan_is_replay(event):
-            self._mid_pan_log("dup-press", event)
-            try:
-                event.accept()
-            except (AttributeError, RuntimeError):
-                pass
-            return True
-        # Defensive: a press arriving while a previous gesture is somehow
-        # still held must not leak that grab.
-        self._middle_pan_cancel("a new press arrived on an open gesture")
-        viewport = self._mid_pan_viewport()
-        self._mid_pan_last = self._mid_pan_scene_pos(event)
-        self._mid_pan_press_scene = self._mid_pan_last
-        self._mid_pan_confirmed = False
-        self._mid_pan_blank = 0
-        self._mid_pan_seq += 1
-        self._mid_pan_t0 = time.monotonic()
-        if viewport is not None:
-            try:
-                viewport.grabMouse()
-            except RuntimeError:
-                viewport = None
-            else:
-                self._mid_pan_grab = viewport
-        self._mid_pan_watch_start()
-        self._mid_pan_step_t = None
-        self._mid_pan_step_painted = False
-        # A new gesture measures its own arrival gaps: carrying the last
-        # one's would report the time between two drags as a stall.
-        self._mid_pan_prev_arr = None
-        self._mid_pan_prev_ts = None
-        self._mid_pan_gap_start()
-        self._mid_pan_log("press", event, extra=self._mid_pan_arrival(event))
-        try:
-            event.accept()
-        except (AttributeError, RuntimeError):
-            pass
-        return True
-
-    # ── the diagnostic switch ────────────────────────────────────────
-    #
-    # Default off, one env var, one line per event, monotonic timestamps.
-    # It exists because the failure it is aimed at cannot be reproduced
-    # offscreen: the tests below can CONSTRUCT the sequence the desk
-    # reported, but only a real X server can say which of the possible
-    # causes actually produces it. So the machine that has the bug is the
-    # instrument, and this is its readout.
-
-    def _mid_pan_log(self, what, event=None, obj=None, reason=None,
-                     extra=None):
-        if not _mid_pan_debug_enabled():
-            return
-        try:
-            self._mid_pan_log_line(what, event, obj, reason, extra)
-        except Exception as exc:                            # noqa: BLE001
-            # A diagnostic that can break the gesture it is diagnosing is
-            # worse than no diagnostic.
-            try:
-                print(f"MIDPAN log-failed what={what} err={exc!r}",
-                      file=sys.stderr, flush=True)
-            except Exception:                               # noqa: BLE001
-                pass
-
-    def _mid_pan_log_line(self, what, event, obj, reason, extra=None):
-        now = time.monotonic()
-        t0 = self._mid_pan_t0
-        since = "n/a" if t0 is None else f"{(now - t0) * 1000.0:.1f}ms"
-        app = QtWidgets.QApplication.instance()
-        ev_type = ev_btn = ev_buttons = "n/a"
-        if event is not None:
-            try:
-                ev_type = flag_value(event.type())
-            except (AttributeError, RuntimeError):
-                pass
-            try:
-                ev_btn = _mid_pan_button_name(event.button())
-            except (AttributeError, RuntimeError):
-                pass
-            try:
-                ev_buttons = _mid_pan_button_name(event.buttons())
-            except (AttributeError, RuntimeError):
-                pass
-        try:
-            app_buttons = _mid_pan_button_name(
-                QtWidgets.QApplication.mouseButtons())
-        except Exception:                                   # noqa: BLE001
-            app_buttons = "n/a"
-        try:
-            scene_grab = _mid_pan_widget_name(
-                self.gview.scene().mouseGrabberItem())
-        except Exception:                                   # noqa: BLE001
-            scene_grab = "n/a"
-        try:
-            focus = _mid_pan_widget_name(app.focusWidget() if app else None)
-        except Exception:                                   # noqa: BLE001
-            focus = "n/a"
-        try:
-            active = self.window().isActiveWindow()
-        except Exception:                                   # noqa: BLE001
-            active = "n/a"
-        fields = [
-            f"MIDPAN t={now:.6f}",
-            f"gid={self._mid_pan_seq}",
-            f"panel={_mid_pan_widget_name(self)}",
-            f"what={what}",
-            f"obj={_mid_pan_widget_name(obj) if obj is not None else 'viewport'}",
-            f"type={ev_type}",
-            f"button={ev_btn}",
-            f"buttons={ev_buttons}",
-            f"app_buttons={app_buttons}",
-            f"grabber={_mid_pan_widget_name(QtWidgets.QWidget.mouseGrabber())}",
-            f"scene_grab={scene_grab}",
-            f"focus={focus}",
-            f"active={active}",
-            f"last={'set' if self._mid_pan_last is not None else 'None'}",
-            f"grab={_mid_pan_widget_name(self._mid_pan_grab)}",
-            f"confirmed={self._mid_pan_confirmed}",
-            f"blank={self._mid_pan_blank}",
-            f"watch={self._mid_pan_watch is not None}",
-            f"sel_patch={getattr(self, '_selected_patch_idx', 'n/a')}",
-            f"patch_drag={getattr(self, '_patch_drag', None) is not None}",
-            f"drag_start={getattr(self, '_drag_start', None)!r}",
-            f"swallow={getattr(self, '_adjust_swallow', 'n/a')}",
-            f"since_press={since}",
-        ]
-        # The measured fields come last and only when the call site measured
-        # something, so the field set of an ordinary event line is the one
-        # the previous runs produced and a reader (or a test) can still
-        # index it by name.
-        for key, value in (extra or {}).items():
-            fields.append(f"{key}={value}")
-        if reason is not None:
-            fields.append(f"closed_by={reason}")
-        _mid_pan_log_sink(" ".join(str(f) for f in fields))
+    def _mid_pan_log(self, action):
+        if _mid_pan_debug_enabled():
+            _mid_pan_log_sink(f"MIDPAN {action}")
 
     def _mid_pan_viewport(self):
-        """The viewport widget the gesture is owned at, or None once the
-        graphics view has been destroyed."""
-        gview = getattr(self, "gview", None)
-        if gview is None:
-            return None
         try:
-            return gview.viewport()
+            return self.gview.viewport()
         except RuntimeError:
             return None
-
-    def _middle_pan_holding(self):
-        """True while a middle press taken at THIS viewport is still open.
-
-        One fact, and it is this panel's own: a press was seen here and
-        neither a release nor a cancellation has closed it. What may then
-        end it is weighed in `_middle_pan_move` -- a release, a positively
-        contradicting button state, or a sustained absence of one -- and
-        never a single missing flag on a single move.
-
-        `QWidget.mouseGrabber()` is deliberately NOT consulted. It used to
-        be the second half of this test, and it is the wrong kind of fact
-        to hang a gesture on: a process-wide singleton, describing the
-        application rather than the event in hand, that this panel neither
-        owns nor can keep. Any other widget calling `grabMouse()` replaces
-        it -- Qt releases the previous grabber first -- and a platform grab
-        can be refused or transferred, which the offscreen plugin says out
-        loud every time it records one it could not take. In each of those
-        cases the middle moves still ARRIVE here, with the middle button
-        still down, and the gate threw them away from the very first one,
-        so the drag did nothing at all. Discarding an event this widget
-        legitimately received, because of a global that says nothing about
-        that event, is never right; a move that is not ours does not reach
-        us in the first place.
-
-        (Qt's own popups are NOT among the thieves, measured rather than
-        assumed: a menu or a combo box opened over a standing grab takes
-        it and gives it back to the same widget on the way out. What is
-        left is enough -- the gate is unsound whether or not any one
-        caller trips it.)
-
-        The grab is still TAKEN at the press -- see `_middle_pan_press` --
-        because it is what keeps the drag alive once the cursor leaves the
-        window. It is an enhancement, and enhancements are not
-        preconditions.
-        """
-        return self._mid_pan_last is not None
-
-    def _mid_pan_watch_start(self):
-        """Watch the whole application for this gesture's release.
-
-        Installed at the press and removed at the cancel, so outside a
-        drag there is no application-wide filter at all. The watcher object
-        itself is created once and parented to this panel, which is what
-        makes "removed on destroy" true without a single line of teardown:
-        Qt drops a destroyed filter by itself.
-        """
-        app = QtWidgets.QApplication.instance()
-        if app is None:
-            return
-        if self._mid_pan_watch is not None:
-            return
-        watch = getattr(self, "_mid_pan_watch_obj", None)
-        if watch is None:
-            watch = _MidPanReleaseWatch(self)
-            self._mid_pan_watch_obj = watch
-        try:
-            app.installEventFilter(watch)
-        except RuntimeError:                                # noqa: BLE001
-            return
-        self._mid_pan_watch = watch
-
-    def _mid_pan_watch_stop(self):
-        watch, self._mid_pan_watch = self._mid_pan_watch, None
-        if watch is None:
-            return
-        app = QtWidgets.QApplication.instance()
-        if app is None:
-            return
-        try:
-            app.removeEventFilter(watch)
-        except RuntimeError:                                # noqa: BLE001
-            pass
-
-    def _mid_pan_gap_start(self):
-        """Ask the GUI thread every 5 ms whether it is still there.
-
-        A drag can feel dead or heavy for a reason that has nothing to do
-        with the mouse: if the event loop is busy for 200 ms, the pointer's
-        events wait 200 ms before any of this code sees them, and every
-        timestamp downstream is already late. Nothing in the log so far can
-        tell that apart from an event that was never delivered, because
-        both look like a missing line.
-
-        A timer is the only instrument that can: it should tick 200 times a
-        second, so a silence IS the thread being unavailable, measured from
-        the inside. It exists only while a gesture is open and only while
-        the switch is on -- a permanent 5 ms timer in a viewer that reads
-        slides would be exactly the kind of overhead this diagnostic must
-        not leave behind.
-        """
-        if not _mid_pan_debug_enabled():
-            return
-        if self._mid_pan_gap_timer is not None:
-            return
-        try:
-            timer = QtCore.QTimer(self)
-            timer.setInterval(5)
-            timer.timeout.connect(self._mid_pan_gap_tick)
-            self._mid_pan_gap_last = time.monotonic()
-            timer.start()
-        except Exception:                                   # noqa: BLE001
-            return
-        self._mid_pan_gap_timer = timer
-
-    def _mid_pan_gap_tick(self):
-        now = time.monotonic()
-        last, self._mid_pan_gap_last = self._mid_pan_gap_last, now
-        if last is None:
-            return
-        gap = (now - last) * 1000.0
-        if gap > MID_PAN_LOOP_GAP_MS:
-            self._mid_pan_log("loop-gap", extra={
-                "gap_ms": f"{gap:.1f}",
-                "expected_ms": "5",
-            })
-
-    def _mid_pan_gap_stop(self):
-        timer, self._mid_pan_gap_timer = self._mid_pan_gap_timer, None
-        self._mid_pan_gap_last = None
-        if timer is None:
-            return
-        try:
-            timer.stop()
-            timer.deleteLater()
-        except Exception:                                   # noqa: BLE001
-            pass
-
-    def _mid_pan_arrival(self, event):
-        """How late this move was, if it was late at all.
-
-        A drag that stutters looks the same in the log whether no input
-        was produced or the event took 300 ms to arrive: both are a hole
-        in the timeline. The platform stamps every mouse event with the
-        time the input reached it, so the two are separable --
-
-          arr_gap   ms since the previous middle move reached this handler
-          ts_gap    ms between the platform's stamps on those two events
-          late_ms   arr_gap - ts_gap: how much of the hole was delivery
-
-        A large `late_ms` says the event waited AFTER it was stamped --
-        behind a busy GUI thread, behind this application's own queue --
-        and the heartbeat then says whether this thread was what held it.
-        A `late_ms` near zero says only that the hole was NOT there: it
-        opened before the event was stamped, or no event was produced at
-        all. Which of those it was -- a hand that stopped, a device or
-        driver that reported nothing, coalescing upstream of the stamp --
-        this cannot distinguish, and the log must not be read as if it
-        could. Empty with the switch off, and then costs one environment
-        read per event.
-        """
-        if not _mid_pan_debug_enabled():
-            return None
-        now = time.monotonic()
-        ts = None
-        try:
-            ts = int(event.timestamp())
-        except (AttributeError, RuntimeError, TypeError, ValueError):
-            ts = None
-        out = {"qt_ts": "n/a" if ts is None else ts}
-        prev_arr, prev_ts = self._mid_pan_prev_arr, self._mid_pan_prev_ts
-        if prev_arr is not None:
-            arr_gap = (now - prev_arr) * 1000.0
-            out["arr_gap"] = f"{arr_gap:.1f}"
-            if ts is not None and prev_ts is not None:
-                ts_gap = float(ts - prev_ts)
-                out["ts_gap"] = f"{ts_gap:.1f}"
-                out["late_ms"] = f"{arr_gap - ts_gap:.1f}"
-        self._mid_pan_prev_arr = now
-        self._mid_pan_prev_ts = ts
-        return out
-
-    def _mid_pan_log_paint(self):
-        """Date the viewport's repaint from the camera step that asked for it.
-
-        Only the FIRST repaint after a step is logged, because that is the
-        one the eye is waiting for; the rest of a scene's repaints say
-        nothing about whether the picture followed the hand. Bounded to an
-        open gesture plus MID_PAN_PAINT_WINDOW_MS after it closes, so
-        ordinary browsing costs no more than the environment read that
-        every event already pays, even with the switch on.
-        """
-        if not _mid_pan_debug_enabled():
-            return
-        open_now = self._mid_pan_last is not None
-        closed = self._mid_pan_closed_t
-        recent = (closed is not None
-                  and (time.monotonic() - closed) * 1000.0
-                  <= MID_PAN_PAINT_WINDOW_MS)
-        if not (open_now or recent):
-            return
-        step_t = self._mid_pan_step_t
-        if step_t is None or self._mid_pan_step_painted:
-            return
-        self._mid_pan_step_painted = True
-        self._mid_pan_log("paint", extra={
-            "after_step_ms": f"{(time.monotonic() - step_t) * 1000.0:.2f}",
-            "gesture_open": open_now,
-        })
-
-    def _mid_pan_check_viewport(self):
-        """End an open gesture whose viewport has been swapped underneath.
-
-        A graphics view can replace its viewport at any time, and a gesture
-        anchored to a widget that is no longer the panel's own can never be
-        completed by anything the panel will see again. Checked from the
-        application watcher rather than on a timer, so it costs nothing
-        except while a drag is open.
-        """
-        if self._mid_pan_last is None:
-            return
-        held = self._mid_pan_grab
-        if held is None:
-            return
-        current = self._mid_pan_viewport()
-        if current is not None and held is not current:
-            self._middle_pan_cancel("the viewport was replaced under the drag")
 
     def _middle_pan_cancel(self, reason=None):
-        """End the gesture and give the pointer back, from wherever.
+        if self._mid_pan_last is not None:
+            self._mid_pan_last = None
+            self._mid_pan_log("clear")
 
-        The one place the grab is released, so there is exactly one answer
-        to "who releases it" -- the release event, a lost button, a hidden
-        or deactivated or closed window, a dataset reload that replaces the
-        viewport, and teardown all come here. Safe to call unconditionally.
-
-        The release is CONDITIONAL on still BEING the grabber, and that is
-        measured rather than assumed: `QWidget.releaseMouse()` clears the
-        application's one grabber even when called on a widget that is not
-        holding it. An unconditional release here would therefore take the
-        pointer away from whoever took it from us and leave that widget
-        waiting for events it will never get. We give back exactly what we
-        still hold, and nothing else.
-        """
-        was_open = self._mid_pan_last is not None or self._mid_pan_grab is not None
-        if was_open and reason is not None:
-            self._mid_pan_log("cancel", reason=reason)
-        held, self._mid_pan_grab = self._mid_pan_grab, None
-        self._mid_pan_last = None
-        self._mid_pan_press_scene = None
-        self._mid_pan_steps = 0
-        self._mid_pan_confirmed = False
-        self._mid_pan_blank = 0
-        self._mid_pan_watch_stop()
-        # The heartbeat goes with the gesture; the paint window outlives it
-        # on purpose, so a repaint that lands after the release is still
-        # dated from the step that asked for it.
-        if was_open:
-            self._mid_pan_closed_t = time.monotonic()
-        self._mid_pan_gap_stop()
-        if held is None:
-            return
-        try:
-            if QtWidgets.QWidget.mouseGrabber() is held:
-                held.releaseMouse()
-        except RuntimeError:
-            pass
-
-    def _middle_pan_move(self, event):
-        """Pan by exactly this move's displacement.
-
-        The anchor is kept in SCENE coordinates and both ends of the step
-        are mapped into view coordinates HERE, in the same frame, just
-        before the translation. That ordering is the whole correctness of
-        the gesture: view coordinates are defined by the camera, so an
-        anchor stored as a view point silently means something different
-        once the camera has moved, and the drag comes out longer than the
-        cursor travelled. Measured, storing the view point overshot a 60 px
-        drag by a quarter of itself.
-
-        Panning the camera by the negative of the step is what makes the
-        picture follow the cursor. The anchor then becomes this point, so
-        the next move measures from here: each move translates once, and the
-        steps telescope to exactly the whole drag.
-
-        WHICH moves count is the whole of the "I have to hold the button
-        for a second before it will drag" report, and the rule this used to
-        apply was:
-
-            if not (event.buttons() & Qt.MiddleButton): cancel()
-
-        -- one move without the flag killed the gesture permanently. That
-        is exactly one bit of evidence, taken as decisive, and the desk's
-        symptom is what a missing bit looks like: press, move at once,
-        nothing ever again; press, WAIT, move, and it works. Waiting does
-        not enable anything in this code -- there is no timer here -- but
-        it does give the platform time to settle the button state it
-        reports on the first moves after a press. So the suspicion under
-        test is that those first moves arrive with NoButton and the old
-        line threw the whole drag away on the first of them.
-
-        The rule now ranks the evidence instead of taking the first bit
-        that comes:
-
-          * `buttons()` (or the application's own view of the buttons)
-            carries the middle button -> the drag is confirmed and pans.
-          * `buttons()` is non-empty but has no middle button -- some OTHER
-            button is down and ours is not -- that is a POSITIVE
-            contradiction, reported by a platform that is demonstrably
-            telling us about buttons. The drag is over.
-          * `buttons()` is empty: the platform is telling us nothing at
-            all. A press we saw ourselves outranks an absence, so the move
-            pans. Only a RUN of such moves, and only after the middle
-            button has once been reported down in this same gesture, is
-            read as a release we never received.
-
-        A drag that is never confirmed therefore never ends on a move --
-        it ends on its release, which `_MidPanReleaseWatch` catches even
-        when it lands on another widget entirely. That is what makes it
-        safe to stop trusting a single blank move.
-
-        `QApplication.mouseButtons()` is consulted only as a SECOND way to
-        confirm, never to contradict. Whether it is more reliable than
-        `event.buttons()` on the affected machine is UNVERIFIED here: no
-        offscreen test can produce the disagreement, and only the log from
-        `BLOCK01_MIDPAN_DEBUG=1` on the real desk can say. Used this way
-        it cannot make things worse if it is wrong in the same direction,
-        because it can only ever add a reason to keep panning.
-        """
-        buttons = event.buttons()
-        trusted = bool(buttons & Qt.MiddleButton)
-        if trusted:
-            self._mid_pan_confirmed = True
-            self._mid_pan_blank = 0
-        elif buttons:
-            self._mid_pan_log("move-contradicted", event)
-            self._middle_pan_cancel(
-                "a move reported other buttons down and not the middle one")
-            return True
-        else:
-            app_buttons = Qt.NoButton
-            try:
-                app_buttons = QtWidgets.QApplication.mouseButtons()
-            except Exception:                               # noqa: BLE001
-                pass
-            if app_buttons & Qt.MiddleButton:
-                self._mid_pan_confirmed = True
-                self._mid_pan_blank = 0
-            else:
-                self._mid_pan_blank += 1
-                self._mid_pan_log("move-blank", event)
-                if (self._mid_pan_confirmed
-                        and self._mid_pan_blank > MID_PAN_BLANK_MOVE_TOLERANCE):
-                    self._middle_pan_cancel(
-                        "a run of moves carried no buttons after the middle "
-                        "button had been reported down")
-                    return True
-        self._mid_pan_log("move", event, extra=self._mid_pan_arrival(event))
-        last_scene = self._mid_pan_last
-        now_scene = self._mid_pan_scene_pos(event)
-        if (not trusted
-                and self._mid_pan_app_middle()
-                and self._mid_pan_steps == 1
-                and now_scene is not None
-                and last_scene is not None
-                and self._mid_pan_press_scene is not None
-                and now_scene == self._mid_pan_press_scene
-                and now_scene != last_scene):
-            # The one signature the real desk produced, and nothing
-            # wider. MEASURED over 125 gestures and 1313 moves
-            # (docs/midpan_real_x_evidence/): 38 moves reported
-            # buttons=NoButton, all 38 of them with
-            # QApplication.mouseButtons() still reading Middle, and 31 of
-            # them exactly undid a camera step -- dx and dy negated to
-            # the last bit of a double. In 31 cases out of 31 the undone
-            # step was the gesture's FIRST, never a later one. So the
-            # position they carried was not merely stale, it was the
-            # PRESS position, replayed when `grabMouse()` establishes the
-            # pointer grab. This handler pans from absolute positions, so
-            # it panned the picture out and straight back, and a quarter
-            # of all drags lost their first fraction -- "the middle drag
-            # does nothing at first".
-            #
-            # Every clause below is one of those observations, and there
-            # is no clause that is not:
-            #
-            #   not trusted            the event reported no button
-            #   _mid_pan_app_middle    the platform still says middle-down
-            #   _mid_pan_steps == 1    it would undo the FIRST step, which
-            #                          is where all 31 were seen -- the
-            #                          grab-establishment phase, bounded
-            #                          by a fact rather than by inventing
-            #                          a 4-17 ms window
-            #   position == press      the coordinate the grab replays
-            #   position != anchor     we are not already sitting there,
-            #                          where the move is a no-op anyway
-            #
-            # So a legitimate return to the press position -- a hand that
-            # dragged out and came back, several steps in, on a move the
-            # platform failed to label -- is NOT refused: by then this
-            # gesture has made more than one step. Nor is a blank move at
-            # a real new position, at any point. Refusing either would
-            # rebuild the reported complaint from the other side.
-            #
-            # The button ranking above is untouched: this move has already
-            # had its say about whether the drag is still live, including
-            # ending it if a run of them says the release was lost.
-            self._mid_pan_log("stale-grab-move", event)
-            return True
-        if last_scene is None or now_scene is None:
-            self._mid_pan_last = now_scene
-            return True
-        try:
-            last = self.vb.mapSceneToView(last_scene)
-            now = self.vb.mapSceneToView(now_scene)
-        except Exception:                                   # noqa: BLE001
-            self._mid_pan_last = now_scene
-            return True
-        dx = now.x() - last.x()
-        dy = now.y() - last.y()
-        self._mid_pan_last = now_scene
-        if dx or dy:
-            # Measured only when the switch is on: the camera step's own
-            # cost and whether the range it was asked to move actually
-            # moved. Together with the paint line that follows it these
-            # separate "the code never ran" from "the code ran and the
-            # screen did not follow" -- the two the hand cannot tell apart.
-            measuring = _mid_pan_debug_enabled()
-            step_t0 = time.monotonic() if measuring else None
-            before = self.vb.viewRange() if measuring else None
-            self.vb._resetTarget()
-            self.vb.translateBy(x=-dx, y=-dy)
-            # `sigRangeChangedManually` is NOT emitted here. It was, once
-            # per move, and nothing listens to it: nothing in this
-            # application connects it, and in pyqtgraph only PlotItem
-            # forwards it onward -- this panel's plot is a bare ViewBox in
-            # a GraphicsLayoutWidget, not a PlotItem. The camera work is
-            # `_resetTarget()` + `translateBy()`, which is what actually
-            # moves the view and disables the auto-range that would fight
-            # it; the signal was only ever an announcement, and it was
-            # announced to no one, on the hottest path this panel has.
-            if measuring:
-                after = self.vb.viewRange()
-                self._mid_pan_step_t = time.monotonic()
-                self._mid_pan_step_painted = False
-                self._mid_pan_log("move-applied", event, extra={
-                    "took_ms": f"{(self._mid_pan_step_t - step_t0) * 1000.0:.2f}",
-                    "moved": _view_range_moved(before, after),
-                    "dx_view": f"{dx:.4f}",
-                    "dy_view": f"{dy:.4f}",
-                    "range_x": f"({after[0][0]:.2f},{after[0][1]:.2f})",
-                    "range_y": f"({after[1][0]:.2f},{after[1][1]:.2f})",
-                })
-            # A step that translated is a camera the user has moved. The
-            # PRESS is not: a middle click that never moved anywhere leaves
-            # the panel owning the camera, so a stray click on a
-            # half-loaded thumbnail does not cost that slide its one
-            # automatic fit.
-            self._thumbnail_camera_touched = True
-            self._mid_pan_steps += 1
+    def _middle_pan_press(self, event):
+        self._mid_pan_last = self._mid_pan_scene_pos(event)
+        self._mid_pan_log("press")
+        event.accept()
         return True
 
-    def _mid_pan_app_middle(self):
-        """Does the application-wide button state still say middle-down?
-
-        Part of the replay's measured signature: all 38 of the run's moves
-        that reported no buttons had `QApplication.mouseButtons()` reading
-        Middle, the 31 that undid a step among them. Read here only to
-        REFUSE a position, never to keep a gesture alive on its own --
-        that direction stays where it was, in the ranking above.
-        """
-        try:
-            return bool(QtWidgets.QApplication.mouseButtons() & Qt.MiddleButton)
-        except Exception:                                   # noqa: BLE001
-            return False
+    def _middle_pan_move(self, event):
+        now_scene = self._mid_pan_scene_pos(event)
+        last_scene = self._mid_pan_last
+        self._mid_pan_last = now_scene
+        if last_scene is None:
+            self._mid_pan_log("late-anchor")
+        elif now_scene is not None:
+            last = self.vb.mapSceneToView(last_scene)
+            now = self.vb.mapSceneToView(now_scene)
+            dx, dy = now.x() - last.x(), now.y() - last.y()
+            if dx or dy:
+                self.vb._resetTarget()
+                self.vb.translateBy(x=-dx, y=-dy)
+                self._thumbnail_camera_touched = True
+                self._mid_pan_log("pan")
+        event.accept()
+        return True
 
     def _middle_pan_release(self, event):
-        """Give the pointer back and forget the anchor.
-
-        The anchor is cleared as well as the grab, so the NEXT gesture
-        measures from its own press: an inherited anchor would make the
-        first move of the second drag jump by the distance between the two
-        drags.
-        """
-        self._mid_pan_log("release", event)
-        self._middle_pan_cancel("the middle button's release at the viewport")
-        try:
-            event.accept()
-        except (AttributeError, RuntimeError):
-            pass
+        self._middle_pan_cancel()
+        event.accept()
         return True
 
     def hideEvent(self, event):
-        """A hidden panel is not holding anything.
-
-        The panel, not only its viewport: the Tissue Navigator popup is
-        hidden as a WINDOW, and a window hidden with a grab still standing
-        takes the pointer away from the whole application.
-        """
+        """Forget the anchor when the panel is hidden."""
         self._middle_pan_cancel("the panel was hidden")
         super().hideEvent(event)
 
@@ -4027,7 +3225,7 @@ class OverviewPanel(QWidget):
         happen between one move and the next.
         """
         try:
-            return self.gview.mapToScene(event.pos())
+            return self.gview.mapToScene(event.position().toPoint())
         except Exception:                                   # noqa: BLE001
             return None
 
@@ -4037,22 +3235,8 @@ class OverviewPanel(QWidget):
                 obj is self.gview and t == QtCore.QEvent.KeyPress):
             return super().eventFilter(obj, event)
 
-        # A held middle drag must not survive the viewport going away from
-        # under it: an application that keeps a mouse grab on a hidden or
-        # closed widget answers no further input at all. Checked before
-        # every other branch, and NOT consumed -- these are the viewport's
-        # own events and it still has to process them.
-        #
-        # `FocusOut` is deliberately NOT one of them. Which widget holds the
-        # keyboard is not a fact about the pointer, and cancelling a live
-        # middle drag on a focus change is the same mistake the grabber gate
-        # was: it ends a gesture the user is still making, for a reason that
-        # has nothing to do with the gesture. A window going away or going
-        # inactive is different -- there the pointer really is gone.
-        if t in (QtCore.QEvent.Hide, QtCore.QEvent.Close,
-                 QtCore.QEvent.WindowDeactivate):
-            self._middle_pan_cancel(
-                "the viewport was hidden, closed or deactivated")
+        if t in (QtCore.QEvent.Hide, QtCore.QEvent.Close):
+            self._middle_pan_cancel()
 
         # ── Key press (ROI mode) ──────────────────────────────────────
         if t == QtCore.QEvent.KeyPress and self._mode == 'roi':
@@ -4103,76 +3287,17 @@ class OverviewPanel(QWidget):
                 self._thumbnail_camera_touched = True
             return True
 
-        # ── The middle button pans, in every mode ─────────────────────
-        #
-        # ONE handler, above every mode branch and above the adjust state,
-        # in the ONE class both thumbnails are instances of -- the page's
-        # own and the Tissue Navigator popup's. The thumbnail is a map you
-        # have to be able to move under a zoom, and the left button is
-        # spoken for everywhere: it draws rectangles in patch mode, adds
-        # vertices in ROI mode, navigates with no tool out, and edits the
-        # selected rectangle in the adjust state. The middle button is the
-        # one gesture that means the same thing in all four, so it is the
-        # one that pans.
-        #
-        # It is owned HERE, at the viewport, and not one layer down in
-        # `ViewBox.mouseDragEvent`, because this is where the events
-        # measurably are. A four-move middle drag delivered to the window in
-        # the real hierarchy reaches this viewport as press=1 move=4
-        # release=1, while pyqtgraph's scene built a drag event for only two
-        # of those four moves -- and on the user's machine, for the popup,
-        # none. The press opening the gesture is what makes this reliable:
-        # the moves and the release that arrive HERE are the gesture, and no
-        # global state gets a vote on whether they count. A grab is taken as
-        # well, so that a drag which runs off the edge of the thumbnail keeps
-        # coming here -- but it is an enhancement, not a precondition.
-        #
-        # Consumed rather than passed on: every branch below is then reached
-        # only with the middle button up, so none of them has to know this
-        # gesture exists, and `_adjust_swallow` is left alone -- it belongs
-        # to the press that ENDS an adjustment, and no middle press is that.
-        # A middle DOUBLE-CLICK is a press too (measured on the real X server,
-        # docs/midpan_real_x_evidence/2026-10-20): a press within Qt's
-        # double-click interval of the last one is delivered ONLY as
-        # MouseButtonDblClick -- the Press itself is swallowed -- so a quick
-        # retry after a drag that felt dead never opened its gesture.
+        # Consume middle-button events before they reach the scene.
         if t in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonDblClick) \
                 and event.button() == Qt.MiddleButton:
-            if t == QtCore.QEvent.MouseButtonDblClick:
-                self._mid_pan_log("dblclick", event)
             return self._middle_pan_press(event)
-        if t == QtCore.QEvent.MouseMove and self._middle_pan_holding():
-            # A move that reached this viewport with our own press still
-            # open IS this gesture's move. `_middle_pan_move` decides on the
-            # one thing that can still contradict that -- the middle button
-            # no longer being down -- and on nothing else.
-            return self._middle_pan_move(event)
+        if t == QtCore.QEvent.MouseMove:
+            if event.buttons() & Qt.MiddleButton:
+                return self._middle_pan_move(event)
+            self._middle_pan_cancel()
         if t == QtCore.QEvent.MouseButtonRelease \
                 and event.button() == Qt.MiddleButton:
             return self._middle_pan_release(event)
-
-        # ── diagnostics, below the gesture and above everything else ──
-        #
-        # Neither branch changes what the viewport does with the event;
-        # both are silent unless BLOCK01_MIDPAN_DEBUG is on.
-        #
-        # `stray-move` is the ONE signature the log could not previously
-        # produce: a move arriving with the middle button down while no
-        # gesture is open means the PRESS never got here -- taken by a
-        # window manager's click-to-focus grab, delivered to another
-        # window, or swallowed on the way. Without this line that case is
-        # indistinguishable from the user not having pressed anything.
-        if (t == QtCore.QEvent.MouseMove
-                and not self._middle_pan_holding()
-                and _mid_pan_debug_enabled()):
-            try:
-                stray = bool(event.buttons() & Qt.MiddleButton)
-            except (AttributeError, RuntimeError):
-                stray = False
-            if stray:
-                self._mid_pan_log("stray-move", event)
-        if t == QtCore.QEvent.Paint:
-            self._mid_pan_log_paint()
 
         # ── Mouse press ───────────────────────────────────────────────
         # `if`, not `elif`: the wheel branch above returns unconditionally,

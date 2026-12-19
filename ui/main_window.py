@@ -6227,11 +6227,6 @@ class MainWindow(QMainWindow):
                 + (f" ({context['handoff_path']})" if context.get("handoff_path") else "")
                 + ". Save Step0 again, then open Regions.")
             return
-        rois = self.__dict__.get("_rois") or []
-        if len(rois) > 1:
-            name = self._active_roi.get("name") or "ROI_1"
-            message = f"This workspace has {len(rois)} ROIs; Regions works on the editing ROI ({name}) for now."
-            context["regions_roi_notice"] = message
         try:
             self._regions.set_context(context)
         except OSError as exc:
@@ -6241,8 +6236,6 @@ class MainWindow(QMainWindow):
             self._stop_all_loaders()
         self._stack.setCurrentWidget(self._regions)
         self._set_step_active(self.REGIONS_STEP)
-        if len(rois) > 1:
-            self._regions.say(message)
 
     def _regions_refused(self, text):
         QMessageBox.information(self, "Step 0.5: Regions", text.replace("Step1", "Regions"))

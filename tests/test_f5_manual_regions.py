@@ -480,8 +480,8 @@ def test_enter_regions_reports_first_of_multiple_rois():
         _set_step_active=lambda step: None, _regions=page,
         _rois=[{"name": "A"}, {"name": "B"}], _active_roi={"name": "B"})
     MainWindow._go_to_regions(window)
-    # M2a: Regions follows the ROI being edited (the strip's choice), not the first
-    assert messages == ["This workspace has 2 ROIs; Regions works on the editing ROI (B) for now."]
+    # no multi-ROI notice line in Regions (user ruling 2026-12-19)
+    assert messages == []
 
 
 def test_fuse_item_preserves_full_named_roi_in_multiple_inputs(monkeypatch, tmp_path):

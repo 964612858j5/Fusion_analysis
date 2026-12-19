@@ -331,7 +331,7 @@ def test_an_roi_workspace_allows_numbering_but_not_geometry(app, env, monkeypatc
     assert roi.holder is not None and not roi.cores_editable()
     roi.frame.left_tabs.setCurrentWidget(roi.cores)
     assert roi.cores.btn_find.isEnabled() and roi.cores.numbering.isEnabled()
-    assert roi.cores.lbl_roi.isVisibleTo(roi.cores)
+    assert not hasattr(roi.cores, "lbl_roi")      # explanation line removed (user ruling 2026-12-19)
     roi._set_tool("line")
     assert roi.ctl.tool == "line" and roi.ctl._drag is None      # Line selects in an ROI too
     page.shutdown()

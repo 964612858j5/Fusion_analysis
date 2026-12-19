@@ -48,10 +48,6 @@ class CoresPanel(QWidget, CoresActions):
         self.lbl_info = QLabel("")
         self.lbl_info.setWordWrap(True)
         lay.addWidget(self.lbl_info)
-        self.lbl_roi = QLabel("Cores, numbering and Run belong to this workspace. Only intersecting cores are analysed. With no cores in this ROI, the entire ROI is analysed.")
-        self.lbl_roi.setWordWrap(True)
-        self.lbl_roi.setVisible(False)
-        lay.addWidget(self.lbl_roi)
         self.numbering = NumberingPanel()
         lay.addWidget(self.numbering)
         self.table = CoreTable()
@@ -127,6 +123,8 @@ class CoresPanel(QWidget, CoresActions):
     def reset_jobs(self):
         """Results of jobs started before now are dropped when they arrive."""
         self._gen += 1
+        if self._detecting:                 # the dropped job's "Finding cores…" goes with it
+            self.lbl_info.setText("")
         self._detecting = False
 
     def load_study(self):
@@ -202,7 +200,6 @@ class CoresPanel(QWidget, CoresActions):
     def sync_enabled(self, editable):
         pd = self.page.ctx.get("workspace_dir")
         cores_ok = editable and self.valid_parent()
-        self.lbl_roi.setVisible(bool(pd) and not self.page.cores_editable())
         # the words follow the state, the enabled state where it can be done
         self.btn_map.setText("Attach map sheet" if self.map_unattached() else "Choose map sheet…")
         self.btn_map.setEnabled(bool(pd) and self.valid_parent()

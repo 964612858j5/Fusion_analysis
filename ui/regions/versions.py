@@ -22,13 +22,10 @@ _SERIALS = itertools.count(1)
 class VersionsMixin:
 
     def _refresh_title(self):
-        st = self.cores.study
-        slide = os.path.basename(self.ctx.get("slide_path") or "")
-        name = (st["map_sheet"].get("block_name") or "TMA") if st else "no map sheet"
-        title = f"Slide: {slide}   Study: {name}" if slide else "No dataset: Save in Step0 first"
-        if self.ctx.get("regions_roi_notice"):
-            title += "   " + self.ctx["regions_roi_notice"]
-        self.lbl_study.setText(title)
+        # No Slide / Study / multi-ROI line above Regions (user ruling
+        # 2026-12-19: never approved, removed).
+        self.lbl_study.setText("")
+        self.lbl_study.hide()
         self._refresh_saved()
 
     def _saved_mark(self):

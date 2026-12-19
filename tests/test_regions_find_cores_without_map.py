@@ -101,10 +101,8 @@ def test_roi_find_appends_without_replacing_other_cores_and_undoes(app, env, mon
     before = copy.deepcopy(page.holder.d)
     rec = {"slide_id": page.ctx["slide_id"], "version": 1, "core_diameter_px": 80,
            "candidates": [{"candidate_id": 1, "cy": 200, "cx": 500, "radius": 40, "area": 5000}]}
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
-    page.cores._detect_done(page.cores._gen, rec)
-    assert page.holder.d == before
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    # no confirmation (user ruling 2026-12-19): the cores are added at once
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: pytest.fail("no confirmation")))
     page.cores._detect_done(page.cores._gen, rec)
     assert len(page.holder.d["cores"]) == 2 and page.holder.d["pieces"][old] == before["pieces"][old]
     page.undo()
@@ -361,7 +359,7 @@ def test_a_position_with_no_core_is_listed_when_it_can_be_marked_missing(app, en
     page.shutdown()
 
 
-def test_roi_find_first_attach_cancel_and_one_undo(app, env, monkeypatch):
+def test_roi_find_first_attach_and_one_undo(app, env, monkeypatch):
     page = f3._page(app, env, monkeypatch, find=False)
     from block01.core.regions import geometry as G
     page.edit(D.add_drawn_core, G.circle_polygon(200, 200, 40, page.shape()))
@@ -374,10 +372,8 @@ def test_roi_find_first_attach_cancel_and_one_undo(app, env, monkeypatch):
     before = copy.deepcopy(page.holder.d)
     rec = {'slide_id': page.ctx['slide_id'], 'version': 1, 'core_diameter_px': 80,
            'candidates': [{'candidate_id': 1, 'cy': 200, 'cx': 500, 'radius': 40, 'area': 5000}]}
-    monkeypatch.setattr(QMessageBox, 'question', staticmethod(lambda *a, **k: QMessageBox.No))
-    page.cores._detect_done(page.cores._gen, rec)
-    assert page.holder.d == before
-    monkeypatch.setattr(QMessageBox, 'question', staticmethod(lambda *a, **k: QMessageBox.Yes))
+    # no confirmation (user ruling 2026-12-19): the cores are added at once
+    monkeypatch.setattr(QMessageBox, 'question', staticmethod(lambda *a, **k: pytest.fail('no confirmation')))
     page.cores._detect_done(page.cores._gen, rec)
     assert page.holder.d['map_sha256'] and len(page.holder.d['cores']) == 2
     assert page.holder.d['positions'] and not any(p['run'] for p in page.holder.d['positions'].values())
@@ -451,4 +447,58 @@ def test_roi_independent_attach_explains_whole_slide_run_change(app, env, monkey
     assert not any(state['run'] for state in page.holder.d['positions'].values())
     page.undo()
     assert page.holder.d == before
+    page.shutdown()
+
+
+def test_roi_find_with_nothing_new_says_so_in_a_popup(app, env, monkeypatch):
+    page = f3._page(app, env, monkeypatch, find=False)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_n",
+                          parent={"bbox_fullres": [0, 400, 350, 700], "polygon_fullres": None}))
+    before = copy.deepcopy(page.holder.d)
+    said = []
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda _p, _t, text, *a, **k: said.append(text)))
+    rec = {"slide_id": page.ctx["slide_id"], "version": 1, "core_diameter_px": 80, "candidates": []}
+    page.cores._detect_done(page.cores._gen, rec)
+    assert said == ["No cores found."] and page.holder.d == before
+    assert "core(s) and" not in page.cores.lbl_info.text()
+    page.shutdown()
+
+
+def test_roi_find_clears_progress_and_says_no_cores_when_none_meet_the_roi(app, env, monkeypatch):
+    page = f3._page(app, env, monkeypatch, find=False)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_e",
+                          parent={"bbox_fullres": [0, 100, 600, 700], "polygon_fullres": None}))
+    before = copy.deepcopy(page.holder.d)
+    said = []
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda _p, _t, text, *a, **k: said.append(text)))
+    page.cores.say("Finding cores…")
+    rec = {"slide_id": page.ctx["slide_id"], "version": 1, "core_diameter_px": 80,
+           "candidates": [{"candidate_id": 1, "cy": 300, "cx": 300, "radius": 40, "area": 5000}]}   # outside the ROI
+    page.cores._detect_done(page.cores._gen, rec)
+    assert said == ["No cores found."] and page.holder.d == before
+    assert "Finding cores" not in page.cores.lbl_info.text()
+    rec_in = {"slide_id": page.ctx["slide_id"], "version": 1, "core_diameter_px": 80,
+              "candidates": [{"candidate_id": 2, "cy": 50, "cx": 650, "radius": 30, "area": 2800}]}
+    page.cores.say("Finding cores…")
+    page.cores._detect_done(page.cores._gen, rec_in)
+    assert "Finding cores" not in page.cores.lbl_info.text()
+    page.cores.say("Finding cores…")
+    page.cores._detect_done(page.cores._gen, rec_in)            # the same core again: a duplicate
+    assert said[-1] == "No new cores found."
+    page.shutdown()
+
+
+def test_switching_roi_while_finding_clears_the_progress_line(app, env, monkeypatch):
+    page = f3._page(app, env, monkeypatch, find=False)
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_a",
+                          parent={"bbox_fullres": [0, 400, 0, 350], "polygon_fullres": None}))
+    gen = page.cores._gen
+    page.cores._detecting = True
+    page.cores.say("Finding cores…")
+    page.set_context(dict(page.ctx, full_wsi=False, workspace_id="roi_b",
+                          parent={"bbox_fullres": [0, 400, 350, 700], "polygon_fullres": None}))
+    assert "Finding cores" not in page.cores.lbl_info.text()
+    page.cores._detect_done(gen, {"slide_id": page.ctx["slide_id"], "version": 1, "core_diameter_px": 80,
+                                  "candidates": []})   # the late result is dropped
+    assert "Finding cores" not in page.cores.lbl_info.text()
     page.shutdown()

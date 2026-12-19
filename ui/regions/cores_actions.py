@@ -502,25 +502,15 @@ class CoresActions:
                 self.say(f"Cannot append candidates: {exc}")
                 page.refresh()
                 return
-            summary = (f"Add {result['cores']} core(s) and {result['pieces']} unassigned piece(s); "
-                       f"skip {result['duplicates']} duplicate(s) and {result['conflicts']} conflict(s).")
+            # No confirmation and no summary line (user ruling 2026-12-19):
+            # the cores are added at once; only "nothing found" is said.
+            self.say("")                          # clears "Finding cores…"
             if not result["cores"] and not result["pieces"]:
-                self.say(summary)
+                QMessageBox.information(page, "Find cores", "No new cores found."
+                                        if result["duplicates"] or result["conflicts"] else "No cores found.")
                 page.refresh()
                 return
-            if self.study is not None and not h.d.get("map_sha256"):
-                summary += "\nAttach the map in this workspace: existing cores will use position Run settings."
-            revision = h.revision
-            if QMessageBox.question(page, "Append candidates", summary + "\n\nContinue?") != QMessageBox.Yes:
-                page.refresh()
-                return
-            if gen != self._gen or page.holder is not h or h.read_only or h.revision != revision:
-                self.say("The workspace or draft changed; find cores again.")
-                page.refresh()
-                return
-            result = page.edit(D.append_candidates, rec, page.ctx["parent"], self.study)
-            if result is not None:
-                self.say(summary)
+            page.edit(D.append_candidates, rec, page.ctx["parent"], self.study)
             page.refresh()
             return
         n = len(rec["candidates"])

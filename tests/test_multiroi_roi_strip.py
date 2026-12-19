@@ -104,7 +104,8 @@ def test_regions_notice_names_editing_roi(rois):
                         _stack=SimpleNamespace(setCurrentWidget=lambda widget: None),
                         _set_step_active=lambda step: None)
     MainWindow._go_to_regions(w)
-    assert '(B)' in notices[0] and contexts[0]['regions_roi_notice'] == notices[0]
+    # no multi-ROI notice line in Regions (user ruling 2026-12-19)
+    assert notices == [] and 'regions_roi_notice' not in contexts[0]
 
 
 def test_random_job_locks_roi_controls():

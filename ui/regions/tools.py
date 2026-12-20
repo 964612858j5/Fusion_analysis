@@ -96,7 +96,7 @@ class ToolController:
 
     def editable_shape(self, sid):
         d = self.doc
-        if d is None or self.page.holder.read_only:
+        if d is None or self.page.holder.read_only or not self.page._roi_scope_available:
             return False
         if sid in d["exclusions"]:
             return not d["exclusions"][sid]["reasons"] or self.page.exclusions_tab_open()

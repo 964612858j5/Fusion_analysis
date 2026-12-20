@@ -97,6 +97,9 @@ class VersionsMixin:
         pending = [u for u, e in d["exclusions"].items() if not e["reasons"]]
         if not pending:
             return True
+        if not self._roi_scope_available:
+            self.say("All ROIs are hidden")
+            return False
         if self.cores._detecting:
             self.say("Wait for Find cores to finish before continuing.")
             return False

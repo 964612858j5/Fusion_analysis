@@ -6274,9 +6274,6 @@ class MainWindow(QMainWindow):
         state = self._handoff_ready(self._go_to_regions, self._regions_refused)
         if state != "ready":
             return
-        if self._rois and not self._enabled_rois():
-            self._regions_refused("All ROIs are hidden")
-            return
         # The handoff is checked BEFORE the page changes: Regions records
         # every edit against its hash, and an empty one would register an
         # input nobody can verify (docs/v17_small_review_items_plan.md §4.1).
@@ -6295,6 +6292,8 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self._regions_refused(f"The Regions draft has not been written ({exc}). Check the disk and try again.")
             return
+        if self._rois and len(self._enabled_rois()) != len(self._rois):
+            self._refresh_roi_strip()
         if self._current_step == 1:
             self._stop_all_loaders()
         self._stack.setCurrentWidget(self._regions)
@@ -6322,8 +6321,12 @@ class MainWindow(QMainWindow):
                 out["handoff_sha256"] = hashlib.sha256(f.read()).hexdigest()
         except OSError:
             pass
-        roi = self.__dict__.get("_active_roi") or {}
-        out["full_wsi"] = not roi or str(roi.get("analysis_region_type") or roi.get("type") or "") == "full_wsi"
+        rois = [r for r in (getattr(self, "_rois", None) or [])
+                if (r.get("analysis_region_type") or r.get("type")) != "full_wsi"]
+        out["full_wsi"] = not rois
+        out["parents"] = [{"region_id": None, "bbox_fullres": [int(v) for v in r["bbox_fullres"]],
+                           "polygon_fullres": [list(map(int, q)) for q in r.get("polygon_fullres") or []] or None}
+                          for r in rois]
         out["parent"] = self._step1_core_parent()
         if project and slide:
             from ..core import provenance as prov
@@ -8656,6 +8659,11 @@ class MainWindow(QMainWindow):
         regions = self.__dict__.get("_regions")
         if regions is not None:
             regions._roi_strip.rebuild(rois, enabled, active)
+            if regions.ctx:
+                regions.ctx["visible_rois"] = [r for r, visible in zip(rois, enabled) if visible]
+                regions.ctx["hidden_rois"] = [r for r, visible in zip(rois, enabled) if not visible]
+                regions.ctx["outside_roi"] = self._outside_roi
+                regions.refresh_roi_scope(self._step1_core_parent())
         for button in (self.__dict__.get("_btn_outside_roi"),
                        self.__dict__.get("_btn_step3_outside_roi"),
                        getattr(regions, "_btn_outside_roi", None)):

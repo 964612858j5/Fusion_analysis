@@ -64,10 +64,13 @@ class RegionsViewerHost:
         view = self.view()
         if view is None:
             return None
-        if self.overlay is not None and self.overlay.viewport() is view.graphics.viewport() \
-                and self.overlay.vb is view.view_box:
-            self.overlay.raise_()
-            return self.overlay
+        if self.overlay is not None:
+            try:
+                if self.overlay.viewport() is view.graphics.viewport() and self.overlay.vb is view.view_box:
+                    self.overlay.raise_()
+                    return self.overlay
+            except RuntimeError:  # its old viewport already deleted the Qt widget
+                pass
         if self.overlay is not None:
             self.overlay.detach()
         self.overlay = RegionsOverlay(view.graphics, view.view_box, self.page.ctl)

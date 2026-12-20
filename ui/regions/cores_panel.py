@@ -186,7 +186,8 @@ class CoresPanel(QWidget, CoresActions):
 
     def valid_parent(self):
         parent = self.page.ctx.get("parent")
-        return self.page.cores_editable() or bool(parent and len(parent.get("bbox_fullres") or []) == 4)
+        return (self.page.cores_editable() or bool(parent and len(parent.get("bbox_fullres") or []) == 4)
+                or bool(not self.page._roi_scope_available and self.page.ctx.get("parents")))
 
     def map_blocker(self):
         """Why numbering cannot run because of the map sheet, or ""."""
@@ -199,15 +200,16 @@ class CoresPanel(QWidget, CoresActions):
 
     def sync_enabled(self, editable):
         pd = self.page.ctx.get("workspace_dir")
-        cores_ok = editable and self.valid_parent()
         # the words follow the state, the enabled state where it can be done
         self.btn_map.setText("Attach map sheet" if self.map_unattached() else "Choose map sheet…")
-        self.btn_map.setEnabled(bool(pd) and self.valid_parent()
+        self.btn_map.setEnabled(editable and bool(pd) and self.valid_parent()
                                 and (self.can_attach_map()
                                      or (self.study is None and (self.page.holder is None or editable))))
         self.btn_find.setEnabled(bool(pd) and self.nucleus_channel() is not None and not self._detecting
-                                 and cores_ok)
-        self.numbering.setEnabled(self.numbering_allowed())
+                                 and self.page.holder is not None and not self.page.holder.read_only
+                                 and self.valid_parent())
+        self.table.setEnabled(self.page._roi_scope_available)
+        self.numbering.setEnabled(self.page._roi_scope_available and self.numbering_allowed())
 
     # ── the overlay ──
     def draw_parts(self):
@@ -230,8 +232,25 @@ class CoresPanel(QWidget, CoresActions):
                 carrier = d["cores"][obj]["pieces"][0] if obj in d["cores"] else obj
                 order[carrier] = f"{pair['number']} → {pair['record']['label']}"
         items = []
+        visible_rois = self.page.ctx.get("visible_rois", [])
+        hidden_rois = self.page.ctx.get("hidden_rois", [])
+        probes_visible = [None] * len(visible_rois)
+        probes_hidden = [None] * len(hidden_rois)
         for pid, p in d["pieces"].items():
             it = {"id": pid, "polygon": p["polygon"]}
+            if "visible_rois" in self.page.ctx and self.page.ctx.get("parents"):
+                outside = self.page.ctx.get("outside_roi", False)
+                if outside and hidden_rois:
+                    polygons = ([d["pieces"][q]["polygon"] for q in d["cores"][p["owner"]]["pieces"]]
+                                if p["owner"] else [p["polygon"]])
+                    shape = tuple(d["slide_shape"])
+                    shown = any(D.intersecting_regions(poly, visible_rois, shape, probes=probes_visible, first=True)
+                                for poly in polygons)
+                    hidden = any(D.intersecting_regions(poly, hidden_rois, shape, probes=probes_hidden, first=True)
+                                 for poly in polygons)
+                    if hidden and not shown:
+                        continue
+                it["roi_clip"] = (visible_rois, hidden_rois, outside)
             if p["dropped"]:
                 it.update(color=COLOR["not_analysed"], dash=True)
             elif p["owner"] is None:
@@ -294,6 +313,17 @@ class CoresPanel(QWidget, CoresActions):
 
     def refresh(self):
         h = self.page.holder
+        parents = self.page.ctx.get("parents") or []
+        def core_status(status, uid):
+            if uid is None or len(parents) < 2:
+                return status
+            d = h.d
+            polys = [d["pieces"][p]["polygon"] for p in d["cores"][uid]["pieces"]]
+            if not polys:
+                return status
+            crossing = D.crosses_regions(polys, parents, tuple(d["slide_shape"]))
+            return status + ("·Multi-ROI" if crossing else "")
+
         recs = self.records()
         self.numbering.set_records([r for r in recs if r["occupied"]])
         probe = self._scope_probe()
@@ -318,7 +348,7 @@ class CoresPanel(QWidget, CoresActions):
                     cy, cx = D.core_centre(d, uid)
                     rows.append({"kind": "core", "id": uid, "run": D.core_runs(d, uid) if own_run else None,
                                  "position": c["custom_label"] or f"core at ({cy:.0f}, {cx:.0f})", "donor": "",
-                                 "sample": "", "status": "未对应", "pieces": len(c["pieces"]),
+                                 "sample": "", "status": core_status("未对应", uid), "pieces": len(c["pieces"]),
                                  "tissue": self._tissue(uid)})
                 free = 0
                 for pid, p in d["pieces"].items():
@@ -363,7 +393,7 @@ class CoresPanel(QWidget, CoresActions):
                 continue
             rows.append({"kind": "position", "id": key, "occupied": occ,
                          "run": d["positions"][key]["run"] if occ and key in d["positions"] else None,
-                         "position": r["label"], "donor": r["donor"], "sample": r["sample"], "status": st,
+                         "position": r["label"], "donor": r["donor"], "sample": r["sample"], "status": core_status(st, uid),
                          "pieces": len(d["cores"][uid]["pieces"]) if uid else "", "tissue": self._tissue(uid)})
             if occ:
                 head = st.split("·")[0]
@@ -377,7 +407,7 @@ class CoresPanel(QWidget, CoresActions):
                 cy, cx = D.core_centre(d, uid)
                 rows.append({"kind": "core", "id": uid, "run": None,
                              "position": c["custom_label"] or f"core at ({cy:.0f}, {cx:.0f})", "donor": "",
-                             "sample": "", "status": "Custom: information to complete" if c["custom_label"] else "未对应",
+                             "sample": "", "status": core_status("Custom: information to complete" if c["custom_label"] else "未对应", uid),
                              "pieces": len(c["pieces"]), "tissue": self._tissue(uid)})
         free = dropped = 0
         for pid, p in d["pieces"].items():
@@ -466,7 +496,7 @@ class CoresPanel(QWidget, CoresActions):
         (plan §3.2.4): after an Undo of the attach the study is still there,
         the positions are not."""
         h = self.page.holder
-        return (self.page.frame.left_tabs.currentWidget() is self and h is not None and not h.read_only and self.study is not None and self.valid_parent()
+        return (self.page._roi_scope_available and self.page.frame.left_tabs.currentWidget() is self and h is not None and not h.read_only and self.study is not None and self.valid_parent()
                 and h.d.get("map_sha256") == self.study["map_sheet"]["sha256"])
 
     def _scope_probe(self):

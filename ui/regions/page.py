@@ -269,8 +269,10 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
             self.ctx["parent"] = parent
             self.ctx["full_wsi"] = False
         available = parent is not None or self.ctx.get("full_wsi", False)
+        if not available and self._roi_scope_available:
+            self.commit_transform()
         self._roi_scope_available = available
-        self.cores.setEnabled(available)
+        self.cores.setEnabled(True)
         self.exclusions.setEnabled(available)
         for shortcut in self.findChildren(QShortcut):
             shortcut.setEnabled(available)

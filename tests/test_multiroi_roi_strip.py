@@ -100,12 +100,17 @@ def test_single_roi_all_off_refuses_preseg(rois):
 
 
 def test_all_off_refuses_regions_and_preseg(rois):
-    notices = []
+    notices, contexts = [], []
     w = SimpleNamespace(_current_step=1, REGIONS_STEP=5, _rois=rois, _active_roi=None,
                         _handoff_ready=lambda *args: 'ready', _go_to_regions=lambda: None,
-                        _regions_refused=notices.append, _enabled_rois=lambda: [])
+                        _regions_refused=notices.append, _enabled_rois=lambda: [],
+                        _regions_context=lambda: {'workspace_dir': '/synthetic', 'handoff_path': 'h', 'handoff_sha256': 'hash'},
+                        _regions=SimpleNamespace(set_context=contexts.append, refresh_roi_scope=lambda parent: None),
+                        _refresh_roi_strip=lambda: None, _stop_all_loaders=lambda: None,
+                        _stack=SimpleNamespace(setCurrentWidget=lambda widget: None),
+                        _set_step_active=lambda step: None)
     MainWindow._go_to_regions(w)
-    assert 'All ROIs are hidden' in notices[0]
+    assert contexts and not notices
     assert MainWindow._preseg_source(w) == (None, None, None)
 
 

@@ -343,6 +343,9 @@ def test_all_hidden_regions_and_show_restores_focus(app, tmp_path, monkeypatch):
     import numpy as np
     import tifffile
     from test_step1_preseg_run_ui import _window
+    from test_tma_f3_page import env as regions_env
+    fixture = regions_env.__wrapped__(tmp_path, monkeypatch)
+    ctx, _ = next(fixture)
     w = _window(app, tmp_path, monkeypatch, n_patches=0)
     try:
         page = w._step0
@@ -353,20 +356,25 @@ def test_all_hidden_regions_and_show_restores_focus(app, tmp_path, monkeypatch):
         w._rois = [roi]
         w._sync_step0_roi_blocks()
         w._active_roi = roi
-        parent = {'id': 'original'}
-        w._regions.ctx = {'parent': parent, 'full_wsi': False}
+        parent = {'id': 'original', 'bbox_fullres': [0, 10, 0, 10], 'polygon_fullres': None}
+        w._regions.set_context(dict(ctx, parent=parent, parents=[parent], full_wsi=False))
         w._current_step = w.REGIONS_STEP
         QtTest.QTest.mouseClick(page._roi_strip.buttons[0], Qt.RightButton)
         page._roi_strip._context_menu.actions()[0].trigger()
         assert w._regions.ctx['full_wsi'] is False
         assert w._regions.ctx['parent'] == parent
-        assert not w._regions.cores.isEnabled()
+        assert w._regions.cores.isEnabled()
+        assert w._regions.cores.btn_find.isEnabled()
+        assert not w._regions.cores.table.isEnabled()
+        assert not w._regions.exclusions.isEnabled()
+        assert not w._regions.btn_save.isEnabled()
         QtTest.QTest.mouseClick(page._roi_strip.buttons[0], Qt.RightButton)
         page._roi_strip._context_menu.actions()[0].trigger()
         assert w._active_roi is roi
         assert w._regions.cores.isEnabled()
     finally:
         w.close()
+        fixture.close()
 
 
 def test_step0_double_click_fits_entire_roi_in_full_image(app, tmp_path, monkeypatch):

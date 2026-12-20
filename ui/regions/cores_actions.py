@@ -489,7 +489,8 @@ class CoresActions:
             import os
             from ...core.tma.study import study_path
             h = page.holder
-            if h is None or h.read_only or not page.ctx.get("parent"):
+            parents = page.ctx.get("parents", [page.ctx.get("parent")])
+            if h is None or h.read_only or not parents or not all(parents):
                 page.refresh()
                 return
             if self.study is None and os.path.isfile(study_path(page.ctx["workspace_dir"])):
@@ -497,7 +498,7 @@ class CoresActions:
                 page.refresh()
                 return
             try:
-                result = D.append_candidates(copy.deepcopy(h.d), rec, page.ctx["parent"], self.study)
+                result = D.append_candidates(copy.deepcopy(h.d), rec, parents, self.study)
             except (D.RegionsError, ValueError, KeyError, TypeError) as exc:
                 self.say(f"Cannot append candidates: {exc}")
                 page.refresh()
@@ -510,8 +511,7 @@ class CoresActions:
                                         if result["duplicates"] or result["conflicts"] else "No cores found.")
                 page.refresh()
                 return
-            page.edit(D.append_candidates, rec, page.ctx["parent"], self.study)
-            page.refresh()
+            page.edit(D.append_candidates, rec, parents, self.study)
             return
         n = len(rec["candidates"])
         size = self.size_text(rec)

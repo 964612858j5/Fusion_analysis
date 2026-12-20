@@ -382,10 +382,36 @@ class RegionsOverlay(QtWidgets.QWidget):
         # A shape whose outline only touches the edge is still visible (half a
         # pen width plus antialiasing); culling must not eat that.
         view = area.adjusted(-2.0, -2.0, 2.0, 2.0)
+        clip_spec = clip_path = None
         for shape in shapes:
             it = shape.item
             if not shape.pts.size:
                 continue
+            clip = it.get("roi_clip")
+            if clip is not None and clip != clip_spec:
+                visible_rois, hidden_rois, outside = clip
+                def roi_path(rois):
+                    path = QtGui.QPainterPath()
+                    for roi in rois:
+                        points = roi.get("polygon_fullres")
+                        if not points:
+                            y0, y1, x0, x1 = roi["bbox_fullres"]
+                            points = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                        polygon = QtGui.QPolygonF([tr.map(QtCore.QPointF(x, y)) for x, y in points])
+                        part = QtGui.QPainterPath()
+                        part.addPolygon(polygon)
+                        path = path.united(part)
+                    return path
+                if outside:
+                    path = QtGui.QPainterPath()
+                    path.addRect(area)
+                    path = path.subtracted(roi_path(hidden_rois))
+                else:
+                    path = roi_path(visible_rois)
+                clip_spec, clip_path = clip, path
+            if clip is not None:
+                p.save()
+                p.setClipPath(clip_path, Qt.IntersectClip)
             x0, y0, x1, y1 = shape.bbox
             # Cull on the transformed box -- four corners per SHAPE -- before
             # the per-point work below. The box of the transformed corners is
@@ -400,10 +426,14 @@ class RegionsOverlay(QtWidgets.QWidget):
             if not visible:
                 if labels and it.get("label_geometry"):
                     self._label(p, it, None, fm, tr, view)
+                if clip is not None:
+                    p.restore()
                 continue
             if not outlines and it.get("label_geometry"):
                 if labels:
                     self._label(p, it, None, fm, tr, view)
+                if clip is not None:
+                    p.restore()
                 continue
             # Same affine map the transform applies, in float64, for the whole
             # polygon at once (QTransform::map does exactly these products and
@@ -416,6 +446,8 @@ class RegionsOverlay(QtWidgets.QWidget):
             if not outlines:
                 if labels:
                     self._label(p, it, br, fm, tr, view)
+                if clip is not None:
+                    p.restore()
                 continue
             poly = QtGui.QPolygonF([QtCore.QPointF(px, py)
                                     for px, py in zip(sx.tolist(), sy.tolist())])
@@ -454,6 +486,8 @@ class RegionsOverlay(QtWidgets.QWidget):
             p.drawPolygon(poly)
             if labels:
                 self._label(p, it, br, fm, tr, view)
+            if clip is not None:
+                p.restore()
 
     def _label(self, p, it, br, fm, tr=None, view=None):
         text = self.order_labels.get(it["id"]) or it.get("label")

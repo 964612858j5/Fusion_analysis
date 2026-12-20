@@ -66,9 +66,51 @@ def attach_candidates(d: Dict, candidates: Dict) -> None:
     log(d, {"kind": "attach_candidates", "candidates_version": d["candidates_version"]})
 
 
+def intersecting_regions(polygon, parents, shape, *, probes=None, first=False):
+    """Indices of parents sharing actual pixels with an outline, in their order."""
+    from .raster import AnalysisRaster, ShapeRaster
+    probes = probes if probes is not None else [None] * len(parents)
+    bbox = G.bbox_of(polygon, shape)
+    outline = None
+    hits = []
+    for i, parent in enumerate(parents):
+        box = parent.get("bbox_fullres") or [0, shape[0], 0, shape[1]]
+        if bbox[0] >= box[1] or box[0] >= bbox[1] or bbox[2] >= box[3] or box[2] >= bbox[3]:
+            continue
+        if probes[i] is None:
+            probes[i] = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": parent,
+                                        "cores": [], "exclusions": []})
+        if outline is None:
+            outline = ShapeRaster(polygon, shape)
+        probes[i].cores = [outline]
+        if probes[i].core_meets_parent(0):
+            hits.append(i)
+            if first:
+                break
+    return hits
+
+
+def crosses_regions(polygons, parents, shape):
+    """Whether core pieces share positive geometric area with two parents."""
+    pieces = [(poly, G.bbox_of(poly, shape)) for poly in polygons if len(poly) >= 3]
+    hits = 0
+    for parent in parents:
+        box = parent.get("bbox_fullres") or [0, shape[0], 0, shape[1]]
+        y0, y1, x0, x1 = box
+        region = parent.get("polygon_fullres") or [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        for poly, bbox in pieces:
+            if bbox[0] >= y1 or y0 >= bbox[1] or bbox[2] >= x1 or x0 >= bbox[3]:
+                continue
+            if G.polygons_overlap_area(poly, region):
+                hits += 1
+                if hits == 2:
+                    return True
+                break
+    return False
+
+
 def append_candidates(d: Dict, candidates: Dict, parent: Dict, study: Optional[Dict] = None):
     """Append intersecting candidates without replacing the shared draft."""
-    from .raster import AnalysisRaster, ShapeRaster
     shape = shape_of(d)
     version = int(candidates["version"])
     if candidates.get("slide_id") != d["slide_id"]:
@@ -77,8 +119,8 @@ def append_candidates(d: Dict, candidates: Dict, parent: Dict, study: Optional[D
         raise RegionsError("the candidate version does not match the document")
     if d.get("map_sha256") and (study is None or study["map_sheet"]["sha256"] != d["map_sha256"]):
         raise RegionsError("the attached map sheet cannot be verified")
-    probe = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": parent,
-                            "cores": [], "exclusions": []})
+    parents = [parent] if isinstance(parent, dict) else list(parent)
+    probes = [None] * len(parents)
     seen = {p.get("candidate_id") for p in d["pieces"].values() if p.get("candidate_id") is not None}
     existing = [G.region_outline([d["pieces"][p]["polygon"] for p in core["pieces"]], shape)["polygon_fullres"]
                 for core in d["cores"].values() if core["pieces"]]
@@ -88,10 +130,7 @@ def append_candidates(d: Dict, candidates: Dict, parent: Dict, study: Optional[D
         poly = [list(q) for q in c.get("outline") or []]
         if len(poly) < 3:
             poly = G.circle_polygon(c["cy"], c["cx"], c["radius"], shape)
-        if not probe.parent.overlaps(tuple(G.bbox_of(poly, shape))):
-            continue
-        probe.cores = [ShapeRaster(poly, shape)]
-        if not probe.core_meets_parent(0):
+        if not intersecting_regions(poly, parents, shape, probes=probes, first=True):
             continue
         if int(c["candidate_id"]) in seen:
             duplicates += 1

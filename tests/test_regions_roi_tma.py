@@ -54,7 +54,7 @@ def test_roi_append_skips_conflicts_without_attaching_map():
 def test_baseline_project_with_a_core_elsewhere_now_runs_roi(tmp_path):
     project_dir = tmp_path / "legacy"
     project_dir.mkdir()
-    (project_dir / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 1}))
+    (project_dir / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 2}))
     ws = project_dir / "rois" / "full"
     ws.mkdir(parents=True)
     (ws / "roi_manifest.json").write_text("{}")

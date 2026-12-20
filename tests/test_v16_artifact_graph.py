@@ -90,7 +90,7 @@ def test_a_new_project_gets_the_schema_the_description_and_transforms(tmp_path):
     slide = _slide(tmp_path)
     project, _ctx = _workspace(tmp_path, slide)
     manifest = json.load(open(os.path.join(project, "project_manifest.json")))
-    assert manifest["project_schema_version"] == 1 and manifest["version"] == 1
+    assert manifest["project_schema_version"] == 2 and manifest["version"] == 1
     sid, desc = pid.describe_slide(slide)
     assert manifest["sources"] == {sid: desc}
     assert desc["kind"] == "ome_tiff" and desc["coarsest_level_shape_yx"] == list(SLIDE_SHAPE)
@@ -100,30 +100,30 @@ def test_a_new_project_gets_the_schema_the_description_and_transforms(tmp_path):
     assert [e["artifact_id"] for e in raw] == [sid] and raw[0]["parameters"] == desc
 
 
-def test_a_legacy_project_is_adopted_and_keeps_its_keys(tmp_path):
+def test_a_legacy_project_is_left_as_it_is(tmp_path):
     slide = _slide(tmp_path)
     project = os.path.join(str(tmp_path), "proj")
     os.makedirs(project)
     json.dump({"version": 1, "created_at": "2026-09-25T17:49:38", "custom": "kept"},
               open(os.path.join(project, "project_manifest.json"), "w"))
-    rp.ensure_project_manifest(project, slide)
-    m = json.load(open(os.path.join(project, "project_manifest.json")))
-    assert m["project_schema_version"] == 1 and m["custom"] == "kept"
-    assert m["created_at"] == "2026-09-25T17:49:38"
+    before = open(os.path.join(project, "project_manifest.json"), "rb").read()
+    rp.ensure_project_manifest(project, slide)          # v18 (P6): never adopted
+    assert open(os.path.join(project, "project_manifest.json"), "rb").read() == before
+    assert sorted(os.listdir(project)) == ["project_manifest.json"]
 
 
 def test_an_unknown_schema_is_not_overwritten_and_gets_nothing_new(tmp_path, capsys):
     slide = _slide(tmp_path)
     project = os.path.join(str(tmp_path), "proj")
     os.makedirs(project)
-    json.dump({"version": 1, "project_schema_version": 2},
+    json.dump({"version": 1, "project_schema_version": 1},
               open(os.path.join(project, "project_manifest.json"), "w"))
     rp.ensure_project_manifest(project, slide)              # never raises in the Save path
     m = json.load(open(os.path.join(project, "project_manifest.json")))
-    assert m["project_schema_version"] == 2 and "sources" not in m
+    assert m["project_schema_version"] == 1 and "sources" not in m
     assert not os.path.exists(os.path.join(project, "transforms.json"))
     assert not os.path.exists(os.path.join(project, "provenance"))
-    assert "project_schema_version 2" in capsys.readouterr().out
+    assert "project_schema_version 1" in capsys.readouterr().out
 
 
 def test_an_unreadable_slide_does_not_break_the_save(tmp_path):
@@ -132,7 +132,7 @@ def test_an_unreadable_slide_does_not_break_the_save(tmp_path):
     open(bad, "wb").write(b"not a tiff")
     rp.ensure_project_manifest(project, bad)
     m = json.load(open(os.path.join(project, "project_manifest.json")))
-    assert m["project_schema_version"] == 1 and "sources" not in m
+    assert m["project_schema_version"] == 2 and "sources" not in m
 
 
 def test_the_manifest_is_written_atomically(tmp_path, monkeypatch):
@@ -251,7 +251,7 @@ def test_step4_refuses_an_unknown_project_schema(tmp_path):
     p = build_project(tmp_path)
     project = os.path.dirname(os.path.dirname(p["ws"]))
     qs.resolve_quant_job(p["run_dir"])                     # legacy: as today
-    json.dump({"project_schema_version": 1}, open(os.path.join(project, "project_manifest.json"),
+    json.dump({"project_schema_version": 2}, open(os.path.join(project, "project_manifest.json"),
                                                   "w"))
     qs.resolve_quant_job(p["run_dir"])
     json.dump({"project_schema_version": 3}, open(os.path.join(project, "project_manifest.json"),

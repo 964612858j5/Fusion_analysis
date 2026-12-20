@@ -58,10 +58,10 @@ def test_a_project_without_the_field_is_legacy(tmp_path):
 
 
 def test_the_current_version_is_read(tmp_path):
-    assert pid.read_project_schema(_manifest(tmp_path, {"project_schema_version": 1})) == 1
+    assert pid.read_project_schema(_manifest(tmp_path, {"project_schema_version": 2})) == 2
 
 
-@pytest.mark.parametrize("value", [2, "1", True, -1, 1.0, 0, [1]])
+@pytest.mark.parametrize("value", [1, "1", True, -1, 1.0, 0, [1]])
 def test_an_unknown_version_is_an_explicit_error(tmp_path, value):
     proj = _manifest(tmp_path, {"project_schema_version": value})
     with pytest.raises(pid.ProjectSchemaError) as exc:

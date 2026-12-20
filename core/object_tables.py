@@ -38,7 +38,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from . import provenance as prov
-from .project_identity import ProjectSchemaError, describe_slide, read_project_schema
+from .project_identity import PROJECT_SCHEMA_VERSION, ProjectSchemaError, describe_slide, read_project_schema
 
 CELLS_SCHEMA = "block01.cells"
 REGIONS_SCHEMA = "block01.regions"
@@ -153,7 +153,7 @@ def build_cells(project_dir, segmentation_run_id) -> Dict:
     import pyarrow as pa
     from . import quant_sources as qs
     project_dir = os.path.abspath(project_dir)
-    if read_project_schema(project_dir) != 1:
+    if read_project_schema(project_dir) != PROJECT_SCHEMA_VERSION:
         raise ObjectTableError(f"{project_dir}: a legacy project (no project_schema_version); "
                                "open it once with the current program first")
     run_dir = _run_dir_of(project_dir, segmentation_run_id)
@@ -258,7 +258,7 @@ def build_regions(project_dir) -> Dict:
     import pyarrow as pa
     from .project_identity import bbox_columns, region_type
     project_dir = os.path.abspath(project_dir)
-    if read_project_schema(project_dir) != 1:
+    if read_project_schema(project_dir) != PROJECT_SCHEMA_VERSION:
         raise ObjectTableError(f"{project_dir}: a legacy project (no project_schema_version)")
     pm = json.load(open(os.path.join(project_dir, "project_manifest.json"), encoding="utf-8"))
     rows: Dict[str, Dict] = {}

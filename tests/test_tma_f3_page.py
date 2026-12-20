@@ -73,7 +73,7 @@ def env(tmp_path, monkeypatch):
     from block01.core import provenance as prov
     proj = tmp_path / "proj"
     proj.mkdir()
-    (proj / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 1}))
+    (proj / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 2}))
     slide = _slide(tmp_path / "tma.ome.tif")
     xlsx = str(tmp_path / "map.xlsx")
     f1._workbook(xlsx)

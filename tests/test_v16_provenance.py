@@ -26,7 +26,7 @@ def project(tmp_path):
     d = tmp_path / "proj"
     d.mkdir()
     (d / "project_manifest.json").write_text(json.dumps({"version": 1,
-                                                         "project_schema_version": 1}))
+                                                         "project_schema_version": 2}))
     return str(d)
 
 
@@ -121,7 +121,7 @@ def test_the_same_artifact_registered_twice_is_one_entry(project):
 
 
 def test_a_legacy_or_unknown_project_registers_nothing(tmp_path):
-    for i, manifest in enumerate(({"version": 1}, {"project_schema_version": 2})):
+    for i, manifest in enumerate(({"version": 1}, {"project_schema_version": 1})):
         d = tmp_path / f"p{i}"
         d.mkdir()
         (d / "project_manifest.json").write_text(json.dumps(manifest))
@@ -237,8 +237,8 @@ def test_the_graph_of_a_legacy_project_is_empty_and_of_an_unknown_one_an_error(t
 def test_the_cli_exits_2_on_an_unknown_schema(tmp_path):
     d = tmp_path / "p"
     d.mkdir()
-    (d / "project_manifest.json").write_text(json.dumps({"project_schema_version": 2}))
+    (d / "project_manifest.json").write_text(json.dumps({"project_schema_version": 3}))
     r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "artifact_graph.py"),
                         str(d), "list"], capture_output=True, text=True,
                        env=dict(os.environ, PYTHONPATH=os.path.dirname(ROOT)))
-    assert r.returncode == 2 and "project_schema_version 2" in r.stderr
+    assert r.returncode == 2 and "project_schema_version 3" in r.stderr

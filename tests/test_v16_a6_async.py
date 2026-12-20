@@ -823,7 +823,7 @@ def test_b9_a_run_is_known_only_with_its_segmentation_run_entry(tmp_path):
     (ws / "step2" / "segmentation_runs" / "legacy").mkdir(parents=True)
     (ws / "roi_manifest.json").write_text("{}")
     (proj / "project_manifest.json").write_text(json.dumps({"version": 1,
-                                                            "project_schema_version": 1}))
+                                                            "project_schema_version": 2}))
     known = str(ws / "step2" / "segmentation_runs" / "known")
     legacy = str(ws / "step2" / "segmentation_runs" / "legacy")
     prov.register(str(proj), "segmentation_run", prov.location(str(proj), known), "known",

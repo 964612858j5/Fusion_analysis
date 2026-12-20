@@ -121,7 +121,7 @@ def test_the_four_real_map_sheets_are_valid(x):
 def project(tmp_path):
     d = tmp_path / "proj"
     d.mkdir()
-    (d / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 1}))
+    (d / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 2}))
     slide = tmp_path / "s.ome.tif"
     tifffile.imwrite(str(slide), np.zeros((2, 64, 64), np.uint8), ome=True,
                      metadata={"axes": "CYX", "Channel": {"Name": ["DAPI", "CD8"]}})

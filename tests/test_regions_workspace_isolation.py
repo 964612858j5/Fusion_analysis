@@ -13,7 +13,7 @@ from block01.core.tma import dearray
 def workspaces(tmp_path):
     project = tmp_path / 'project'
     project.mkdir()
-    (project / 'project_manifest.json').write_text(json.dumps({'project_schema_version': 1}))
+    (project / 'project_manifest.json').write_text(json.dumps({'project_schema_version': 2}))
     result = []
     for name in ('a', 'b', 'c'):
         ws = project / 'rois' / name

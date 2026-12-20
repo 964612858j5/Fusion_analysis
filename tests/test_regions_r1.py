@@ -136,7 +136,7 @@ def _finished(placement="identity"):
 def project(tmp_path):
     p = tmp_path / "proj"
     p.mkdir()
-    (p / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 1}))
+    (p / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 2}))
     ws = p / "rois" / "full"
     ws.mkdir(parents=True)
     (ws / "roi_manifest.json").write_text("{}")

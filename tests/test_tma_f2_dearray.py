@@ -89,7 +89,7 @@ def test_choose_level_keeps_cores_wide_enough():
 def project(tmp_path):
     d = tmp_path / "proj"
     d.mkdir()
-    (d / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 1}))
+    (d / "project_manifest.json").write_text(json.dumps({"version": 1, "project_schema_version": 2}))
     ws = d / "rois" / "full"
     ws.mkdir(parents=True)
     (ws / "roi_manifest.json").write_text("{}")

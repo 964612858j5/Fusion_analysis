@@ -124,6 +124,17 @@ def ensure_project_manifest(project_dir, raw_ome_path=None):
 
     os.makedirs(project_dir, exist_ok=True)
     path = project_manifest_path(project_dir)
+    # v18 (P6): a manifest of another schema (legacy, 1, unknown, unreadable)
+    # is never upgraded or written; Step0 refuses such a project before Save.
+    if os.path.exists(path):
+        try:
+            why = None if pid.read_project_schema(project_dir) == pid.PROJECT_SCHEMA_VERSION \
+                else f"{path}: a legacy project (no project_schema_version)"
+        except pid.ProjectSchemaError as exc:
+            why = str(exc)
+        if why:
+            print(f"[Project] {why}; the manifest is left as it is and nothing is registered")
+            return {}
     payload = load_json(path, {}) or {}
     payload.setdefault("version", 1)
     payload.setdefault("created_at", _now_iso())

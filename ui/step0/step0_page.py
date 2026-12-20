@@ -12079,7 +12079,16 @@ class Step0Page(QWidget):
         Its files are left as they are."""
         old = workspace_session.old_layout_workspaces(self.output_dir) \
             if self.output_dir else []
-        if not old:
+        from ...core.project_identity import PROJECT_SCHEMA_VERSION, ProjectSchemaError, read_project_schema
+        incompatible = False
+        # the folder the workspace is written into (roi_project uses abspath)
+        project = os.path.abspath(self.output_dir) if self.output_dir else ""
+        if project and os.path.exists(os.path.join(project, "project_manifest.json")):
+            try:
+                incompatible = read_project_schema(project) != PROJECT_SCHEMA_VERSION
+            except ProjectSchemaError:
+                incompatible = True
+        if not old and not incompatible:
             return False
         print(f"[Workspace] {self.output_dir} was written by an earlier version "
               f"({len(old)} workspace(s)); not opened, not written")

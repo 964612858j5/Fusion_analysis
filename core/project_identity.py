@@ -36,7 +36,7 @@ Coordinates (arrays (y, x), points (x, y))
     ``[y0, y1, x0, x1]`` with the same meaning.
 
 Project schema
-  ``project_schema_version`` (an integer, today 1) in ``project_manifest.json``.
+  ``project_schema_version`` (an integer, today 2) in ``project_manifest.json``.
   Absent = a legacy project, read as today. Anything else unknown raises
   `ProjectSchemaError`; nothing ever guesses.
 """
@@ -48,7 +48,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-PROJECT_SCHEMA_VERSION = 1
+PROJECT_SCHEMA_VERSION = 2
 LEGACY = 0                      # `read_project_schema` for a manifest without the key
 SLIDE_ID_METHOD = "slide_sig_v1"
 _SIG_EDGE_BYTES = 4 << 20
@@ -72,7 +72,7 @@ class ProjectSchemaError(ValueError):
 # ── project schema ──────────────────────────────────────────────────────
 
 def check_project_schema(value, where="project_manifest.json") -> int:
-    """`LEGACY` for None (no key), 1 for 1; anything else raises."""
+    """`LEGACY` for None (no key), 2 for 2; anything else raises."""
     if value is None:
         return LEGACY
     if isinstance(value, bool) or not isinstance(value, int) or value != PROJECT_SCHEMA_VERSION:
@@ -89,7 +89,7 @@ def manifest_path(project_dir) -> str:
 
 def read_project_schema(project_dir) -> int:
     """The project's schema version: `LEGACY` when the manifest has no
-    ``project_schema_version`` (or there is no manifest), 1 when current;
+    ``project_schema_version`` (or there is no manifest), 2 when current;
     `ProjectSchemaError` for an unknown value or a manifest that is not JSON."""
     path = manifest_path(project_dir)
     if not os.path.exists(path):

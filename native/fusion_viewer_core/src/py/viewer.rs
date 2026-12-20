@@ -22,9 +22,9 @@ impl ViewerCore {
     #[new]
     /// `sources`: `build_corrected_manifest` (None: every channel raw,
     /// region `roi`, as the thin slice).
-    #[pyo3(signature = (manifest, config, roi=None, notify_handle=None, trace=false, sources=None))]
+    #[pyo3(signature = (manifest, config, roi=None, notify_handle=None, trace=false, sources=None, whole_slide_raw=false))]
     fn new(manifest: &Bound<'_, PyDict>, config: &Bound<'_, PyDict>, roi: Option<[i64; 4]>,
-           notify_handle: Option<u64>, trace: bool, sources: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+           notify_handle: Option<u64>, trace: bool, sources: Option<&Bound<'_, PyDict>>, whole_slide_raw: bool) -> PyResult<Self> {
         let source = super::reader::open_source(manifest)?;
         let (raw_kind, sources, budget) = match sources {
             Some(d) => super::corrected::parse(manifest, d)?,
@@ -44,7 +44,7 @@ impl ViewerCore {
         };
         let tr = Arc::new(crate::trace::Trace::default());
         tr.set_on(trace);
-        Ok(ViewerCore { inner: RefCell::new(crate::viewer::ViewerCore::new(source, cfg, sources, raw_kind, budget, notifier, tr)) })
+        Ok(ViewerCore { inner: RefCell::new(crate::viewer::ViewerCore::new(source, cfg, sources, raw_kind, budget, notifier, tr, whole_slide_raw)) })
     }
 
     /// `rows`: the rows drawn, in draw order: `(channel index, lo, hi,
@@ -54,32 +54,21 @@ impl ViewerCore {
     /// S0-B: `preparing` -- channels whose rows are fetched and uploaded
     /// but not composed (a source being prepared); `gains` -- per channel,
     /// the display gain of each pyramid level (missing or 0: 1).
-    #[pyo3(signature = (rows, smooth, fusion=false, preparing=None, gains=None))]
-    /// (An 8-tuple row, the S-Raw form without the group fields, is
-    /// group 0, weight 0.)
+    #[pyo3(signature = (rows, smooth, fusion=false, preparing=None, gains=None, regions=None, outside_roi=false, outside_rows=None))]
     fn set_display(&self, rows: Vec<Bound<'_, PyAny>>, smooth: bool, fusion: bool,
-                   preparing: Option<Vec<u16>>, gains: Option<std::collections::HashMap<u16, Vec<f32>>>)
-                   -> PyResult<()> {
+                   preparing: Option<Vec<u16>>, gains: Option<std::collections::HashMap<u16, Vec<f32>>>,
+                   regions: Option<Vec<Bound<'_, PyAny>>>, outside_roi: bool,
+                   outside_rows: Option<Vec<Bound<'_, PyAny>>>) -> PyResult<()> {
         let preparing = preparing.unwrap_or_default();
         let gains = gains.unwrap_or_default();
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let (c, lo, hi, g, r, gr, b, w, group, gw) = match row.len()? {
-                8 => {
-                    let (c, lo, hi, g, r, gr, b, w): (u16, f32, f32, f32, f32, f32, f32, f32) = row.extract()?;
-                    (c, lo, hi, g, r, gr, b, w, 0.0, 0.0)
-                }
-                _ => row.extract::<(u16, f32, f32, f32, f32, f32, f32, f32, f32, f32)>()?,
-            };
-            let mut level_gains = [0.0f32; crate::vt::MAX_LEVELS];
-            for (i, v) in gains.get(&c).map(|v| v.as_slice()).unwrap_or(&[]).iter()
-                .take(crate::vt::MAX_LEVELS).enumerate() {
-                level_gains[i] = *v;
-            }
-            out.push((c, RowParams { mapping: [lo, hi, g], color: [r, gr, b], weight: w, group, group_weight: gw,
-                                     preparing: preparing.contains(&c), gains: level_gains }));
+        let rows = parse_rows(rows, &preparing, &gains)?;
+        let regions = parse_regions(regions, &preparing, &gains)?;
+        let outside_rows = parse_rows(outside_rows.unwrap_or_default(), &preparing, &gains)?;
+        let mut core = self.inner.borrow_mut();
+        if regions.is_some() && !core.whole_slide_raw {
+            return Err(pyo3::exceptions::PyValueError::new_err("regional display requires whole_slide_raw"));
         }
-        self.inner.borrow_mut().set_display(out, smooth, fusion);
+        core.set_display(rows, smooth, fusion, regions, outside_roi, outside_rows);
         Ok(())
     }
 
@@ -392,4 +381,58 @@ impl ViewerCore {
 fn style((visible, color, alpha, radius, fill, dash): (bool, [f32; 3], f32, i32, bool, bool))
          -> crate::viewer::labels::Style {
     crate::viewer::labels::Style { visible, color, alpha, radius: radius.clamp(0, 8), fill, dash }
+}
+
+fn parse_regions<'py>(regions: Option<Vec<Bound<'py, PyAny>>>, preparing: &[u16],
+    gains: &std::collections::HashMap<u16, Vec<f32>>) -> PyResult<Option<Vec<crate::viewer::DisplayRegion>>> {
+    regions.map(|regions| regions.into_iter().map(|region| {
+        let (id, [y0, y1, x0, x1], polygon, visible, rows):
+            (String, [f64; 4], Option<Vec<(f32, f32)>>, bool, Vec<Bound<'py, PyAny>>) = region.extract()?;
+        Ok(crate::viewer::DisplayRegion { id, rect: [x0, x1, y0, y1],
+            polygon: polygon.map(|p| p.into_iter().map(|(x, y)| [x, y]).collect()),
+            visible, rows: parse_rows(rows, preparing, gains)? })
+    }).collect::<PyResult<Vec<_>>>()).transpose()
+}
+
+fn parse_rows(rows: Vec<Bound<'_, PyAny>>, preparing: &[u16],
+              gains: &std::collections::HashMap<u16, Vec<f32>>) -> PyResult<Vec<(u16, RowParams)>> {
+    rows.into_iter().map(|row| {
+        let (c, lo, hi, g, r, gr, b, w, group, gw) = match row.len()? {
+            8 => { let (c, lo, hi, g, r, gr, b, w): (u16, f32, f32, f32, f32, f32, f32, f32) = row.extract()?;
+                   (c, lo, hi, g, r, gr, b, w, 0.0, 0.0) }
+            _ => row.extract::<(u16, f32, f32, f32, f32, f32, f32, f32, f32, f32)>()?,
+        };
+        let mut level_gains = [0.0; crate::vt::MAX_LEVELS];
+        for (i, v) in gains.get(&c).into_iter().flatten().take(crate::vt::MAX_LEVELS).enumerate() { level_gains[i] = *v; }
+        Ok((c, RowParams { mapping: [lo, hi, g], color: [r, gr, b], weight: w, group, group_weight: gw,
+                           preparing: preparing.contains(&c), gains: level_gains }))
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyo3::types::PyTuple;
+    #[test]
+    fn rows_parse_both_shapes_and_reject_bad_rows() {
+        Python::initialize();
+        Python::attach(|py| {
+            // Channel indices must be Python integers.
+            let eight = (1u16, 0f32, 10f32, 1f32, 1f32, 0f32, 0f32, 1f32).into_pyobject(py).unwrap().into_any();
+            let ten = (1u16, 0f32, 10f32, 1f32, 1f32, 0f32, 0f32, 1f32, -1f32, 0.5f32).into_pyobject(py).unwrap().into_any();
+            let mut gains = std::collections::HashMap::new(); gains.insert(1, vec![2.]);
+            let parsed = parse_rows(vec![eight, ten], &[1], &gains).unwrap();
+            assert_eq!(parsed[0].1.group, 0.); assert_eq!(parsed[1].1.group, -1.);
+            assert!(parsed[0].1.preparing); assert_eq!(parsed[0].1.gains[0], 2.);
+            assert!(parse_rows(vec![PyTuple::empty(py).into_any()], &[], &gains).is_err());
+            let region = ("A", (10., 20., 30., 40.), Some(vec![(30f32, 10f32), (40., 10.), (40., 20.)]), true,
+                vec![(1u16, 0f32, 10f32, 1f32, 1f32, 0f32, 0f32, 1f32)]).into_pyobject(py).unwrap().into_any();
+            let regions = parse_regions(Some(vec![region]), &[], &gains).unwrap().unwrap();
+            assert_eq!(regions[0].rect, [30., 40., 10., 20.]);
+            assert_eq!(regions[0].polygon.as_ref().unwrap()[0], [30., 10.]);
+            assert!(parse_regions(Some(vec![PyTuple::empty(py).into_any()]), &[], &gains).is_err());
+            assert!(parse_regions(None, &[], &gains).unwrap().is_none());
+            assert!(parse_regions(Some(vec![]), &[], &gains).unwrap().unwrap().is_empty());
+        });
+    }
 }

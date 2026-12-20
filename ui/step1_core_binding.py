@@ -161,12 +161,13 @@ class Step1CoreBinding(QtCore.QObject):
         if why:
             self._fallback(why)
             return False
-        rows, active, missing = self._rows(display)
+        self._polygon_error = ""
+        rows, active, missing, spatial = self._display_rows(display)
         self._active = active
         self._display = display
         self._missing_windows = missing
-        self.core.set_display(rows, bool(self.layer.smooth), display.mode == MODE_FUSION)
         self._apply_polygon()
+        self.core.set_display(rows, bool(self.layer.smooth), display.mode == MODE_FUSION, **spatial)
         self._descriptor_history.append(
             (SimpleNamespace(channels=tuple(SimpleNamespace(channel=c) for c in active)), display, None, {}))
         self._status_check()
@@ -199,19 +200,18 @@ class Step1CoreBinding(QtCore.QObject):
         display = self._display_source()
         if self._unsupported_reason(display):
             return False
-        rows, active, _missing = self._rows(display)
+        self._polygon_error = ""
+        rows, active, _missing, spatial = self._display_rows(display, self.AHEAD_MAX_CHANNELS)
         if not rows:
             return False
-        kept = set(active[:self.AHEAD_MAX_CHANNELS])
-        rows = [r for r in rows if self._names[r[0]] in kept]
         snapshot = self.controller.snapshot()
         bbox = getattr(snapshot, "bbox_l0", None)
         if bbox is None:
             return False
         self.core.resume()
         self._ahead = True
-        self.core.set_display(rows, bool(self.layer.smooth), display.mode == MODE_FUSION)
         self._apply_polygon()
+        self.core.set_display(rows, bool(self.layer.smooth), display.mode == MODE_FUSION, **spatial)
         self.core.set_view(int(snapshot.level), tuple(int(v) for v in bbox),
                            int(snapshot.epoch), False)
         return True
@@ -310,7 +310,7 @@ class Step1CoreBinding(QtCore.QObject):
         table = getattr(self.stack.provider, "source_table", None)
         return table is None or table.source_of(channel) != "missing"
 
-    def _rows(self, display):
+    def _rows(self, display, mappings=None):
         """`(rows, active channels, missing windows)` as the Python layer
         composes them (`Step1GpuLayer._compose`): Overlay one row per
         channel with a weight and a window, in name order; Fusion the
@@ -318,9 +318,10 @@ class Step1CoreBinding(QtCore.QObject):
         each group's channels in their configured order, then the nucleus
         (group -1). A channel may be in several groups (several rows)."""
         rows, active, missing = [], [], []
+        mappings = display.mappings if mappings is None else mappings
 
         def row(channel, weight, color, group, group_weight):
-            lo, hi, gamma = (float(v) for v in display.mappings[channel])
+            lo, hi, gamma = (float(v) for v in mappings[channel])
             r, g, b = (float(v) for v in color)
             rows.append((self._index[channel], lo, hi, gamma, r, g, b, float(weight),
                          float(group), float(group_weight)))
@@ -337,7 +338,7 @@ class Step1CoreBinding(QtCore.QObject):
                 for channel, weight in weights.items():
                     if float(weight or 0.0) <= 0.0 or not self._drawable(channel):
                         continue
-                    if channel not in display.mappings:
+                    if channel not in mappings:
                         missing.append(channel)
                         continue
                     row(channel, min(1.0, max(0.0, float(weight))), (1.0, 0.0, 0.0), index, group_weight)
@@ -345,7 +346,7 @@ class Step1CoreBinding(QtCore.QObject):
                 index += 1 if members else 0
             nucleus, nucleus_weight = display.nucleus
             if nucleus and float(nucleus_weight or 0.0) > 0.0 and self._drawable(nucleus):
-                if nucleus not in display.mappings:
+                if nucleus not in mappings:
                     missing.append(nucleus)
                 else:
                     row(nucleus, min(1.0, max(0.0, float(nucleus_weight))), (0.0, 0.0, 1.0), -1, 0.0)
@@ -354,11 +355,50 @@ class Step1CoreBinding(QtCore.QObject):
                 weight = float(display.weights.get(channel, 0.0) or 0.0)
                 if weight <= 0.0 or not self._drawable(channel):
                     continue
-                if channel not in display.mappings:
+                if channel not in mappings:
                     missing.append(channel)
                     continue
                 row(channel, min(1.0, weight), display.colors.get(channel, (1.0, 1.0, 1.0)), 0, 0.0)
         return rows, tuple(active), tuple(missing)
+
+    def _display_rows(self, display, limit=None):
+        if getattr(display, "regions", None) is None:
+            rows, active, missing = self._rows(display)
+            if limit is not None:
+                active = active[:limit]
+                rows = [r for r in rows if self._names[r[0]] in active]
+            return rows, active, missing, {}
+        regions, active, missing, union = [], [], [], {}
+        def collect(mappings):
+            rows, channels, absent = self._rows(display, mappings)
+            for channel, window in mappings.items():
+                union.setdefault(channel, window)
+            for channel in channels:
+                if channel not in active:
+                    active.append(channel)
+            for channel in absent:
+                if channel not in missing:
+                    missing.append(channel)
+            return rows
+        for rid, polygon, bbox, visible, mappings in display.regions:
+            y0, y1, x0, x1 = bbox
+            polygon, error = sanitize_roi_polygon(polygon, (x0, x1, y0, y1))
+            if error:
+                self._polygon_error = error
+            rows = collect(dict(mappings)) if visible else []
+            regions.append((rid, bbox, polygon, visible, rows))
+        outside = collect(display.outside_mappings) if display.outside_roi else []
+        common, _, _ = self._rows(display, union)
+        if limit is not None:
+            active = active[:limit]
+            def filtered(rows):
+                return [r for r in rows if self._names[r[0]] in active]
+            common = filtered(common)
+            regions = [(rid, bbox, poly, visible, filtered(rows))
+                       for rid, bbox, poly, visible, rows in regions]
+            outside = filtered(outside)
+        return common, tuple(active), tuple(missing), dict(
+            regions=regions, outside_roi=display.outside_roi, outside_rows=outside)
 
     def _apply_polygon(self) -> None:
         """The region polygon as `_finalize` takes it: checked against the
@@ -366,7 +406,7 @@ class Step1CoreBinding(QtCore.QObject):
         clips and the reason is reported."""
         viewport = self._viewport_source()
         polygon, error = sanitize_roi_polygon(viewport.roi_polygon_world, viewport.roi_world_rect)
-        self._polygon_error = error
+        self._polygon_error = error or self._polygon_error
         self.core.set_polygon(None if polygon is None else [(float(x), float(y)) for x, y in polygon])
 
     def _unsupported_reason(self, display) -> str:
@@ -450,6 +490,9 @@ def build(mount, stack, budgets, *, legacy_order=None):
     manifest = adapter.build_raw_manifest(raw)
     table = getattr(stack.provider, "source_table", None)
     roi = table.roi_bbox() if table is not None else None
+    source = getattr(mount, "display_regions_source", None)
+    whole_slide_raw = bool(getattr(mount, "_display_filter", None) is None and source and any(
+        (r.get("type") or r.get("analysis_region_type")) != "full_wsi" for r in source()[0]))
     sources = None
     if table is not None:
         strides = [max(1, int(round(raw.level_downsample(level)))) for level in range(raw.num_levels)]
@@ -464,14 +507,14 @@ def build(mount, stack, budgets, *, legacy_order=None):
                 "chunk_cache_bytes")})
         core = fvc.ViewerCore(manifest, config,
                               tuple(int(v) for v in roi) if roi else None,
-                              sockets[1].fileno(), bool(tile_trace.ON), sources)
+                              sockets[1].fileno(), bool(tile_trace.ON), sources, whole_slide_raw)
     except CORE_ERRORS:
         for end in sockets:
             end.close()
         raise
     layer = Step1CoreLayer(core, sockets, labels=bool(getattr(mount, "_labels_wanted", False)))
     binding_args = dict(stack=stack, layer=layer, core=core, channel_names=raw.channel_names,
-                        build_display_snapshot=mount._gpu_display_snapshot,
+                        build_display_snapshot=lambda: mount._gpu_display_snapshot(whole_slide_raw=whole_slide_raw),
                         build_viewport_snapshot=mount._gpu_viewport_snapshot,
                         on_unsupported=mount._rust_unsupported)
     return layer, binding_args

@@ -43,9 +43,9 @@ def test_a_missing_core_is_refused(monkeypatch):
 @pytest.mark.parametrize("attrs, words", [
     ({"__version__": "0.2.0"}, "has no CORE_API"),
     ({"__version__": "0.1.0"}, "has no CORE_API"),                     # R0..v17 builds
-    ({"__version__": "0.3.0", "CORE_API": 2}, "has CORE_API 2"),
-    ({"__version__": "0.1.9", "CORE_API": 1}, "older than 0.2.0"),
-    ({"CORE_API": 1}, "no readable version"),
+    ({"__version__": "0.3.0", "CORE_API": 1}, "has CORE_API 1"),
+    ({"__version__": "0.2.9", "CORE_API": 2}, "older than 0.3.0"),
+    ({"CORE_API": 2}, "no readable version"),
 ])
 def test_an_incompatible_core_is_refused_with_the_remedy(monkeypatch, attrs, words):
     _fake_core(monkeypatch, **attrs)
@@ -54,9 +54,9 @@ def test_an_incompatible_core_is_refused_with_the_remedy(monkeypatch, attrs, wor
     assert "run scripts/install_block01.sh" in why
 
 
-@pytest.mark.parametrize("version", ["0.2.0", "0.2.1", "0.10.0", "1.0.0"])
+@pytest.mark.parametrize("version", ["0.3.0", "0.3.1", "0.10.0", "1.0.0"])
 def test_an_equal_or_newer_compatible_core_is_accepted(monkeypatch, version):
-    _fake_core(monkeypatch, __version__=version, CORE_API=1)
+    _fake_core(monkeypatch, __version__=version, CORE_API=2)
     assert adapter.core_unavailable_reason() == ""
 
 
@@ -75,7 +75,7 @@ def test_the_exit_wait_skips_the_readers_of_a_refused_core(monkeypatch):
                wait_closing=lambda t: calls.append(t) or 5)
     assert closing_threads.wait_all(0.1, rust_ok=ok)["rust_left"] == 0
     assert calls == []
-    _fake_core(monkeypatch, __version__="0.2.0", CORE_API=1,
+    _fake_core(monkeypatch, __version__="0.3.0", CORE_API=2,
                wait_closing=lambda t: calls.append(t) or 2)
     assert closing_threads.wait_all(0.1, rust_ok=ok)["rust_left"] == 2
     assert len(calls) == 1
@@ -98,10 +98,10 @@ def test_fusion_falls_back_to_python_on_an_incompatible_core(tmp_path, monkeypat
         pytest.skip("fusion_viewer_core without FuseJob")
     slide = f5._slide(tmp_path / "s.ome.tif", "uint8")
     _, _, py = f5._run_worker(tmp_path, "py", slide, "python", monkeypatch)
-    monkeypatch.setattr(f5.core, "CORE_API", 2)
+    monkeypatch.setattr(f5.core, "CORE_API", 1)
     w, errors, rs = f5._run_worker(tmp_path, "rs", slide, "rust", monkeypatch)
     assert not errors and w.engine_by_region == {"full": "python"}
-    assert "has CORE_API 2" in capsys.readouterr().out
+    assert "has CORE_API 1" in capsys.readouterr().out
     f5._assert_same(py, rs)
 
 
@@ -117,7 +117,7 @@ def test_the_step1_notice_names_a_refused_core(monkeypatch):
     mount._missing_windows = ()
     mount.gpu_binding = None
     assert "The fast viewer is not used: fusion_viewer_core 0.1.0 has no CORE_API" in mount.notice()
-    _fake_core(monkeypatch, __version__="0.2.0", CORE_API=1)
+    _fake_core(monkeypatch, __version__="0.3.0", CORE_API=2)
     mount._decide_rust(None)
     assert mount._rust_core_refused == ""
     assert "fast viewer" not in mount.notice()

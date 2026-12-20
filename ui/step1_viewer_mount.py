@@ -305,7 +305,7 @@ class Step1WholeSlideMount(QtCore.QObject):
         """`demo_budgets()`, with this viewer's own raw-texture budget."""
         return dataclasses.replace(demo_budgets(), max_raw_texture_bytes=self._raw_texture_bytes)
 
-    def _spec(self, spec=None):
+    def _spec(self, spec=None, *, whole_slide_raw=False):
         """Assemble the CPU spatial inputs on the GUI thread."""
         if spec is None:
             spec = draft_spec.build_spec(self._domain, self._state, self._mode,
@@ -316,7 +316,7 @@ class Step1WholeSlideMount(QtCore.QObject):
         source = getattr(self, "display_regions_source", None)
         stack = self.host.stack
         table = getattr(getattr(stack, "provider", None), "source_table", None)
-        if source is None or stack is None or not getattr(table, "whole_slide_raw", False):
+        if source is None or stack is None or not (whole_slide_raw or getattr(table, "whole_slide_raw", False)):
             return spec
         rois, hidden, outside, page = source()
         rois = [r for r in rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
@@ -1090,17 +1090,27 @@ class Step1WholeSlideMount(QtCore.QObject):
         del reason
         return True
 
-    def _gpu_display_snapshot(self):
+    def _gpu_display_snapshot(self, *, whole_slide_raw=False):
         """`build_spec()`'s answer, frozen into a G1 snapshot.
 
         A COPY AND NOTHING ELSE. `step1_draft_spec.build_spec` stays the one
         place that reads the draft and the shared display state; this copies
         its fields across and changes no number and no rule.
         """
-        spec = self._spec()
+        spec = self._spec(whole_slide_raw=whole_slide_raw)
         mappings = {str(channel): tuple(float(v) for v in value)
                     for channel, value in (spec.get("mappings") or {}).items()}
-        self._note_gpu_missing_windows(spec, mappings)
+        regions = spec.get("regions") if whole_slide_raw else None
+        self.host._display_regions_spec = ((regions, bool(spec.get("outside_roi")))
+                                           if regions is not None else None)
+        if regions is None:
+            self._note_gpu_missing_windows(spec, mappings)
+        else:
+            passes = [dict(region[4]) for region in regions if region[3]]
+            if spec.get("outside_roi"):
+                passes.append(spec.get("outside_mappings") or {})
+            present = set.intersection(*(set(p) for p in passes)) if passes else self._gpu_spec_channels(spec)
+            self._note_gpu_missing_windows(spec, present)
         return DisplaySnapshot(
             mode=str(spec.get("mode") or MODE_OVERLAY),
             mappings=mappings,
@@ -1115,6 +1125,9 @@ class Step1WholeSlideMount(QtCore.QObject):
                            in (spec.get("group_weights") or {}).items()},
             nucleus=(str((spec.get("nucleus") or ("", 0.0))[0]),
                      float((spec.get("nucleus") or ("", 0.0))[1] or 0.0)),
+            regions=regions,
+            outside_roi=bool(spec.get("outside_roi")) if regions is not None else False,
+            outside_mappings=dict(spec.get("outside_mappings") or {}) if regions is not None else {},
         )
 
     @staticmethod
@@ -1637,6 +1650,10 @@ class Step1WholeSlideMount(QtCore.QObject):
         `_on_user_range` and the jumps through their own entries (A7)."""
         self._keep_camera_unless_resizing()
         self.publish_view_rect()
+        from .step1_core_binding import Step1CoreBinding
+        if (self._active and isinstance(self.gpu_binding, Step1CoreBinding)
+                and getattr(self.host, "_display_regions_spec", None) is not None):
+            self._refresh_notice()
 
     def _on_user_range(self, *_args):
         self.publish_camera(self._camera_reason)

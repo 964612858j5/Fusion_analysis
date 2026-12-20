@@ -40,7 +40,9 @@ pub fn vt_source(u: usize, f: usize) -> String {
     fetch4.extend((0..f).map(|i| format!("    if (block == {i}) {}", quad(&format!("u_f{i}"), ""))));
     fetch4.push("    return vec4(0.0);".into());
     let constants = format!("const int BLOCK_ROWS = {VT_BLOCK_ROWS};\nconst int U_BLOCKS = {u};");
-    VT_TEMPLATE.replace("//@SAMPLERS@", &samplers.join("\n"))
+    VT_TEMPLATE.replace("//@SAMPLERS@", &format!("{}\nuniform vec4 u_raw_bounds[16];\nbool raw_inside(int level, vec2 p) {{ vec4 b = u_raw_bounds[level]; return p.x >= b.x && p.x < b.y && p.y >= b.z && p.y < b.w; }}", samplers.join("\n")))
+        .replace("if (family == 0) {\n                vec4 valid", "if (info.w > 0.5 && !raw_inside(level, world)) { break; }\n            if (family == 0) {\n                vec4 valid")
+        .replace("if (ok) {\n                        total", "vec2 crop_c = vec2(rect.x, rect.z) + (vec2(t) + 0.5) * texel_world;\n                    if (info.w > 0.5 && !raw_inside(level, crop_c)) { ok = false; }\n                    if (ok) {\n                        total")
         .replace("//@FETCH@", &fetch.join("\n"))
         .replace("//@FETCH4@", &fetch4.join("\n"))
         .replace("//@BLOCK_CONSTANTS@", &constants)
@@ -88,5 +90,17 @@ pub unsafe fn link(gl: &glow::Context, vert: &str, frag: &str) -> Result<glow::P
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mixed_crop_checks_primary_and_all_smoothing_taps() {
+        let s = vt_source(2, 1);
+        assert!(s.contains("info.w > 0.5 && !raw_inside(level, world)"));
+        assert!(s.contains("info.w > 0.5 && !raw_inside(level, crop_c)"));
+        assert!(s.contains("uniform vec4 u_raw_bounds[16]"));
     }
 }

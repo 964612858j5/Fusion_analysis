@@ -417,3 +417,444 @@ def test_spatial_transitions_publish_pixels_and_status(tmp_path):
     finally:
         mount.close()
         app.processEvents()
+
+# B4d-2: exercise the native renderer with a real current Qt GL context.
+@pytest.fixture
+def b4d_gl(tmp_path, request):
+    import time
+    import tifffile
+    core_module = pytest.importorskip('fusion_viewer_core')
+    if getattr(core_module, 'CORE_API', None) != 2:
+        pytest.skip('requires fusion_viewer_core API 2')
+    from block01.qt import QtCore, QtGui, QtWidgets
+    from block01.ui.step1_core_adapter import build_raw_manifest
+    from block01.ui.step1_core_binding import core_config
+    from block01.ui.step1_viewer_mount import demo_budgets
+    from block01.viewer.raw_tile_provider import RawTileProvider
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    fmt = QtGui.QSurfaceFormat()
+    fmt.setVersion(3, 3)
+    fmt.setProfile(QtGui.QSurfaceFormat.CoreProfile)
+    context = QtGui.QOpenGLContext()
+    context.setFormat(fmt)
+    if not context.create():
+        pytest.skip('Qt could not create an OpenGL context')
+    surface = QtGui.QOffscreenSurface()
+    surface.setFormat(context.format())
+    surface.create()
+    if not surface.isValid() or not context.makeCurrent(surface):
+        pytest.skip('Qt could not make the OpenGL context current')
+    y, x = np.indices((64, 64))
+    data = np.stack(((40 + x % 20), (50 + y % 20))).astype(np.uint8)
+    path = tmp_path / 'b4d.ome.tif'
+    with tifffile.TiffWriter(str(path), ome=True) as writer:
+        writer.write(data, tile=(64, 64), metadata={'axes': 'CYX', 'Channel': {'Name': ['C', 'N']}})
+    raw = RawTileProvider(str(path))
+    core = core_module.ViewerCore(build_raw_manifest(raw), dict(core_config(demo_budgets()), threads=2),
+                                  roi=getattr(request, "param", None), whole_slide_raw=True)
+    core.attach_gl(lambda name: int(context.getProcAddress(QtCore.QByteArray(name)) or 0))
+    fbo_format = QtGui.QOpenGLFramebufferObjectFormat()
+    fbo_format.setAttachment(QtGui.QOpenGLFramebufferObject.CombinedDepthStencil)
+    fbo = QtGui.QOpenGLFramebufferObject(64, 64, fbo_format)
+    assert fbo.isValid()
+    core.set_view(0, [0, 0, 64, 64], 1, False)
+
+    def frame(rows, *, fusion=False, regions=None, outside=False, outside_rows=None):
+        core.set_display(rows, False, fusion, regions=regions, outside_roi=outside,
+                         outside_rows=outside_rows)
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            report = core.paint(fbo.handle(), 64, 64, [0., 64., 0., 64.])
+            assert not report['error'], report
+            if core.idle() and report['shown'] and not report['deferred'] and not report['reserving']:
+                break
+            app.processEvents()
+            time.sleep(.01)
+        else:
+            pytest.fail(f'native frame did not settle: {report}')
+        def read(shown=False):
+            pixels, w, h = core.readback_final(shown)
+            return np.frombuffer(pixels, np.uint8).reshape(h, w, 4).copy()
+        first = read()
+        time.sleep(.3)
+        core.paint(fbo.handle(), 64, 64, [0., 64., 0., 64.])
+        second = read()
+        np.testing.assert_array_equal(first, second)
+        return second
+
+    yield SimpleNamespace(core=core, frame=frame, data=data, context=context, fbo=fbo,
+                          read=lambda shown=False: np.frombuffer(core.readback_final(shown)[0], np.uint8).reshape(64, 64, 4).copy())
+    core.release_gl()
+    core.close()
+    raw.close()
+    context.doneCurrent()
+
+
+def _b4d_rows(hi, fusion=False):
+    if fusion:
+        return [(0, 0., hi, 1., 1., 0., 0., 1., 0., 1.),
+                (1, 0., hi, 1., 0., 0., 1., 1., -1., 1.)]
+    return [(0, 0., hi, 1., 1., 0., 0., 1.), (1, 0., hi, 1., 0., 0., 1., 1.)]
+
+
+def _b4d_region(name, bbox, rows, visible=True, polygon=None):
+    return (name, bbox, polygon, visible, rows)
+
+
+def _b4d_diff(a, b):
+    return int(np.abs(a.astype(np.int16) - b.astype(np.int16)).max(initial=0))
+
+
+@pytest.mark.parametrize('mode', ['overlay', 'fusion'])
+def test_b4d_gl_regional_windows_and_cpu(b4d_gl, mode):
+    fusion = mode == 'fusion'
+    a, b = _b4d_rows(100, fusion), _b4d_rows(200, fusion)
+    regions = [_b4d_region('a', (0, 64, 0, 32), a), _b4d_region('b', (0, 64, 32, 64), b)]
+    regional = b4d_gl.frame(a, fusion=fusion, regions=regions)
+    legacy_a = b4d_gl.frame(a, fusion=fusion)
+    legacy_b = b4d_gl.frame(b, fusion=fusion)
+    legacy_diff = max(_b4d_diff(regional[:, :31], legacy_a[:, :31]), _b4d_diff(regional[:, 33:], legacy_b[:, 33:]))
+    tiles = {name: (b4d_gl.data[i].astype(np.float32), np.ones((64, 64), bool)) for i, name in enumerate(('C', 'N'))}
+    opts = dict(weights={'C': 1, 'N': 1}, colors={'C': (1, 0, 0), 'N': (0, 0, 1)},
+                groups={'g': {'C': 1}}, group_weights={'g': 1}, nucleus=('N', 1))
+    cpu_regions = [region('a', None, (0, 64, 0, 32)), region('b', None, (0, 64, 32, 64), window=OTHER)]
+    cpu = compose(mode, tiles, **opts, regions=cpu_regions, tile_xy=(0, 0), tile_size=64, level_scale=(1, 1))[0]
+    cpu_diff = _b4d_diff(regional, cpu)
+    print(f'{mode}: legacy max LSB={legacy_diff}, CPU max LSB={cpu_diff}')
+    assert legacy_diff <= 1 and cpu_diff <= 1
+    np.testing.assert_array_equal(regional[..., 3], cpu[..., 3])
+    np.testing.assert_array_equal(regional[:, :31, 3], legacy_a[:, :31, 3])
+    np.testing.assert_array_equal(regional[:, 33:, 3], legacy_b[:, 33:, 3])
+
+
+def test_b4d_gl_diagonal_hidden_and_outside(b4d_gl):
+    rows, default = _b4d_rows(100), _b4d_rows(200)
+    a = _b4d_region('a', (0, 48, 0, 48), rows, polygon=[(0, 0), (48, 0), (0, 48)])
+    b = _b4d_region('b', (0, 48, 0, 48), default, polygon=[(48, 0), (48, 48), (0, 48)])
+    hidden = _b4d_region('h', (48, 64, 0, 32), rows, False)
+    together = b4d_gl.frame(rows, regions=[a, b, hidden])
+    one = b4d_gl.frame(rows, regions=[a])
+    two = b4d_gl.frame(rows, regions=[b])
+    legacy = b4d_gl.frame(rows)
+    legacy_b = b4d_gl.frame(default)
+    mask_a, mask_b = one[..., 3] != 0, two[..., 3] != 0
+    np.testing.assert_array_equal(together[..., 3], np.maximum(one[..., 3], two[..., 3]))
+    assert _b4d_diff(together[mask_a], legacy[mask_a]) <= 1
+    assert _b4d_diff(together[mask_b], legacy_b[mask_b]) <= 1
+    assert not np.any((one[..., 3] != 0) & (two[..., 3] != 0))
+    diff = _b4d_diff(together[:48, :48, 3], legacy[:48, :48, 3])
+    print(f'diagonal: max LSB={diff}')
+    assert diff <= 1
+    assert not together[48:, :].any() and not together[:, 48:].any()
+    outside = b4d_gl.frame(rows, regions=[a, b, hidden], outside=True, outside_rows=default)
+    default_image = b4d_gl.frame(default)
+    outside_diff = _b4d_diff(outside[50:62, 50:62], default_image[50:62, 50:62])
+    print(f'outside: max LSB={outside_diff}; hidden max={outside[48:, :32].max()}')
+    assert outside_diff <= 1 and not outside[48:, :32].any()
+    np.testing.assert_array_equal(outside[..., 3], np.where(np.indices((64, 64))[0] >= 48,
+        np.where(np.indices((64, 64))[1] < 32, 0, 255), 255))
+    np.testing.assert_array_equal(outside[mask_a], together[mask_a])
+    np.testing.assert_array_equal(outside[mask_b], together[mask_b])
+
+
+@pytest.mark.parametrize("b4d_gl", [(0, 64, 0, 32)], indirect=True)
+def test_b4d_gl_labels_restore_focus_clip(b4d_gl):
+    core = b4d_gl.core
+    core.set_polygon([(0., 0.), (32., 0.), (32., 64.), (0., 64.)])
+    rows = _b4d_rows(100)
+    base = b4d_gl.frame(rows, regions=[_b4d_region('a', (0, 64, 0, 32), rows, polygon=[(0., 0.), (32., 0.), (32., 64.), (0., 64.)]),
+                                       _b4d_region('b', (0, 64, 32, 64), rows)])
+    ids = np.ones((64, 64), np.uint32)
+    core.set_labels([([(1, (0., 64., 0., 64.), ids.tobytes(), 64, 64)], (1., 0., 1.), 1., 0, True, False)])
+    assert core.draw_labels(b4d_gl.fbo.handle(), 64, 64)
+    shown = b4d_gl.read(True)
+    changed = np.any(shown != base, axis=2)
+    print(f'labels: inside changed={changed[:, :30].sum()}, outside max LSB={_b4d_diff(shown[:, 34:], base[:, 34:])}')
+    assert changed[:, :30].any() and not changed[:, 34:].any()
+
+
+def test_b4d_gl_labels_no_focus_are_empty(b4d_gl):
+    core = b4d_gl.core
+    rows = _b4d_rows(100)
+    base = b4d_gl.frame(rows, regions=[_b4d_region('a', (0, 64, 0, 32), rows, False)])
+    ids = np.ones((64, 64), np.uint32)
+    core.set_labels([([(1, (0., 64., 0., 64.), ids.tobytes(), 64, 64)], (1., 0., 1.), 1., 0, True, False)])
+    assert core.draw_labels(b4d_gl.fbo.handle(), 64, 64)
+    np.testing.assert_array_equal(b4d_gl.read(True), base)
+
+
+@pytest.mark.parametrize("b4d_gl", [(0, 64, 0, 64)], indirect=True)
+def test_b4d_gl_labels_hidden_focus_with_matching_bbox(b4d_gl):
+    core = b4d_gl.core
+    rows = _b4d_rows(100)
+    focus = [(0., 0.), (64., 0.), (0., 64.)]
+    other = [(64., 0.), (64., 64.), (0., 64.)]
+    core.set_polygon(focus)
+    base = b4d_gl.frame(rows, regions=[_b4d_region('focus', (0, 64, 0, 64), rows, False, focus),
+                                       _b4d_region('other', (0, 64, 0, 64), rows, True, other)])
+    ids = np.ones((64, 64), np.uint32)
+    core.set_labels([([(1, (0., 64., 0., 64.), ids.tobytes(), 64, 64)], (1., 0., 1.), 1., 0, True, False)])
+    assert core.draw_labels(b4d_gl.fbo.handle(), 64, 64)
+    np.testing.assert_array_equal(b4d_gl.read(True), base)
+
+
+def test_b4d_gl_state_after_regional_frame(b4d_gl):
+    import ctypes
+    from block01.qt import QtCore
+    def func(name, result, *args):
+        addr = int(b4d_gl.context.getProcAddress(QtCore.QByteArray(name.encode())) or 0)
+        assert addr
+        return ctypes.CFUNCTYPE(result, *args)(addr)
+    get = func('glGetIntegerv', None, ctypes.c_uint, ctypes.POINTER(ctypes.c_int))
+    enabled = func('glIsEnabled', ctypes.c_ubyte, ctypes.c_uint)
+    get_bool = func('glGetBooleanv', None, ctypes.c_uint, ctypes.POINTER(ctypes.c_ubyte))
+    def state():
+        mask = (ctypes.c_ubyte * 4)()
+        get_bool(0x0C23, mask)
+        values = []
+        for key in (0x0B98, 0x0B92, 0x0B97, 0x0B94, 0x0B95, 0x0B96, 0x80C9, 0x80C8, 0x80CB, 0x80CA, 0x8800, 0x8CA3, 0x8CA4, 0x8CA5, 0x8CA6, 0x8CA7, 0x8CA8):
+            value = ctypes.c_int()
+            get(key, ctypes.byref(value))
+            values.append(value.value)
+        box = (ctypes.c_int * 4)()
+        get(0x0C10, box)
+        return (enabled(0x0B90), enabled(0x0BE2), enabled(0x0C11), tuple(box), tuple(mask), tuple(values))
+    rows = _b4d_rows(100)
+    b4d_gl.frame(rows)
+    before = state()
+    b4d_gl.frame(rows, regions=[_b4d_region('a', (0, 64, 0, 32), rows)])
+    after = state()
+    print(f'GL state before={before} after={after}')
+    assert after == before
+
+
+def test_b4d_binding_submits_spatial_rows_and_ahead_cap(app):
+    from test_step1_ahead import _binding
+    from block01.ui.step1_display_types import DisplaySnapshot
+    binding, core, names = _binding(app)
+    submitted = []
+    core.set_display = lambda *args, **kwargs: submitted.append((args, kwargs))
+    windows = {name: (0, 100, 1) for name in names}
+    regional = DisplaySnapshot(mode='overlay', mappings=windows, weights={n: 1 for n in names},
+        regions=(('a', None, (0, 10, 0, 10), True, tuple(windows.items())),
+                 ('b', None, (0, 10, 10, 20), False, tuple(windows.items()))),
+        outside_roi=True, outside_mappings={names[0]: (0, 200, 1)})
+    binding._display_source = lambda: regional
+    assert binding.refresh_display()
+    args, kw = submitted[-1]
+    assert len(args[0]) == 20 and kw['regions'][1][3:] == (False, [])
+    assert kw['outside_roi'] and kw['outside_rows'][0][2] == 200
+    assert binding._missing_windows == names[1:]
+    binding.pause()
+    assert binding.prepare_ahead()
+    args, kw = submitted[-1]
+    assert {row[0] for row in args[0]} == set(range(15))
+    assert {row[0] for row in kw['regions'][0][4]} == set(range(15))
+    assert {row[0] for row in kw['outside_rows']} == {0}
+    binding.end_ahead()
+    binding.dispose()
+
+
+def test_b4d_rust_mount_spatial_pixels_and_status(tmp_path, monkeypatch):
+    import os
+    import sys
+    import tifffile
+    core = pytest.importorskip('fusion_viewer_core')
+    if getattr(core, 'CORE_API', None) != 2:
+        pytest.skip('requires fusion_viewer_core API 2')
+    from block01.qt import QtGui
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    context = QtGui.QOpenGLContext()
+    if not context.create():
+        pytest.skip('Qt could not create an OpenGL context')
+    surface = QtGui.QOffscreenSurface()
+    surface.setFormat(context.format())
+    surface.create()
+    if not surface.isValid() or not context.makeCurrent(surface):
+        pytest.skip('Qt could not make an OpenGL context current')
+    context.doneCurrent()
+    from block01.core.display_identity import DatasetIdentity
+    from block01.core.fusion_domain import FusionDomainModel
+    from block01.ui.block01_display import ChannelDisplayState
+    from block01.ui.step1_core_binding import Step1CoreBinding
+    from block01.ui.step0.window_tables import window_params
+    path = tmp_path / 'mount.ome.tif'
+    data = np.full((2, 128, 512), 60, np.uint8)
+    with tifffile.TiffWriter(str(path), ome=True) as writer:
+        writer.write(data, tile=(128, 128), metadata={'axes': 'CYX', 'Channel': {'Name': ['C', 'N']}})
+    monkeypatch.setenv('BLOCK01_STEP1_BACKEND', 'rust')
+    identity = DatasetIdentity(path=str(path), fingerprint='b4d')
+    domain = FusionDomainModel()
+    domain.bind_dataset(identity)
+    domain.prepare_restore(identity, {'groups': {'g': {'group_weight': 1., 'channels': {'C': 1.}}},
+        'nucleus': {'channel': 'N', 'weight': 1.}, 'enabled': ['C', 'N']})
+    domain.commit_restore('test')
+    domain.install_committed_snapshot({'hash': 'one', 'fusion_config': domain.effective_config()})
+    state = ChannelDisplayState()
+    state.bind(identity, install={'order': ['C', 'N']})
+    with state.using_scope(STEP1_SCOPE):
+        for name in ('C', 'N'):
+            state.set_display_visible(name, True)
+            state.set_color(name, '#ff0000' if name == 'C' else '#0000ff')
+            state.set_mapping(name, 0, 100, 1)
+        state.set_selected_channel('C')
+    state.set_scope(STEP1_SCOPE)
+    rois = [dict(id='a', name='ROI_1', bbox_fullres=(0, 128, 0, 128)),
+            dict(id='b', name='ROI_2', bbox_fullres=(0, 128, 128, 256)),
+            dict(id='c', name='ROI_3', bbox_fullres=(0, 128, 256, 384))]
+    hidden, outside = {'c'}, [False]
+    page = SimpleNamespace(_roi_window_records={rid: {'params': {ch: window_params(0, hi)
+        for ch in ('C', 'N')}} for rid, hi in [('a', 100), ('b', 200), ('c', 100)]},
+        _saved_roi_windows={}, intensity_roi_key=lambda: None,
+        _resident_overview_record=lambda ch: SimpleNamespace(display_lo=0, display_hi=150),
+        _seed_display_mapping=lambda *a, **k: (0, 1, False))
+    window = SimpleNamespace(_display=SimpleNamespace(state=state, fusion=domain,
+        request_mapping_seed=lambda *a, **k: False), loader=SimpleNamespace(filepath=str(path)),
+        _corrected_decisions={}, _corrected_zarr_path=str(tmp_path / 'missing.zarr'),
+        _active_roi=rois[0], _roi_id=lambda roi: roi['id'],
+        step0_output={'channel_remap_config_hash': 'r1'})
+    host = Step1ViewerHost()
+    host.resize(640, 300)
+    host.show()
+    app.processEvents()
+    mount = Step1WholeSlideMount(window, host=host, gpu=True)
+    mount.display_regions_source = lambda: (rois, hidden, outside[0], page)
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), 'scripts'))
+    from sraw_rig import stable
+    rig = SimpleNamespace(app=app, mount=mount)
+    import time
+    def pump(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            app.processEvents()
+    rig.pump = pump
+    try:
+        mount.open('C')
+        mount.activate()
+        assert isinstance(mount.gpu_binding, Step1CoreBinding)
+        mount.host.jump_to(0, 0, 512, 128)
+        def frame():
+            image, reached = stable(rig)
+            assert reached
+            return image
+        def pixel(image, x):
+            rect = mount.host.stack.view.view_box.viewRect()
+            ix = int((x - rect.left()) / rect.width() * image.shape[1])
+            return image[image.shape[0] // 2, ix]
+        image = frame()
+        a, b, c, bg = [pixel(image, x) for x in (64, 192, 320, 448)]
+        assert a[3] == b[3] == 255 and a[0] > b[0] > 0
+        assert c[3] == bg[3] == 0
+        outside[0] = True
+        mount._refresh_gpu('spatial')
+        image = frame()
+        assert pixel(image, 320)[3] == 0 and pixel(image, 448)[3] == 255
+        outside[0] = False
+        hidden.add('b')
+        mount._refresh_gpu('spatial')
+        assert pixel(frame(), 192)[3] == 0
+        hidden.remove('b')
+        mount._refresh_gpu('spatial')
+        assert pixel(frame(), 192)[3] == 255
+        mount.host.jump_to(44, 428, 40, 40)
+        frame()
+        assert mount.host.status == STATUS_OUTSIDE_ROI
+        assert STATUS_OUTSIDE_ROI in mount.host.stack.view.status_label.text()
+        mount.host.jump_to(0, 0, 512, 128)
+        frame()
+        assert mount.host.status != STATUS_OUTSIDE_ROI
+        window._active_roi = rois[1]
+        mount.source_changed()
+        assert pixel(frame(), 64)[3] == 255
+        window._corrected_decisions['C'] = 'tophat'
+        mount.source_changed()
+        image = frame()
+        assert pixel(image, 64)[3] == 0 and pixel(image, 192)[3] == 255
+        assert pixel(image, 192)[0] == 0
+        mount.host.jump_to(20, 20, 40, 40)
+        pump(.3)
+        assert mount.host.status == STATUS_OUTSIDE_ROI
+        window._corrected_decisions.clear()
+        mount.source_changed()
+        frame()
+        assert mount.host.status != STATUS_OUTSIDE_ROI
+    finally:
+        mount.close()
+        app.processEvents()
+
+
+def test_b4d_binding_fusion_union_missing_and_legacy(app):
+    from test_step1_ahead import _binding
+    from block01.ui.step1_display_types import DisplaySnapshot
+    binding, core, names = _binding(app, n_channels=3)
+    submitted = []
+    core.set_display = lambda *args, **kwargs: submitted.append((args, kwargs))
+    a, b, n = names
+    snapshot = DisplaySnapshot(mode='fusion', mappings={a: WINDOW, b: WINDOW, n: WINDOW},
+        groups={'one': {a: 1, b: 1}, 'two': {a: .5}},
+        group_weights={'one': 1, 'two': 1}, nucleus=(n, 1),
+        regions=(('a', None, (0, 10, 0, 10), True, ((a, WINDOW), (n, WINDOW))),
+                 ('b', None, (0, 10, 10, 20), True, ((b, OTHER), (n, OTHER)))))
+    binding._display_source = lambda: snapshot
+    assert binding.refresh_display()
+    rows, spatial = submitted[-1][0][0], submitted[-1][1]
+    assert [row[0] for row in rows] == [0, 1, 0, 2]
+    assert [row[0] for row in spatial['regions'][0][4]] == [0, 0, 2]
+    assert [row[0] for row in spatial['regions'][1][4]] == [1, 2]
+    assert set(binding._missing_windows) == {a, b}
+    binding._display_source = lambda: DisplaySnapshot(mode='overlay', mappings={a: WINDOW}, weights={a: 1})
+    assert binding.refresh_display()
+    assert submitted[-1][1] == {}
+    binding.dispose()
+
+
+@pytest.mark.parametrize('step_name', ['step1', 'regions'])
+@pytest.mark.parametrize('backend', ['cpu', 'rust'])
+def test_double_click_reopens_hidden_roi_and_refreshes_spatial(app, tmp_path, monkeypatch, step_name, backend):
+    from types import SimpleNamespace
+    from block01.qt import QtCore, QtTest
+    from block01.ui.step1_core_binding import Step1CoreBinding
+    from block01.ui.step1_viewer_mount import BACKEND_CPU_FALLBACK
+    from test_step1_preseg_run_ui import _window
+    from test_step1_ahead import _binding
+    import tifffile
+
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    binding = _binding(app)[0] if backend == 'rust' else None
+    calls = []
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={'axes': 'CYX'})
+        roi = {'name': 'A', 'bbox_fullres': [0, 10, 0, 10],
+               'polygon_fullres': [[0, 0], [10, 0], [10, 10], [0, 10]]}
+        page._roi_model.adopt(rois=[roi], patches=[], full_wsi_mode=False)
+        w._rois = [roi]
+        w._active_roi = roi
+        w._step0_active_roi_id = w._roi_id(roi)
+        w._sync_step0_roi_blocks()
+        monkeypatch.setattr(w, '_set_edit_roi', lambda chosen: setattr(w, '_active_roi', chosen))
+        table = SimpleNamespace(whole_slide_raw=True)
+        mount = SimpleNamespace(backend=BACKEND_CPU_FALLBACK if backend == 'cpu' else 'rust',
+            paused=False, compose=object(), gpu_binding=binding,
+            host=SimpleNamespace(stack=SimpleNamespace(provider=SimpleNamespace(source_table=table))),
+            _spatial_changed=lambda: calls.append('cpu'),
+            _refresh_gpu=lambda reason: calls.append(reason), show_patch=lambda bbox: None)
+        if step_name == 'step1':
+            w._current_step = 1
+            w._step1_mount = mount
+        else:
+            w._current_step = w.REGIONS_STEP
+            w._regions_view = SimpleNamespace(mount=mount)
+        QtTest.QTest.mouseClick(page._roi_strip.buttons[0], QtCore.Qt.RightButton)
+        page._roi_strip._context_menu.actions()[0].trigger()
+        assert w._roi_id(roi) in w._disabled_region_ids
+        calls.clear()
+        QtTest.QTest.mouseDClick(page._roi_strip.buttons[0], QtCore.Qt.LeftButton)
+        assert w._roi_id(roi) not in w._disabled_region_ids
+        assert calls == ['cpu' if backend == 'cpu' else 'spatial']
+    finally:
+        w._step1_mount = None
+        w._regions_view = None
+        if binding is not None:
+            binding.dispose()
+        w.close()

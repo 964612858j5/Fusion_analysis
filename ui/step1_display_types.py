@@ -40,6 +40,9 @@ class DisplaySnapshot:
     groups: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     group_weights: Mapping[str, float] = field(default_factory=dict)
     nucleus: Tuple[str, float] = ("", 0.0)
+    regions: Optional[tuple] = None
+    outside_roi: bool = False
+    outside_mappings: Mapping = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -83,6 +83,15 @@ pub struct Gpu {
     pub timers: crate::frame::phase_time::GpuTimers,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayRegion {
+    pub id: String,
+    pub rect: [f64; 4],
+    pub polygon: Option<Vec<[f32; 2]>>,
+    pub visible: bool,
+    pub rows: Vec<(Ch, RowParams)>,
+}
+
 pub struct ViewerCore {
     pub cfg: Config,
     /// what each channel's pixels are (raw / corrected / missing)
@@ -90,6 +99,11 @@ pub struct ViewerCore {
     pub pyr: Pyramid,
     /// the region `(y0, y1, x0, x1)` (level 0) and as a world rect
     pub roi_world: Option<[f64; 4]>,
+    pub focus_world: Option<[f64; 4]>,
+    pub whole_slide_raw: bool,
+    pub regions: Option<Vec<DisplayRegion>>,
+    pub outside_roi: bool,
+    pub outside_rows: Vec<(Ch, RowParams)>,
     pub planner: Planner,
     pub pool: Pool,
     pub notifier: Option<Arc<Notifier>>,
@@ -133,16 +147,22 @@ pub struct ViewerCore {
     pub trial: Option<crate::frame::Trial>,
 }
 
+fn read_extent(sources: &mut crate::corrected::Step1Sources, whole_slide_raw: bool) -> Option<[f64; 4]> {
+    let focus = sources.roi.map(|[y0, y1, x0, x1]| [x0 as f64, x1 as f64, y0 as f64, y1 as f64]);
+    if whole_slide_raw { sources.roi = None; }
+    focus
+}
+
 impl ViewerCore {
     /// `sources`: per channel raw / corrected / missing and the region
     /// (`build_corrected_manifest`); `raw_kind`: the slide's sample type.
     #[allow(clippy::too_many_arguments)]
     pub fn new(source: RawSource, cfg: Config, sources: crate::corrected::Step1Sources,
                raw_kind: crate::step1_tile::RawKind, budget: usize,
-               notifier: Option<Arc<Notifier>>, trace: Arc<Trace>) -> ViewerCore {
-        let roi = sources.roi;
+               notifier: Option<Arc<Notifier>>, trace: Arc<Trace>, whole_slide_raw: bool) -> ViewerCore {
         crate::read_split::set_on(cfg.draw_log && trace.on());     // R7a, measurement only
         let mut sources = sources;
+        let roi_world = read_extent(&mut sources, whole_slide_raw);
         let chunk_bytes = cfg.chunk_cache_bytes.min(cfg.corrected_cache_bytes);
         let chunk_cache = (chunk_bytes > 0).then(|| Arc::new(crate::chunk_cache::ChunkCache::new(chunk_bytes)));
         if let Some(cc) = &chunk_cache {
@@ -173,8 +193,7 @@ impl ViewerCore {
         let pool = Pool::start(Arc::new(source), pyr.clone(), Arc::clone(&sources), raw_kind, budget,
                                [cfg.cpu_cache_bytes, cfg.corrected_cache_bytes - chunk_bytes], cfg.threads, cfg.result_bytes, cfg.test_read_delay_ms,
                                notifier.clone(), Arc::clone(&trace), Arc::clone(&faults));
-        let roi_world = roi.map(|[y0, y1, x0, x1]| [x0 as f64, x1 as f64, y0 as f64, y1 as f64]);
-        ViewerCore { cfg, pyr, roi_world, planner, pool, sources, notifier, trace, chunk_cache, gpu: None,
+        ViewerCore { cfg, pyr, roi_world, focus_world: roi_world, whole_slide_raw, regions: None, outside_roi: false, outside_rows: Vec::new(), planner, pool, sources, notifier, trace, chunk_cache, gpu: None,
                      display: Vec::new(), smooth: true, fusion: false, polygon: None, raw_kind,
                      last_input: -1e9, paused: false,
                      held: HashMap::new(), frames: 0, last_error: String::new(),
@@ -185,7 +204,13 @@ impl ViewerCore {
 
     /// The rows drawn and their display parameters (Overlay: one per
     /// channel; Fusion: groups in order, then the nucleus), the mode.
-    pub fn set_display(&mut self, rows: Vec<(Ch, RowParams)>, smooth: bool, fusion: bool) {
+    pub fn set_display(&mut self, rows: Vec<(Ch, RowParams)>, smooth: bool, fusion: bool,
+                       regions: Option<Vec<DisplayRegion>>, outside_roi: bool, outside_rows: Vec<(Ch, RowParams)>) {
+        let regional = regions.is_some();
+        self.roi_world = if regional { None } else { self.focus_world };
+        self.regions = regions;
+        self.outside_roi = regional && outside_roi;
+        self.outside_rows = if regional { outside_rows } else { Vec::new() };
         self.smooth = smooth;
         self.fusion = fusion;
         let mut active: Vec<Ch> = Vec::new();
@@ -281,5 +306,20 @@ impl ViewerCore {
         }
         self.held.clear();
         self.labels.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn extent_keeps_focus_and_changes_only_raw_read_crop() {
+        let mut legacy = crate::corrected::Step1Sources::all_raw(1, Some([10, 20, 30, 40]));
+        assert_eq!(read_extent(&mut legacy, false), Some([30., 40., 10., 20.]));
+        assert_eq!(legacy.roi, Some([10, 20, 30, 40]));
+        let mut whole = crate::corrected::Step1Sources::all_raw(1, Some([10, 20, 30, 40]));
+        let focus = read_extent(&mut whole, true);
+        assert_eq!(focus, Some([30., 40., 10., 20.]));
+        assert_eq!(whole.roi, None);
     }
 }

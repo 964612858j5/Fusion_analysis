@@ -65,12 +65,12 @@ def requested_backend() -> str:
 
 #: the core's interface number this code is written for (docs/v17_install_plan.md
 #: §1.1): a core with another `CORE_API` is refused, whatever its version
-REQUIRED_CORE_API = 1
+REQUIRED_CORE_API = 2
 #: the oldest core build this code accepts; a newer compatible one is fine
-MIN_CORE_VERSION = "0.2.0"
+MIN_CORE_VERSION = "0.3.0"
 #: what to do about a refused core: the installer puts the checkout's core
 #: into its own environment, or makes one (never edits another environment)
-REINSTALL_HINT = "run scripts/install_block01.sh"
+REINSTALL_HINT = "run scripts/install_block01.sh (bash scripts/install_block01.sh --build-core)"
 
 
 def core_unavailable_reason(minimum_version: str = MIN_CORE_VERSION) -> str:

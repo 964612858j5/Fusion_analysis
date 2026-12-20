@@ -654,7 +654,7 @@ ensure_core() {
     STEP="4. the viewer core (fusion_viewer_core)"
     local want; want=$(core_version)
     local have; have=$(installed_core "$ENV_PREFIX")
-    if [ "$have" = "$want 1" ]; then
+    if [ "$have" = "$want 2" ]; then
         step_ok "Viewer core $want" "already installed"; return
     fi
     step_begin "Viewer core $want"
@@ -677,7 +677,7 @@ ensure_core() {
     fi
     run "$PY" -m pip install -q --no-deps --force-reinstall "$wheel" --no-warn-script-location
     have=$(installed_core "$ENV_PREFIX")
-    [ "$have" = "$want 1" ] || fail "the installed viewer core reports '$have', expected '$want 1'." ""
+    [ "$have" = "$want 2" ] || fail "the installed viewer core reports '$have', expected '$want 2'." ""
     step_done
 }
 

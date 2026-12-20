@@ -450,6 +450,25 @@ ensure_core'''
     assert r.returncode == 1 and "--build-core" in r.stderr
 
 
+def test_api2_core_install_and_reuse(tmp_path):
+    body = f'''ROOT="{tmp_path}"; ENV_PREFIX="{tmp_path}"; PY=python3; BUILD_CORE=1
+core_version() {{ echo 0.3.0; }}
+wheels_lock_entry() {{ :; }}
+installed_core() {{ cat "{tmp_path}/installed"; }}
+build_core_wheel() {{ mkdir -p "$1"; touch "$1/fusion_viewer_core-0.3.0-test.whl"; }}
+run() {{ echo "0.3.0 $RESULT_API" > "{tmp_path}/installed"; }}
+ensure_core'''
+    (tmp_path / "installed").write_text("0.3.0 2\n")
+    r = _bash(INSTALL, body, env={"RESULT_API": "1"})
+    assert r.returncode == 0 and "already installed" in r.stdout
+    (tmp_path / "installed").write_text("0.3.0 1\n")
+    r = _bash(INSTALL, body, env={"RESULT_API": "2"})
+    assert r.returncode == 0, r.stderr
+    (tmp_path / "installed").write_text("0.3.0 1\n")
+    r = _bash(INSTALL, body, env={"RESULT_API": "1"})
+    assert r.returncode == 1 and "expected '0.3.0 2'" in r.stderr
+
+
 # ── the package link ──────────────────────────────────────────────────────
 def test_the_package_link_is_made_kept_and_a_foreign_one_refused(tmp_path):
     state = tmp_path / "state"

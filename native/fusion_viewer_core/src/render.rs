@@ -26,6 +26,9 @@ pub struct Clip {
     pub polygon: Option<Vec<[f32; 2]>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pass { Legacy, Region { union: bool, draw: bool }, Outside }
+
 struct Target {
     fbo: glow::Framebuffer,
     tex: glow::Texture,
@@ -189,16 +192,23 @@ impl Render {
     /// `view`: world rect (x0, x1, y0, y1).
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn compose(&mut self, gl: &glow::Context, vt: &Vt, store: &Store, rows: usize,
-                          view: [f32; 4], smooth: bool, fusion: bool, clip: &Clip) -> Result<(), String> {
+                          view: [f32; 4], smooth: bool, fusion: bool, clip: &Clip, pass: Pass, raw_bounds: &[[f32; 4]; MAX_LEVELS]) -> Result<(), String> {
         let (Some(accum), Some(fin)) = (self.accum.as_ref().map(|t| (t.fbo, t.tex)),
                                         self.fin.as_ref().map(|t| t.fbo)) else { return Ok(()) };
         let (w, h) = self.size;
+        if matches!(pass, Pass::Region { draw: false, .. }) {
+            unsafe { self.finalize(gl, fin, accum.1, view, fusion, clip, pass); }
+            return Ok(());
+        }
         let p = unsafe { self.progs.vt(gl, (self.u_blocks, self.f_blocks))? };
         let (la, lb) = vt.level_uniforms();
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(accum.0));
             gl.viewport(0, 0, w, h);
             gl.disable(glow::BLEND);
+            if pass != Pass::Legacy {
+                if let Some(s) = clip.scissor { gl.enable(glow::SCISSOR_TEST); gl.scissor(s[0], s[1], s[2], s[3]); }
+            }
             gl.use_program(Some(p));
             let l = self.uloc(gl, p, "u_view_rect");
             gl.uniform_4_f32(l.as_ref(), view[0], view[1], view[2], view[3]);
@@ -210,6 +220,8 @@ impl Render {
             gl.uniform_1_i32(l.as_ref(), fusion as i32);
             let l = self.uloc(gl, p, "u_smooth");
             gl.uniform_1_i32(l.as_ref(), smooth as i32);
+            let l = self.uloc(gl, p, "u_raw_bounds");
+            gl.uniform_4_f32_slice(l.as_ref(), &raw_bounds.concat());
             let l = self.uloc(gl, p, "u_level_a");
             gl.uniform_4_f32_slice(l.as_ref(), &la[..MAX_LEVELS * 4]);
             let l = self.uloc(gl, p, "u_level_b");
@@ -245,11 +257,34 @@ impl Render {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_vertex_array(None);
             gl.use_program(None);
-            self.finalize(gl, fin, accum.1, view, fusion, clip);
+            gl.disable(glow::SCISSOR_TEST);
+            self.finalize(gl, fin, accum.1, view, fusion, clip, pass);
         }
         Ok(())
     }
 
+
+    pub unsafe fn begin_regions(&mut self, gl: &glow::Context) {
+        if let Some(fin) = &self.fin { unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fin.fbo));
+            gl.disable(glow::SCISSOR_TEST); gl.disable(glow::STENCIL_TEST); gl.disable(glow::BLEND);
+            gl.color_mask(true, true, true, true); gl.stencil_mask(0xff);
+            gl.clear_color(0.0, 0.0, 0.0, 0.0); gl.clear_stencil(0);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+        }}
+    }
+
+    pub unsafe fn restore_focus_clip(&mut self, gl: &glow::Context, view: [f32; 4], clip: &Clip) {
+        if let Some(fin) = &self.fin { unsafe {
+            let mut scissor = [0; 4]; gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut scissor);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fin.fbo));
+            gl.disable(glow::SCISSOR_TEST); gl.stencil_mask(1); gl.clear_stencil(0); gl.clear(glow::STENCIL_BUFFER_BIT);
+            if let Some(points) = &clip.polygon {
+                crate::stencil::write_polygon(gl, self.progs.mask, self.progs.mask_vao, self.progs.mask_vbo, points, view);
+            }
+            crate::stencil::restore(gl, scissor);
+        }}
+    }
 
     /// Delete every name (context current).
     pub unsafe fn destroy(&mut self, gl: &glow::Context) {

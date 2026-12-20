@@ -1661,7 +1661,8 @@ class MainWindow(QMainWindow):
         def prepare_display_regions(_index):
             page = self._stack.currentWidget()
             if page is self._step1_page_widget:
-                mount = self._step1_whole_slide()
+                self._step1_whole_slide()
+                return
             elif page is self._step3:
                 mount = self._step3_whole_slide()
             elif page is self._regions:
@@ -2096,6 +2097,8 @@ class MainWindow(QMainWindow):
         mount = getattr(self, "_step1_mount", None)
         if mount is None:
             mount = Step1WholeSlideMount(self, parent=self)
+            mount.display_regions_source = lambda: (self._rois, self._disabled_region_ids,
+                                                    self._outside_roi, self._step0)
             mount.camera_sink = self._on_step1_camera
             mount.camera_jump_sink = self._on_step1_jump
             self._step1_mount = mount
@@ -8584,7 +8587,8 @@ class MainWindow(QMainWindow):
         roi = rois[index]
         rid = self._roi_id(roi)
         step = self._current_step
-        if rid in self._disabled_region_ids:
+        reopened = rid in self._disabled_region_ids
+        if reopened:
             if not double:
                 return
             self._disabled_region_ids.discard(rid)
@@ -8610,6 +8614,8 @@ class MainWindow(QMainWindow):
         else:
             self._sync_step0_roi_blocks()
             self._refresh_roi_strip()
+        if reopened:
+            self._toggle_outside_roi(self._outside_roi)
         self._save_roi_view()
         bbox = roi.get("bbox_fullres") or []
         if double and len(bbox) == 4:
@@ -8667,11 +8673,15 @@ class MainWindow(QMainWindow):
                  getattr(self.__dict__.get("_regions_view"), "mount", None)
                  if step == self.REGIONS_STEP else None)
         from .step1_viewer_mount import BACKEND_CPU_FALLBACK
+        from .step1_core_binding import Step1CoreBinding
         if (mount is not None and mount.backend == BACKEND_CPU_FALLBACK
                 and not mount.paused and mount.compose is not None
                 and getattr(getattr(mount.host.stack, "provider", None), "source_table", None) is not None
                 and getattr(mount.host.stack.provider.source_table, "whole_slide_raw", False)):
             mount._spatial_changed()
+        elif (mount is not None and not mount.paused
+              and isinstance(mount.gpu_binding, Step1CoreBinding)):
+            mount._refresh_gpu("spatial")
 
     def _refresh_roi_lock(self):
         strip = self.__dict__.get("_roi_strip")
@@ -8709,11 +8719,16 @@ class MainWindow(QMainWindow):
                 mount = host.mount
                 if mount is not None and self._rois and roi is None:
                     from .step1_viewer_mount import BACKEND_CPU_FALLBACK
+                    from .step1_core_binding import Step1CoreBinding
                     if (self._current_step == self.REGIONS_STEP
                             and mount.backend == BACKEND_CPU_FALLBACK and not mount.paused
                             and mount.compose is not None and getattr(getattr(mount.host.stack, "provider", None), "source_table", None) is not None
                             and getattr(mount.host.stack.provider.source_table, "whole_slide_raw", False)):
                         mount.compose.refresh("source")
+                    elif (self._current_step == self.REGIONS_STEP and not mount.paused
+                          and isinstance(mount.gpu_binding, Step1CoreBinding)
+                          and mount.gpu_binding._display_source().regions is not None):
+                        mount._refresh_gpu("spatial")
                     else:
                         mount.pause_requests()
                         mount.host.hide()
@@ -8732,11 +8747,16 @@ class MainWindow(QMainWindow):
         if mount is not None:
             if roi is None:
                 from .step1_viewer_mount import BACKEND_CPU_FALLBACK
+                from .step1_core_binding import Step1CoreBinding
                 if (self._current_step == 1 and mount.backend == BACKEND_CPU_FALLBACK
                         and not mount.paused and mount.compose is not None
                         and getattr(getattr(mount.host.stack, "provider", None), "source_table", None) is not None
                         and getattr(mount.host.stack.provider.source_table, "whole_slide_raw", False)):
                     mount.compose.refresh("source")
+                elif (self._current_step == 1 and not mount.paused
+                      and isinstance(mount.gpu_binding, Step1CoreBinding)
+                      and mount.gpu_binding._display_source().regions is not None):
+                    mount._refresh_gpu("spatial")
                 else:
                     mount.pause_requests()
                     mount.host.hide()

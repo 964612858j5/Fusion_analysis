@@ -191,8 +191,82 @@ def compose_fusion(tiles, groups, group_weights, nucleus, mappings,
 
 
 def compose(mode, tiles, *, weights=None, colors=None, mappings=None,
-            groups=None, group_weights=None, nucleus=("", 0.0), to_rgb=None):
+            groups=None, group_weights=None, nucleus=("", 0.0), to_rgb=None,
+            regions=None, outside_roi=None, outside_mappings=None,
+            tile_xy=None, tile_size=None, level_scale=None, focus_bbox=None,
+            focus_stride=None, raw_channels=None):
     """One frame of `mode`, from tiles the caller already has."""
+    if focus_bbox is not None and regions is None:
+        tx, ty = tile_xy
+        stride = max(1, int(focus_stride))
+        by0, by1, bx0, bx1 = focus_bbox
+        if stride > 1:
+            by0, bx0 = by0 // stride, bx0 // stride
+            by1, bx1 = -(-by1 // stride), -(-bx1 // stride)
+        cropped = dict(tiles)
+        for channel in raw_channels or ():
+            if channel not in cropped:
+                continue
+            values, valid = cropped[channel]
+            h, w = values.shape[:2]
+            ys = ty * tile_size + np.arange(h)
+            xs = tx * tile_size + np.arange(w)
+            mask = ((ys[:, None] >= by0) & (ys[:, None] < by1)
+                    & (xs[None, :] >= bx0) & (xs[None, :] < bx1))
+            cropped[channel] = (values, mask if valid is None else valid & mask)
+        tiles = cropped
+    if regions is not None:
+        if mode not in (MODE_OVERLAY, MODE_FUSION):
+            raise ValueError(f"unknown Step1 composition mode: {mode!r}")
+        shape = (next(iter(tiles.values()))[0].shape[:2] if tiles
+                 else (tile_size, tile_size))
+        rgba = np.zeros(shape + (4,), np.uint8)
+        valid = np.zeros(shape, bool)
+        union = np.zeros(shape, bool)
+        missing = []
+        tx, ty = tile_xy
+        ds_y, ds_x = level_scale
+        xs = (tx * tile_size + np.arange(shape[1]) + 0.5) * ds_x
+        ys = (ty * tile_size + np.arange(shape[0]) + 0.5) * ds_y
+
+        def draw(mask, windows):
+            picture, present, absent = compose(
+                mode, tiles, weights=weights, colors=colors, mappings=windows,
+                groups=groups, group_weights=group_weights, nucleus=nucleus,
+                to_rgb=to_rgb)
+            for channel in absent:
+                if channel not in missing:
+                    missing.append(channel)
+            if picture is not None:
+                rgba[mask] = picture[mask]
+                valid[mask] = True if present is None else present[mask]
+
+        for _region_id, polygon, bbox, visible, windows in regions:
+            by0, by1, bx0, bx1 = bbox
+            x0, x1 = np.searchsorted(xs, (bx0, bx1))
+            y0, y1 = np.searchsorted(ys, (by0, by1))
+            if x0 == x1 or y0 == y1:
+                continue
+            X, Y = np.meshgrid(xs[x0:x1], ys[y0:y1])
+            footprint = np.ones(X.shape, bool) if polygon is None else np.zeros(X.shape, bool)
+            if polygon is not None:
+                for i, (px1, py1) in enumerate(polygon):
+                    px2, py2 = polygon[(i + 1) % len(polygon)]
+                    if py1 == py2:
+                        continue
+                    if py1 > py2:
+                        px1, py1, px2, py2 = px2, py2, px1, py1
+                    crosses = (Y >= py1) & (Y < py2)
+                    xint = px1 + (Y - py1) * (px2 - px1) / (py2 - py1)
+                    footprint ^= crosses & (X < xint)
+            mask = np.zeros(shape, bool)
+            mask[y0:y1, x0:x1] = footprint
+            union |= mask
+            if visible and footprint.any():
+                draw(mask, dict(windows))
+        if outside_roi and (~union).any():
+            draw(~union, dict(outside_mappings or ()))
+        return rgba, valid, missing
     mappings = dict(mappings or {})
     if mode == MODE_FUSION:
         return compose_fusion(tiles, groups or {}, group_weights or {},
@@ -205,7 +279,10 @@ def compose(mode, tiles, *, weights=None, colors=None, mappings=None,
 
 def composition_key(mode, tile_keys, *, weights=None, colors=None,
                     mappings=None, groups=None, group_weights=None,
-                    nucleus=("", 0.0)):
+                    nucleus=("", 0.0), regions=None, outside_roi=None,
+                    outside_mappings=None, tile_xy=None, tile_size=None,
+                    level_scale=None, focus_bbox=None, focus_stride=None,
+                    raw_channels=None):
     """What makes this composed tile what it is (C.2).
 
     The underlying tile keys carry the dataset, the channel, the source and
@@ -229,7 +306,7 @@ def composition_key(mode, tile_keys, *, weights=None, colors=None,
     group_part = tuple(sorted(
         (str(name), _channels(channels))
         for name, channels in dict(groups or {}).items()))
-    return (str(mode),
+    key = (str(mode),
             tuple(sorted(tile_keys)),
             _channels(weights),
             _channels(colors),
@@ -238,3 +315,17 @@ def composition_key(mode, tile_keys, *, weights=None, colors=None,
             _channels(group_weights),
             (str(nucleus[0]) if nucleus else "",
              _round(nucleus[1]) if nucleus else 0.0))
+    if regions is not None:
+        region_part = tuple((rid, None if polygon is None else tuple(tuple(p) for p in polygon),
+                             tuple(bbox), bool(visible),
+                             tuple((ch, tuple(window)) for ch, window in windows))
+                            for rid, polygon, bbox, visible, windows in regions)
+        key += ((region_part, bool(outside_roi),
+                 tuple(sorted((str(ch), tuple(window))
+                              for ch, window in dict(outside_mappings or {}).items()))
+                 if outside_roi else (),
+                 tuple(tile_xy), tile_size, tuple(level_scale)),)
+    elif focus_bbox is not None:
+        key += ((tuple(focus_bbox), focus_stride, tuple(sorted(raw_channels or ())),
+                 tuple(tile_xy), tile_size),)
+    return key

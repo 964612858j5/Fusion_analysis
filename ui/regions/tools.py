@@ -334,7 +334,7 @@ class ToolController:
                     self._drag = ("edge", sid, poly, edge, (y, x))
             return True
         if tool == "circle":
-            if page.holder is not None and not page.holder.read_only:
+            if page.holder is not None and not page.holder.read_only and page._roi_scope_available:
                 self._drag = ("circle", (y, x))   # the fixed corner (Alt: the centre)
             return True
         if tool == "line":
@@ -348,7 +348,7 @@ class ToolController:
         if tool in ("polygon", "select_polygon"):
             # the point goes down with the button, however far the mouse
             # moves before the release (as Photoshop's polygonal lasso)
-            if tool == "select_polygon" or (page.holder is not None and not page.holder.read_only):
+            if tool == "select_polygon" or (page.holder is not None and not page.holder.read_only and page._roi_scope_available):
                 self._polygon_click(y, x)
             self._swallow = True                  # its release adds nothing more
         return True                               # polygon / select_polygon / click: clicks, no pan

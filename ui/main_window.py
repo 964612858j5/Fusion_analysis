@@ -782,6 +782,8 @@ class MainWindow(QMainWindow):
     # ── UI ──────────────────────────────────────────────────────────
 
     def _build_ui(self):
+        from .patch_strip import MENU_BUTTON_QSS
+        self._outside_roi = False
         outer_w = QWidget()
         self.setCentralWidget(outer_w)
         outer_lay = QVBoxLayout(outer_w)
@@ -904,11 +906,14 @@ class MainWindow(QMainWindow):
         self._step0.camera_sink = self._on_step0_camera
         self._step0.camera_jump_sink = self._on_step0_jump
         self._step0.step0_complete.connect(self._on_step0_complete)
+        self._step0.step0_complete.connect(
+            lambda payload: self._toggle_outside_roi(False) if payload.get("opened_workspace") else None)
         self._step0.before_product_swap = self._before_product_swap
         # A committed dataset switch invalidates every Step1 fact that was
         # derived from the previous dataset.  This is a different event from
         # step0_complete (Save/handoff) and must not be folded into it.
         self._step0.dataset_committed.connect(self._on_step0_dataset_committed)
+        self._step0.dataset_committed.connect(lambda _info: self._toggle_outside_roi(False))
         # Block RM (§9): Step0's chooser deletes through the window, which
         # knows whether anything is running and what it holds open.
         self._step0.deletion_blocker = self._busy_reason
@@ -1295,6 +1300,15 @@ class MainWindow(QMainWindow):
         )
         btn_update.clicked.connect(self._force_update_all)
         status_row.addWidget(btn_update)
+        self._btn_outside_roi = QToolButton()
+        self._btn_outside_roi.setText("Outside ROI")
+        self._btn_outside_roi.setCheckable(True)
+        self._btn_outside_roi.setChecked(False)
+        self._btn_outside_roi.setFixedHeight(STEP1_PATCH_BTN_H)
+        self._btn_outside_roi.setProperty("ds", "ghost")
+        self._btn_outside_roi.setStyleSheet(MENU_BUTTON_QSS)
+        self._btn_outside_roi.clicked.connect(self._toggle_outside_roi)
+        status_row.addWidget(self._btn_outside_roi)
         status_row.addWidget(self._roi_strip, 1)
         self.prev_gv = pg.GraphicsLayoutWidget()
         self.prev_gv.setBackground("#111")
@@ -1611,6 +1625,7 @@ class MainWindow(QMainWindow):
         # Step1 mount, built on first entry like Step3's.
         regions_bar = self._frame_title_bar("Step 0.5 — Regions")
         self._regions = RegionsPage(metrics=self._frame_metrics, title_bar=regions_bar)
+        self._regions._btn_outside_roi.clicked.connect(self._toggle_outside_roi)
         self._regions._roi_strip.clicked.connect(self._choose_roi)
         self._regions._roi_strip.double_clicked.connect(lambda i: self._choose_roi(i, False, True))
         self._regions._roi_strip.visibility_changed.connect(self._toggle_roi)
@@ -1641,6 +1656,22 @@ class MainWindow(QMainWindow):
         self._regions.jump_box = self._regions_jump_box
         self._regions_view = RegionsViewerHost(self, self._regions)
         self._stack.addWidget(self._regions)
+        # These mounts are normally constructed on first entry. Prepare the
+        # selected one at the page change, before the existing follow opens it.
+        def prepare_display_regions(_index):
+            page = self._stack.currentWidget()
+            if page is self._step1_page_widget:
+                mount = self._step1_whole_slide()
+            elif page is self._step3:
+                mount = self._step3_whole_slide()
+            elif page is self._regions:
+                mount = self._regions_view._build()
+            else:
+                return
+            mount.display_regions_source = lambda: (self._rois, self._disabled_region_ids,
+                                                    self._outside_roi, self._step0)
+        self._stack.currentChanged.connect(prepare_display_regions)
+        self._refresh_roi_strip()
         split = self._regions.channel_column_splitter()
         split.splitterMoved.connect(lambda _pos, _i, s=split: self._on_channel_column_dragged(s))
 
@@ -1760,6 +1791,7 @@ class MainWindow(QMainWindow):
         """Step1's controls, built from Step1's style sources, handed to the
         Step3 page to lay out. Each one is the Step1 action: Step3 shares
         Step1's scope, draft and mode (block 2b)."""
+        from .patch_strip import MENU_BUTTON_QSS
         title_bar = self._themed_title_bar()
         title_row = QHBoxLayout(title_bar)
         title_row.setContentsMargins(8, 4, 8, 4)
@@ -1835,13 +1867,22 @@ class MainWindow(QMainWindow):
         strip.chosen.connect(lambda idx: self._select_step3_patch(idx))
         self._step3_patch_strip = strip
 
+        self._btn_step3_outside_roi = QToolButton()
+        self._btn_step3_outside_roi.setText("Outside ROI")
+        self._btn_step3_outside_roi.setCheckable(True)
+        self._btn_step3_outside_roi.setChecked(False)
+        self._btn_step3_outside_roi.setFixedHeight(STEP1_PATCH_BTN_H)
+        self._btn_step3_outside_roi.setProperty("ds", "ghost")
+        self._btn_step3_outside_roi.setStyleSheet(MENU_BUTTON_QSS)
+        self._btn_step3_outside_roi.clicked.connect(self._toggle_outside_roi)
+
         page.assemble(
             title_bar=title_bar, metrics=self._frame_metrics, free_tab_bar=_free_the_tab_bar,
             header_widgets=(show_all, intensity), header_margins=header_margins,
             header_spacing=header_spacing, weight_widgets=(reset, load),
             mode_widgets=(self._tma_cores_button("step3"), self._exclusions_button("step3"),
                           self._btn_step3_mode_overlay,
-                          self._btn_step3_mode_fusion),
+                          self._btn_step3_mode_fusion, self._btn_step3_outside_roi),
             mask_widgets=(strip.holder(),), mask_hint=None, corner_widget=corner)
         self._rebuild_step3_patch_strip()
 
@@ -8609,7 +8650,28 @@ class MainWindow(QMainWindow):
         regions = self.__dict__.get("_regions")
         if regions is not None:
             regions._roi_strip.rebuild(rois, enabled, active)
+        for button in (self.__dict__.get("_btn_outside_roi"),
+                       self.__dict__.get("_btn_step3_outside_roi"),
+                       getattr(regions, "_btn_outside_roi", None)):
+            if button is not None:
+                button.setEnabled(bool(rois))
+                button.setChecked(self._outside_roi)
         self._refresh_roi_lock()
+
+    def _toggle_outside_roi(self, checked):
+        self._outside_roi = bool(checked)
+        self._refresh_roi_strip()
+        step = self.__dict__.get("_current_step")
+        mount = (self.__dict__.get("_step1_mount") if step == 1 else
+                 self.__dict__.get("_step3_mount") if step == 3 else
+                 getattr(self.__dict__.get("_regions_view"), "mount", None)
+                 if step == self.REGIONS_STEP else None)
+        from .step1_viewer_mount import BACKEND_CPU_FALLBACK
+        if (mount is not None and mount.backend == BACKEND_CPU_FALLBACK
+                and not mount.paused and mount.compose is not None
+                and getattr(getattr(mount.host.stack, "provider", None), "source_table", None) is not None
+                and getattr(mount.host.stack.provider.source_table, "whole_slide_raw", False)):
+            mount._spatial_changed()
 
     def _refresh_roi_lock(self):
         strip = self.__dict__.get("_roi_strip")
@@ -8646,22 +8708,38 @@ class MainWindow(QMainWindow):
             if host is not None:
                 mount = host.mount
                 if mount is not None and self._rois and roi is None:
-                    mount.pause_requests()
-                    mount.host.hide()
+                    from .step1_viewer_mount import BACKEND_CPU_FALLBACK
+                    if (self._current_step == self.REGIONS_STEP
+                            and mount.backend == BACKEND_CPU_FALLBACK and not mount.paused
+                            and mount.compose is not None and getattr(getattr(mount.host.stack, "provider", None), "source_table", None) is not None
+                            and getattr(mount.host.stack.provider.source_table, "whole_slide_raw", False)):
+                        mount.compose.refresh("source")
+                    else:
+                        mount.pause_requests()
+                        mount.host.hide()
                 elif mount is not None:
                     mount.host.show()
                     host.sync("editing ROI")
                     if self._current_step == self.REGIONS_STEP:
                         mount.resume_requests()
         mount = self.__dict__.get("_step1_mount")
+        if roi is None and self._current_step == 3:
+            self._toggle_outside_roi(self._outside_roi)
         if roi is not None and self._current_step == 1 and (mount is None or mount.host.stack is None):
             if self._step1_follow_step(1):
                 self._refresh_roi_outlines()
             return
         if mount is not None:
             if roi is None:
-                mount.pause_requests()
-                mount.host.hide()
+                from .step1_viewer_mount import BACKEND_CPU_FALLBACK
+                if (self._current_step == 1 and mount.backend == BACKEND_CPU_FALLBACK
+                        and not mount.paused and mount.compose is not None
+                        and getattr(getattr(mount.host.stack, "provider", None), "source_table", None) is not None
+                        and getattr(mount.host.stack.provider.source_table, "whole_slide_raw", False)):
+                    mount.compose.refresh("source")
+                else:
+                    mount.pause_requests()
+                    mount.host.hide()
             else:
                 mount.host.show()
                 mount.sync_source("editing ROI")
@@ -8692,6 +8770,7 @@ class MainWindow(QMainWindow):
         else:
             self._sync_step0_roi_blocks()
             self._refresh_roi_strip()
+        self._toggle_outside_roi(self._outside_roi)
         self._save_roi_view()
 
     # ── ROI changes ─────────────────────────────────────────────────

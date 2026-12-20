@@ -337,6 +337,21 @@ class Step1ViewerHost(QtWidgets.QWidget):
         table = self._table
         stack = self._stack
         roi = None if table is None else table.roi_bbox()
+        spatial = getattr(self, "_display_regions_spec", None)
+        if spatial is not None:
+            regions, outside = spatial
+            roi = None
+            if stack is not None and not outside:
+                rect = stack.view.view_box.viewRect()
+                from ..core.regions.geometry import polygons_overlap_area
+                viewport = [(rect.left(), rect.top()), (rect.right(), rect.top()),
+                            (rect.right(), rect.bottom()), (rect.left(), rect.bottom())]
+                if not any(visible and rect.y() + rect.height() > bbox[0]
+                           and rect.y() < bbox[1] and rect.x() + rect.width() > bbox[2]
+                           and rect.x() < bbox[3]
+                           and (polygon is None or polygons_overlap_area(polygon, viewport))
+                           for _, polygon, bbox, visible, _ in regions):
+                    text = STATUS_OUTSIDE_ROI
         if stack is not None and roi is not None:
             rect = stack.view.view_box.viewRect()
             ry0, ry1, rx0, rx1 = roi
@@ -352,7 +367,7 @@ class Step1ViewerHost(QtWidgets.QWidget):
     # ── build / teardown ──────────────────────────────────────────────
     def open(self, dataset_path, channel, *, decisions=None,
              corrected_zarr_path="", roi_name="", roi_bbox=None,
-             handoff_revision="", viewport_l0=None):
+             handoff_revision="", viewport_l0=None, whole_slide_raw=False):
         """Show `channel` of `dataset_path`, building the stack if needed."""
         dataset_path = str(dataset_path or "")
         if not dataset_path:
@@ -364,6 +379,8 @@ class Step1ViewerHost(QtWidgets.QWidget):
                 decisions=decisions, corrected_zarr_path=corrected_zarr_path,
                 roi_name=roi_name, roi_bbox=roi_bbox,
                 handoff_revision=handoff_revision)
+            self._display_regions_spec = None
+            self._table.whole_slide_raw = bool(whole_slide_raw)
             with perf_trace.span("step1.entry.stack_factory"):
                 self._stack = self._stack_factory(dataset_path, channel,
                                                   self._table, self)

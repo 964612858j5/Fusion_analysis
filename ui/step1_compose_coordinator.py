@@ -364,7 +364,7 @@ class Step1ComposeCoordinator(QtCore.QObject):
         as it was when the frame was planned, so every level is copied.
         """
         out = dict(spec or {})
-        for field in ("weights", "colors", "mappings", "group_weights"):
+        for field in ("weights", "colors", "mappings", "group_weights", "outside_mappings"):
             value = out.get(field)
             if isinstance(value, dict):
                 out[field] = dict(value)
@@ -434,7 +434,15 @@ class Step1ComposeCoordinator(QtCore.QObject):
             weights=spec.get("weights"), colors=spec.get("colors"),
             mappings=spec.get("mappings"), groups=spec.get("groups"),
             group_weights=spec.get("group_weights"),
-            nucleus=spec.get("nucleus") or ("", 0.0))
+            nucleus=spec.get("nucleus") or ("", 0.0),
+            regions=spec.get("regions"), outside_roi=spec.get("outside_roi"),
+            outside_mappings=spec.get("outside_mappings"),
+            tile_xy=(keys[0].tile.tx, keys[0].tile.ty) if keys else None,
+            tile_size=spec.get("tile_size"),
+            level_scale=spec["level_scales"][keys[0].tile.level] if keys and spec.get("regions") is not None else None,
+            focus_bbox=spec.get("focus_bbox"),
+            focus_stride=spec["level_strides"][keys[0].tile.level] if keys and spec.get("focus_bbox") is not None else None,
+            raw_channels=spec.get("raw_channels"))
 
     # ── the worker ────────────────────────────────────────────────────
     def _compose_in_worker(self, payload):
@@ -453,7 +461,14 @@ class Step1ComposeCoordinator(QtCore.QObject):
                 colors=spec.get("colors"), mappings=spec.get("mappings"),
                 groups=spec.get("groups"),
                 group_weights=spec.get("group_weights"),
-                nucleus=spec.get("nucleus") or ("", 0.0))
+                nucleus=spec.get("nucleus") or ("", 0.0),
+                regions=spec.get("regions"), outside_roi=spec.get("outside_roi"),
+                outside_mappings=spec.get("outside_mappings"),
+                tile_xy=(payload["tx"], payload["ty"]), tile_size=spec.get("tile_size"),
+                level_scale=spec["level_scales"][payload["level"]] if spec.get("regions") is not None else None,
+                focus_bbox=spec.get("focus_bbox"),
+                focus_stride=spec["level_strides"][payload["level"]] if spec.get("focus_bbox") is not None else None,
+                raw_channels=spec.get("raw_channels"))
             payload["composed"] = ComposedTile(rgba, valid, missing)
         except Exception as exc:                            # pragma: no cover
             payload["error"] = exc

@@ -142,6 +142,10 @@ class Step1ComposedLayer(QtCore.QObject):
                                (int(level), int(tx), int(ty)))
         self._tiles += 1
         self.apply_visibility()
+        if (getattr(getattr(self._stack.provider, "source_table", None), "whole_slide_raw", False)
+                and np.any(rgba[..., 3] == 0)):
+            self._pool.apply_visibility(int(getattr(self._stack.controller, "level", 0)),
+                                        coarser_visible=False)
         return entry
 
     def apply_visibility(self, current_level=None):

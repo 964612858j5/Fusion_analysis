@@ -113,7 +113,7 @@ class Step1ViewerBinding(QtCore.QObject):
             return str(state.selected_channel() or "")
 
     # ── opening and rebinding ─────────────────────────────────────────
-    def open(self, channel=""):
+    def open(self, channel="", *, whole_slide_raw=False):
         """Show the current channel of the current handoff.
 
         Rebinds when the source identity moved -- a republished handoff, a
@@ -134,7 +134,7 @@ class Step1ViewerBinding(QtCore.QObject):
             keep = self._viewport()
             self.host.teardown()
 
-        stack = self.host.open(path, channel, **kwargs)
+        stack = self.host.open(path, channel, whole_slide_raw=whole_slide_raw, **kwargs)
         if stack is None:
             return None
         self._token = self.host.stack.provider.source_identity()

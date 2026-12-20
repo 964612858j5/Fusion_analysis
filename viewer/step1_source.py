@@ -721,7 +721,8 @@ def read_tile(table, channel, rect, stride=1, read_raw=None,
         height, width = max(0, y1 - y0), max(0, x1 - x0)
         values = np.zeros((height, width), np.float32)
         valid = np.zeros((height, width), bool)
-        clipped = table.clip_to_roi((y0, y1, x0, x1), stride=stride)
+        clipped = ((y0, y1, x0, x1) if getattr(table, "whole_slide_raw", False)
+                   else table.clip_to_roi((y0, y1, x0, x1), stride=stride))
         if clipped is not None:
             cy0, cy1, cx0, cx1 = clipped
             pixels = np.asarray(read_raw(channel, clipped), np.float32)

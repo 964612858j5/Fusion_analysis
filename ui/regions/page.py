@@ -200,6 +200,15 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         for b in (self.btn_undo, self.btn_redo):
             tools.addWidget(b)
         tools.addStretch()
+        from ..patch_strip import MENU_BUTTON_QSS, STEP1_PATCH_BTN_H
+        self._btn_outside_roi = QToolButton()
+        self._btn_outside_roi.setText("Outside ROI")
+        self._btn_outside_roi.setCheckable(True)
+        self._btn_outside_roi.setChecked(False)
+        self._btn_outside_roi.setFixedHeight(STEP1_PATCH_BTN_H)
+        self._btn_outside_roi.setProperty("ds", "ghost")
+        self._btn_outside_roi.setStyleSheet(MENU_BUTTON_QSS)
+        tools.addWidget(self._btn_outside_roi)
         from ..roi_strip import RoiStrip
         self._roi_strip = RoiStrip(self)
         tools.addWidget(self._roi_strip, 1)

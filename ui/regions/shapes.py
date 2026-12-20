@@ -33,6 +33,8 @@ class ShapesMixin:
         """A drawn polygon / circle: an exclusion in `Exclusions`, otherwise
         a new core of its own (its colour follows its Run tick, as Find cores'); it is
         selected."""
+        if self.holder is None or self.holder.read_only or not self._roi_scope_available:
+            return
         if self.cores_editable() and self.cores.study is None and not self.holder.d.get("map_sha256"):
             from ...core.tma.study import study_path
             import os

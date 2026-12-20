@@ -65,8 +65,15 @@ class Step1ComposeBinding(QtCore.QObject):
 
     def spec(self):
         """The current draft and display, as one composition spec."""
-        return draft_spec.build_spec(self._domain, self._state, self._mode,
+        spec = draft_spec.build_spec(self._domain, self._state, self._mode,
                                      scope=self._scope, display_only=self._display_only)
+        mount = self.parent()
+        stack = getattr(getattr(mount, "host", None), "stack", None)
+        table = getattr(getattr(stack, "provider", None), "source_table", None)
+        if (getattr(table, "whole_slide_raw", False)
+                and callable(getattr(mount, "_spec", None))):
+            return mount._spec(spec)
+        return spec
 
     # ── the wiring ────────────────────────────────────────────────────
     def attach_layer(self, layer):
@@ -168,7 +175,9 @@ class Step1ComposeBinding(QtCore.QObject):
         if mode == self._mode:
             return False
         self._mode = mode
-        self.refresh("mode")
+        if not (callable(getattr(self.parent(), "_spatial_changed", None))
+                and self.parent()._spatial_changed()):
+            self.refresh("mode")
         return True
 
     def source_changed(self, reason="source"):
@@ -177,7 +186,9 @@ class Step1ComposeBinding(QtCore.QObject):
 
     # ── the owners' notices ───────────────────────────────────────────
     def _on_draft_changed(self):
-        self.refresh("draft")
+        if not (callable(getattr(self.parent(), "_spatial_changed", None))
+                and self.parent()._spatial_changed()):
+            self.refresh("draft")
 
     def _on_draft_restored(self):
         self.refresh("draft-restored")
@@ -186,10 +197,14 @@ class Step1ComposeBinding(QtCore.QObject):
         self.refresh("dataset")
 
     def _on_color_changed(self, _channel, _hexc):
-        self.refresh("colour")
+        if not (callable(getattr(self.parent(), "_spatial_changed", None))
+                and self.parent()._spatial_changed()):
+            self.refresh("colour")
 
     def _on_visibility_changed(self, _channel, _visible):
-        self.refresh("visibility")
+        if not (callable(getattr(self.parent(), "_spatial_changed", None))
+                and self.parent()._spatial_changed()):
+            self.refresh("visibility")
 
     def _on_state_installed(self, _binding):
         self.refresh("state-installed")

@@ -305,11 +305,83 @@ class Step1WholeSlideMount(QtCore.QObject):
         """`demo_budgets()`, with this viewer's own raw-texture budget."""
         return dataclasses.replace(demo_budgets(), max_raw_texture_bytes=self._raw_texture_bytes)
 
-    def _spec(self):
-        """Step1's display spec, narrowed by `display_filter` when set."""
-        spec = draft_spec.build_spec(self._domain, self._state, self._mode, scope=self._display_scope,
-                                     display_only=self._display_only)
-        return self._display_filter(spec) if self._display_filter is not None else spec
+    def _spec(self, spec=None):
+        """Assemble the CPU spatial inputs on the GUI thread."""
+        if spec is None:
+            spec = draft_spec.build_spec(self._domain, self._state, self._mode,
+                                         scope=self._display_scope,
+                                         display_only=self._display_only)
+        if self._display_filter is not None:
+            return self._display_filter(spec)
+        source = getattr(self, "display_regions_source", None)
+        stack = self.host.stack
+        table = getattr(getattr(stack, "provider", None), "source_table", None)
+        if source is None or stack is None or not getattr(table, "whole_slide_raw", False):
+            return spec
+        rois, hidden, outside, page = source()
+        rois = [r for r in rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+        if not rois:
+            return spec
+        from .step0 import window_tables
+        from ..viewer.step1_source import SOURCE_RAW
+        channels = self._gpu_spec_channels(spec)
+        raw = tuple(ch for ch in channels if table.source_of(ch) == SOURCE_RAW)
+        provider = stack.provider
+        spec["tile_size"] = stack.controller.grid.tile_size
+        spec["level_scales"] = tuple(provider.level_downsample_yx(i) for i in range(provider.num_levels))
+        if len(raw) != len(channels):
+            if all(self._window._roi_id(r) in hidden for r in rois):
+                spec["regions"] = ()
+                spec["outside_roi"] = False
+                return spec
+            bbox = table.roi_bbox()
+            if bbox is not None:
+                spec["focus_bbox"] = tuple(bbox)
+                spec["raw_channels"] = raw
+                spec["level_strides"] = tuple(max(1, int(round(provider.level_downsample(i))))
+                                              for i in range(provider.num_levels))
+            return spec
+        defaults = {}
+        for ch in channels:
+            rec = page._resident_overview_record(ch)
+            if rec is not None:
+                defaults[ch] = (float(rec.display_lo), float(rec.display_hi), 1.0)
+            else:
+                params = window_tables.get(getattr(page, "_roi_window_records", {}).get("full_wsi"), ch)
+                if params is not None and params.get("auto"):
+                    defaults[ch] = window_tables.window_of(params)
+                else:
+                    lo, hi, real = page._seed_display_mapping(ch, strict=True, fetch=False)
+                    if real:
+                        defaults[ch] = (float(lo), float(hi), 1.0)
+        current = page.intensity_roi_key()
+        live = spec.get("mappings") or {}
+        regions = []
+        for roi in rois:
+            rid = self._window._roi_id(roi)
+            windows = {}
+            for ch in channels:
+                value = live.get(ch) if current is not None and rid == current else None
+                if value is None:
+                    params = window_tables.get(getattr(page, "_roi_window_records", {}).get(rid), ch)
+                    if params is not None:
+                        value = window_tables.window_of(params)
+                if value is None:
+                    saved = getattr(page, "_saved_roi_windows", {}).get(rid, {}).get(ch)
+                    if saved is not None:
+                        value = saved[0]
+                if value is None:
+                    value = defaults.get(ch)
+                if value is not None:
+                    windows[ch] = tuple(value)
+            polygon = roi.get("polygon_fullres")
+            regions.append((rid, tuple(tuple(p) for p in polygon) if polygon else None,
+                            tuple(roi["bbox_fullres"]), rid not in hidden,
+                            tuple(sorted(windows.items()))))
+        spec["regions"] = tuple(regions)
+        spec["outside_roi"] = bool(outside)
+        spec["outside_mappings"] = defaults
+        return spec
 
     # ── opening ───────────────────────────────────────────────────────
     def open(self, channel=""):
@@ -323,7 +395,10 @@ class Step1WholeSlideMount(QtCore.QObject):
         """
         self._open_channel = str(channel or "")
         with perf_trace.span("step1.entry.stack_open"):
-            stack = self.viewer.open(channel)
+            source = getattr(self, "display_regions_source", None)
+            real_rois = bool(source and any((r.get("type") or r.get("analysis_region_type")) != "full_wsi"
+                                            for r in source()[0]))
+            stack = self.viewer.open(channel, whole_slide_raw=real_rois and not self._gpu_wanted)
         if stack is None:
             return None
         with perf_trace.span("step1.entry.gpu_start"):
@@ -337,6 +412,9 @@ class Step1WholeSlideMount(QtCore.QObject):
                          self._gpu_reason or self._rust_refused)
             self.close()
             return None
+        if (real_rois and self._gpu_wanted
+                and getattr(stack.controller, "_overview_arr", None) is None):
+            stack.provider.source_table.whole_slide_raw = True
         self._load_overview_for_the_cpu_picture(stack)
         return self._start_cpu_backend(stack)
 
@@ -1163,6 +1241,31 @@ class Step1WholeSlideMount(QtCore.QObject):
             # look exactly like "this ROI has no polygon".
             return tuple(points)
 
+    def _spatial_changed(self):
+        """Publish the current display scope and clear an older scope."""
+        spec = self.compose.spec()
+        regions = spec.get("regions")
+        source = getattr(self, "display_regions_source", None)
+        if source is not None:
+            rois, hidden, outside, _ = source()
+            visible = tuple(self._window._roi_id(roi) for roi in rois
+                            if (roi.get("type") or roi.get("analysis_region_type")) != "full_wsi"
+                            and self._window._roi_id(roi) not in hidden)
+            scope = (visible, bool(outside))
+        else:
+            scope = None
+        spatial = (tuple(region[:4] for region in regions),
+                   bool(spec.get("outside_roi"))) if regions is not None else (
+                       "focus", spec.get("focus_bbox"), scope)
+        changed = getattr(self, "_published_spatial", spatial) != spatial
+        self._published_spatial = spatial
+        self.host._display_regions_spec = ((regions, bool(spec.get("outside_roi")))
+                                           if regions is not None else None)
+        self._refresh_notice()
+        if changed:
+            self.compose.refresh("source")
+        return changed
+
     # ── being looked at, or not ───────────────────────────────────────
     def activate(self):
         """Step1 is on screen: follow the owners and compose once.
@@ -1185,7 +1288,8 @@ class Step1WholeSlideMount(QtCore.QObject):
             return False
         self.compose.connect()
         self._active = True
-        self.compose.refresh("step1-entered")
+        if not self._spatial_changed():
+            self.compose.refresh("step1-entered")
         self._refresh_notice()
         # THE RECTANGLE FOLLOWS THE STEP: coming back to Step1 takes the
         # Tissue Preview's current-view rectangle back from Step0.
@@ -1304,7 +1408,10 @@ class Step1WholeSlideMount(QtCore.QObject):
             return self._gpu_source_changed(reason)
         if self._display_filter is not None:
             return None                               # closed: never a CPU picture
-        stack = self.viewer.open()
+        source = getattr(self, "display_regions_source", None)
+        real_rois = bool(source and any((r.get("type") or r.get("analysis_region_type")) != "full_wsi"
+                                        for r in source()[0]))
+        stack = self.viewer.open(whole_slide_raw=real_rois)
         if stack is None:
             return None
         # A mount that wanted the GPU and never got it rebuilds its stack
@@ -1322,6 +1429,7 @@ class Step1WholeSlideMount(QtCore.QObject):
             self.compose.attach_layer(self.layer)
             if self._active:
                 self.compose.source_changed(reason)
+                self._spatial_changed()
         # A NEW STACK IS A NEW ViewBox: the rectangle would otherwise go on
         # following a view nobody is looking at.
         self._connect_view_rect()

@@ -216,7 +216,7 @@ def _set_positions(d: Dict, study: Dict) -> None:
     for p in sheet["positions"]:
         key = position_key(study["slide_id"], sheet["sha256"], p["position_id"])
         d["positions"][key] = {"observed": None, "missing_reason": "", "qc": "unreviewed", "qc_reasons": [],
-                               "run": False}
+                               "run": True}
 
 
 def set_session(d: Dict, workspace_id: str, handoff_path: str, handoff_sha256: str) -> None:

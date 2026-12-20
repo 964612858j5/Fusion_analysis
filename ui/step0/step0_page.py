@@ -4342,8 +4342,11 @@ class Step0Page(QWidget):
             wb = getattr(self, "_cond_workbench", None)
             if wb is not None:
                 for name in list(wb._raw):
-                    wb._raw[name] = self._workbench_pixels_async(name)
+                    wb._raw[name] = None
                 wb._raw_range.clear()
+                active = wb.active_channel()
+                if active and key is not None:
+                    wb._raw[active] = self._workbench_pixels_async(active)
             if key is not None:
                 params = dict(saved.get("params", {}))
                 current = self._records(SHARED_TABLE)
@@ -4361,8 +4364,6 @@ class Step0Page(QWidget):
                         params[ch] = window_tables.window_params(lo, hi, 1.0, auto=True)
                 self._install_windows(SHARED_TABLE, params,
                                       user=saved.get("user_adjusted", set()), replace=True)
-            if wb is not None and key is not None:
-                self._restore_editor_windows(seed_missing=key is not None)
             self._update_roi_sample_hint()
         else:
             self._intensity_roi_id, self._intensity_roi = key, roi
@@ -4544,6 +4545,8 @@ class Step0Page(QWidget):
         """
         wb = getattr(self, "_cond_workbench", None)
         if wb is None or not channel:
+            return False
+        if self.intensity_roi_key() != "full_wsi" and channel != wb.active_channel():
             return False
         arr = self._slide_lowres_array(channel, blocking=False,
                                        resident_only=True)
@@ -9763,7 +9766,7 @@ class Step0Page(QWidget):
                            for ch, params in (entry.get("channels") or {}).items()}
         return result
 
-    def _channel_save_state(self, ch):
+    def _channel_save_state(self, ch, configs=None):
         if ch == self.nucleus_channel:
             return "nucleus"
         key = self.intensity_roi_key()
@@ -9789,10 +9792,14 @@ class Step0Page(QWidget):
         else:
             window_state = "unsaved" if current_changed else "unchanged"
         try:
-            current_effect = self._channel_effect(self._build_config(), ch)
+            current_config = self._build_config() if configs is None else configs[0]
+            if current_config is None:
+                return "unsaved"
+            current_effect = self._channel_effect(current_config, ch)
         except ValueError:
             return "unsaved"
-        saved_effect = self._channel_effect(self._saved_correction_config(), ch) or ("original",)
+        saved_config = self._saved_correction_config() if configs is None else configs[1]
+        saved_effect = self._channel_effect(saved_config, ch) or ("original",)
         original = ("original",)
         if window_state == "unchanged" and current_effect == saved_effect == original:
             return "unchanged"
@@ -9800,19 +9807,27 @@ class Step0Page(QWidget):
             return "saved"
         return "unsaved"
 
-    def _refresh_channel_state(self, ch):
+    def _refresh_channel_state(self, ch, configs=None):
         """Push the derived save state to the Step0 row."""
-        state = self._channel_save_state(ch)
         row = self._channel_rows.get(ch)
         if row and getattr(row.get("row_widget"), "_step", 0) != 0:
             return
+        state = self._channel_save_state(ch, configs)
         setter = getattr((row or {}).get("row_widget"), "set_state", None)
         if setter is not None:
             setter(state)
 
     def _refresh_all_channel_states(self):
+        dock = getattr(getattr(self, "_dock_adapter", None), "dock", None)
+        if dock is not None and dock.step() != 0:
+            return
+        try:
+            current = self._build_config()
+        except ValueError:
+            current = None
+        configs = (current, self._saved_correction_config())
         for ch in list(self._channel_order):
-            self._refresh_channel_state(ch)
+            self._refresh_channel_state(ch, configs)
 
     @staticmethod
     def _save_signature(config, ch, method):

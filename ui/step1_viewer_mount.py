@@ -1204,6 +1204,11 @@ class Step1WholeSlideMount(QtCore.QObject):
         except AttributeError:                              # very old Qt
             ratio = float(layer.devicePixelRatio())
         roi_rect = self._gpu_roi_world_rect(stack)
+        from .step1_core_binding import Step1CoreBinding
+        if isinstance(self.gpu_binding, Step1CoreBinding) and self.gpu_binding._display_source().regions is not None:
+            bbox = self.viewer.roi_bbox()
+            roi_rect = ((float(bbox[2]), float(bbox[3]), float(bbox[0]), float(bbox[1]))
+                        if bbox else None)
         return ViewportSnapshot((float(x0), float(x1), float(y0), float(y1)),
                                 (width, height), ratio if ratio > 0 else 1.0,
                                 roi_world_rect=roi_rect,

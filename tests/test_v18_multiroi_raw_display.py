@@ -25,6 +25,205 @@ def spatial(regions, **kwargs):
     return dict(regions=regions, tile_xy=(0, 0), tile_size=8, level_scale=(1, 1), **kwargs)
 
 
+@pytest.fixture
+def fx_mounts(app, tmp_path, monkeypatch, request):
+    import tifffile
+    from block01.qt import QtCore, QtGui, QtTest
+    from block01.ui.step1_core_binding import Step1CoreBinding
+    from test_step1_preseg_run_ui import _window
+    from test_tma_f3_page import env as regions_env
+
+    backend = getattr(request, 'param', 'cpu')
+    if backend == 'rust':
+        core = pytest.importorskip('fusion_viewer_core')
+        if getattr(core, 'CORE_API', None) != 2:
+            pytest.skip('requires fusion_viewer_core API 2')
+        context = QtGui.QOpenGLContext()
+        if not context.create():
+            pytest.skip('Qt could not create an OpenGL context')
+        surface = QtGui.QOffscreenSurface()
+        surface.setFormat(context.format())
+        surface.create()
+        if not surface.isValid() or not context.makeCurrent(surface):
+            pytest.skip('Qt could not make an OpenGL context current')
+        context.doneCurrent()
+        monkeypatch.setenv('BLOCK01_STEP1_BACKEND', 'rust')
+    else:
+        monkeypatch.setenv('BLOCK01_STEP1_BACKEND', 'python')
+        from block01.ui.step1_viewer_mount import Step1WholeSlideMount
+        original_init = Step1WholeSlideMount.__init__
+        def cpu_init(self, *args, **kwargs):
+            kwargs['gpu'] = False
+            original_init(self, *args, **kwargs)
+        monkeypatch.setattr(Step1WholeSlideMount, '__init__', cpu_init)
+    fixture = regions_env.__wrapped__(tmp_path, monkeypatch)
+    ctx, _ = next(fixture)
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), np.uint16), ome=True,
+                         metadata={'axes': 'CYX', 'Channel': {'Name': ['DAPI', 'CD3']}})
+        rois = [dict(name='R1', bbox_fullres=[0, 60, 0, 60],
+                     polygon_fullres=[[0, 0], [60, 0], [60, 60], [0, 60]]),
+                dict(name='R2', bbox_fullres=[64, 124, 64, 124],
+                     polygon_fullres=[[64, 64], [124, 64], [124, 124], [64, 124]])]
+        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        w._rois = rois
+        w._sync_step0_roi_blocks()
+        parents = [dict(bbox_fullres=r['bbox_fullres'], polygon_fullres=r['polygon_fullres']) for r in rois]
+        w._regions.set_context(dict(ctx, full_wsi=False, parent=parents[0], parents=parents))
+        w.show()
+        w._current_step = 0
+        w._stack.setCurrentWidget(page)
+        QtTest.QTest.mouseClick(page._roi_strip.buttons[0], QtCore.Qt.LeftButton)
+        w._current_step = 1
+        assert w._step1_follow_step(1)
+        step1 = w._step1_mount
+        step1.pause_requests()
+        w._current_step = w.REGIONS_STEP
+        w._stack.setCurrentWidget(w._regions)
+        assert w._regions_view.follow(w.REGIONS_STEP, w.REGIONS_STEP)
+        regions = w._regions_view.mount
+        if backend == 'rust':
+            assert isinstance(step1.gpu_binding, Step1CoreBinding)
+            assert isinstance(regions.gpu_binding, Step1CoreBinding)
+        else:
+            assert step1.host.stack.provider.source_table.whole_slide_raw
+            assert regions.host.stack.provider.source_table.whole_slide_raw
+        app.processEvents()
+        yield w, step1, regions, backend
+    finally:
+        w.close()
+        fixture.close()
+
+
+@pytest.mark.parametrize('fx_mounts', ['cpu', 'rust'], indirect=True)
+def test_fx_raw_focus_keeps_mounts(fx_mounts):
+    from block01.qt import QtCore, QtTest
+    w, step1, regions, backend = fx_mounts
+    step_stack, regions_stack = step1.host.stack, regions.host.stack
+    overlay = w._regions_view.overlay
+    step_core = step1.gpu_binding.core if backend == 'rust' else None
+    regions_core = regions.gpu_binding.core if backend == 'rust' else None
+    QtTest.QTest.mouseClick(w._regions._roi_strip.buttons[1], QtCore.Qt.LeftButton)
+    assert step1.host.stack is step_stack and regions.host.stack is regions_stack
+    assert not step1.source_pending_while_paused and not regions.source_pending_while_paused
+    assert w._regions_view.overlay is overlay
+    if backend == 'rust':
+        assert step1.gpu_binding.core is step_core and regions.gpu_binding.core is regions_core
+        snap = regions._gpu_viewport_snapshot()
+        assert snap.roi_world_rect == (64., 124., 64., 124.)
+        assert snap.roi_polygon_world == ((64., 64.), (124., 64.), (124., 124.), (64., 124.))
+    strip = w._regions._roi_strip
+    for _ in range(2):
+        QtTest.QTest.mouseClick(strip.buttons[0], QtCore.Qt.RightButton)
+        strip._context_menu.actions()[0].trigger()
+    QtTest.QTest.mouseClick(w._regions._btn_outside_roi, QtCore.Qt.LeftButton)
+    w._display.state.set_mapping('CD3', 0, 200, 1)
+    assert step1.host.stack is step_stack and regions.host.stack is regions_stack
+    assert not step1.source_pending_while_paused and not regions.source_pending_while_paused
+    if backend == 'rust':
+        assert step1.gpu_binding.core is step_core and regions.gpu_binding.core is regions_core
+
+
+@pytest.mark.parametrize('fx_mounts', ['cpu', 'rust'], indirect=True)
+def test_fx_corrected_and_handoff_rebind(fx_mounts):
+    from block01.qt import QtCore, QtTest
+    w, step1, regions, backend = fx_mounts
+    w._corrected_decisions['CD3'] = 'tophat'
+    old = regions.host.stack
+    old_core = regions.gpu_binding.core if backend == 'rust' else None
+    assert regions.sync_source('corrected')
+    assert regions.host.stack is not old
+    if backend == 'rust':
+        assert regions.gpu_binding.core is not old_core
+    old = regions.host.stack
+    old_core = regions.gpu_binding.core if backend == 'rust' else None
+    QtTest.QTest.mouseClick(w._regions._roi_strip.buttons[1], QtCore.Qt.LeftButton)
+    assert regions.host.stack is not old
+    if backend == 'rust':
+        assert regions.gpu_binding.core is not old_core
+    assert step1.source_pending_while_paused
+    old = regions.host.stack
+    old_core = regions.gpu_binding.core if backend == 'rust' else None
+    w.step0_output['channel_remap_config_hash'] = 'fx-republished'
+    assert regions.sync_source('handoff')
+    assert regions.host.stack is not old
+    if backend == 'rust':
+        assert regions.gpu_binding.core is not old_core
+
+
+@pytest.mark.parametrize('fx_mounts', ['cpu', 'rust'], indirect=True)
+def test_fx_step3_focus_rebuilds_mask_scope(fx_mounts, tmp_path, monkeypatch):
+    import os
+    import zarr
+    from block01.core.step3_masks import MaskSource
+    from block01.core.label_pyramid import pyramid_path_for
+    from block01.qt import QtCore, QtTest
+    from block01.ui.step3_label_binding import DEFAULT_STYLES
+
+    w, _, _, backend = fx_mounts
+    path = str(tmp_path / 'mask.zarr')
+    zarr.open(path, mode='w', shape=(128, 128), chunks=(64, 64), dtype='<u4')[:] = 1
+    source = MaskSource(kind='cell', mask_path=os.path.realpath(path), bbox=(0, 128, 0, 128),
+                        pyramid_path=pyramid_path_for(os.path.realpath(path)), pyramid_kind='cell',
+                        pyramid=None, pyramid_reason='no label pyramid')
+    slots = [('cell', source, DEFAULT_STYLES['cell'])]
+    monkeypatch.setattr(w, '_step3_refresh_masks', lambda *args: w._step3_mount.set_mask_slots(slots))
+    assert w._step3_follow_step(3)
+    mount = w._step3_mount
+    old_stack = mount.host.stack
+    old_core = mount.gpu_binding.core if backend == 'rust' else None
+    assert mount._mask_slots
+    mount.pause_requests()
+    w._current_step = 0
+    w._stack.setCurrentWidget(w._step0)
+    QtTest.QTest.mouseClick(w._step0._roi_strip.buttons[1], QtCore.Qt.LeftButton)
+    assert w._step3_follow_step(3)
+    assert mount.host.stack is not old_stack
+    assert mount._mask_slots
+    rect = mount._gpu_roi_world_rect(mount.host.stack)
+    assert rect == (64., 124., 64., 124.)
+    assert mount._gpu_roi_polygon(rect) == ((64., 64.), (124., 64.), (124., 124.), (64., 124.))
+    if backend == 'rust':
+        assert mount.gpu_binding.core is not old_core
+        snapshot = mount._gpu_viewport_snapshot()
+        assert snapshot.roi_world_rect == rect
+        assert snapshot.roi_polygon_world == mount._gpu_roi_polygon(rect)
+
+
+def test_fx_focus_click_updates_loose_rows_and_numbering(fx_mounts, tmp_path, monkeypatch):
+    from block01.core.regions import document as D
+    from block01.qt import QtCore, QtTest, QtWidgets
+    from test_tma_f3_page import _set_target
+
+    w, _, _, _ = fx_mounts
+    page = w._regions
+    page.frame.left_tabs.setCurrentWidget(page.cores)
+    monkeypatch.setattr(QtWidgets.QFileDialog, 'getOpenFileName',
+                        staticmethod(lambda *args, **kwargs: (str(tmp_path / 'map.xlsx'), '')))
+    page.cores.btn_map.click()
+    _set_target(page, 'X1-Y01', 'X1-Y01')
+    pieces = [page.edit(D.add_piece, [[x, x], [x + 10, x], [x + 10, x + 10], [x, x + 10]])
+              for x in (10, 80)]
+    masks = [page.edit(D.add_exclusion, [[x, x], [x + 8, x], [x + 8, x + 8], [x, x + 8]], [])
+             for x in (35, 100)]
+    table = page.cores.table
+    def select_piece(pid):
+        row = next(i for i, r in enumerate(table._rows) if r['id'] == pid)
+        item = table.table.item(row, 1)
+        QtTest.QTest.mouseClick(table.table.viewport(), QtCore.Qt.LeftButton,
+                               pos=table.table.visualItemRect(item).center())
+    select_piece(pieces[0])
+    assert pieces[0] in w._regions_view.overlay.order_labels
+    QtTest.QTest.mouseClick(page._roi_strip.buttons[1], QtCore.Qt.LeftButton)
+    assert {r['id'] for r in table._rows if r['kind'] in ('piece', 'mask')} == {pieces[1], masks[1]}
+    assert pieces[0] not in w._regions_view.overlay.order_labels
+    select_piece(pieces[1])
+    assert page.cores.base_sequence() == [pieces[1]]
+    assert pieces[1] in w._regions_view.overlay.order_labels
+
+
 @pytest.mark.parametrize('mode', ['overlay', 'fusion'])
 def test_region_windows_match_existing_composition(mode):
     tiles, opts = inputs()
@@ -832,7 +1031,7 @@ def test_double_click_reopens_hidden_roi_and_refreshes_spatial(app, tmp_path, mo
         w._active_roi = roi
         w._step0_active_roi_id = w._roi_id(roi)
         w._sync_step0_roi_blocks()
-        monkeypatch.setattr(w, '_set_edit_roi', lambda chosen: setattr(w, '_active_roi', chosen))
+        monkeypatch.setattr(w, '_set_edit_roi', lambda chosen, **kwargs: setattr(w, '_active_roi', chosen))
         table = SimpleNamespace(whole_slide_raw=True)
         mount = SimpleNamespace(backend=BACKEND_CPU_FALLBACK if backend == 'cpu' else 'rust',
             paused=False, compose=object(), gpu_binding=binding,

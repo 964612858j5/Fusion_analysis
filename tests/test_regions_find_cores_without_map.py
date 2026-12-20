@@ -226,12 +226,15 @@ def test_numbering_follows_the_documents_map_sheet(app, env, monkeypatch, no_dia
 
 def test_with_the_map_sheet_first_the_document_is_as_before(app, env, monkeypatch, no_dialog):
     """`attach_tma` now builds its pieces with `attach_candidates`' code:
-    the document is the old function's, field by field."""
+    the document is the old function's, apart from the Run default."""
     page = f3._page(app, env, monkeypatch, find=True)
     d = page.holder.d
     study, rec = page.cores.study, page.cores.candidates
     old = D.new_document(d["slide_id"], tuple(d["slide_shape"]))
     _old_attach_tma(old, study, rec)
+    assert d["positions"] and all(p["run"] for p in d["positions"].values())
+    for key in old["positions"]:
+        D.set_run(old, key, True)
     for k in ("map_sha256", "candidates_version", "core_diameter_px", "positions", "piece_counter"):
         assert d[k] == old[k], k
     strip = lambda ps: {pid: dict(p, owner=bool(p["owner"])) for pid, p in ps.items()}   # noqa: E731 (owner = a random core id)
@@ -376,7 +379,7 @@ def test_roi_find_first_attach_and_one_undo(app, env, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'question', staticmethod(lambda *a, **k: pytest.fail('no confirmation')))
     page.cores._detect_done(page.cores._gen, rec)
     assert page.holder.d['map_sha256'] and len(page.holder.d['cores']) == 2
-    assert page.holder.d['positions'] and not any(p['run'] for p in page.holder.d['positions'].values())
+    assert page.holder.d['positions'] and all(p['run'] for p in page.holder.d['positions'].values())
     page.undo()
     assert page.holder.d == before
     page.shutdown()
@@ -443,8 +446,8 @@ def test_roi_independent_attach_explains_whole_slide_run_change(app, env, monkey
                           parent={'bbox_fullres': [0, 400, 350, 700], 'polygon_fullres': None}))
     before = copy.deepcopy(page.holder.d)
     page.cores.choose_map()
-    assert 'in this workspace' in page.cores.lbl_info.text() and 'Run' in page.cores.lbl_info.text()
-    assert not any(state['run'] for state in page.holder.d['positions'].values())
+    assert 'in this workspace' in page.cores.lbl_info.text() and 'Run settings, initially on.' in page.cores.lbl_info.text()
+    assert page.holder.d['positions'] and all(state['run'] for state in page.holder.d['positions'].values())
     page.undo()
     assert page.holder.d == before
     page.shutdown()

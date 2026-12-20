@@ -10,6 +10,98 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
+
+def test_fx_roi_click_latency(app, tmp_path, monkeypatch):
+    import time
+    import numpy as np
+    import tifffile
+    from block01.core.regions import document as D
+    from test_step1_preseg_run_ui import _window
+    from test_tma_f3_page import env as regions_env
+    fixture = regions_env.__wrapped__(tmp_path, monkeypatch)
+    ctx, _ = next(fixture)
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={"axes": "CYX"})
+        names = ['DAPI', 'CD3'] + [f'C{i}' for i in range(55)]
+        page.loader.ch_map = {name: i for i, name in enumerate(names)}
+        page.loader.channel_names = lambda: names
+        image = np.arange(128 * 128, dtype=np.float32).reshape(128, 128)
+        for name in names:
+            page.install_tissue_lowres(name, page.tissue_dataset_token(), image)
+        page._rebuild_channel_list()
+        rois = []
+        for y in (0, 64):
+            for x in (0, 64):
+                rois.append({'name': f'R{len(rois) + 1}', 'bbox_fullres': [y, y + 60, x, x + 60],
+                             'polygon_fullres': [[x, y], [x + 60, y], [x + 60, y + 60], [x, y + 60]]})
+        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        w._rois = rois
+        w._sync_step0_roi_blocks()
+        parents = [dict(bbox_fullres=r['bbox_fullres'], polygon_fullres=r['polygon_fullres']) for r in rois]
+        regions = w._regions
+        regions.set_context(dict(ctx, full_wsi=False, parent=parents[0], parents=parents))
+        candidates = []
+        for r in rois:
+            y, _, x, _ = r['bbox_fullres']
+            for dy in (12, 27, 42):
+                for dx in (18, 42):
+                    candidates.append({'candidate_id': len(candidates) + 1, 'cy': y + dy, 'cx': x + dx,
+                                       'radius': 4, 'area': 50})
+        regions.edit(D.append_candidates, {'slide_id': ctx['slide_id'], 'version': 1,
+                     'core_diameter_px': 8, 'candidates': candidates}, parents)
+        assert len(regions.holder.d['cores']) == 24
+        w.show()
+        w._current_step = 0
+        w._stack.setCurrentWidget(page)
+        QtTest.QTest.mouseClick(page._roi_strip.buttons[0], Qt.LeftButton)
+        w._display.show_intensity('CD3')
+        w._display.intensity_window().hide()
+        app.processEvents()
+
+        def measure(strip):
+            values = []
+            for i in range(36):
+                start = time.perf_counter()
+                QtTest.QTest.mouseClick(strip.buttons[(i + 1) % 4], Qt.LeftButton)
+                elapsed = (time.perf_counter() - start) * 1000
+                if i >= 4:
+                    values.append(elapsed)
+            return float(np.median(values)), float(np.percentile(values, 95))
+
+        step0 = measure(page._roi_strip)
+        w._current_step = w.REGIONS_STEP
+        w._stack.setCurrentWidget(regions)
+        assert w._regions_view.follow(w.REGIONS_STEP, w.REGIONS_STEP)
+        assert w._regions_view.mount.host.stack is not None
+        from block01.ui.step1_viewer_mount import BACKEND_CPU_FALLBACK
+        assert w._regions_view.mount.backend == BACKEND_CPU_FALLBACK
+        regions.frame.left_tabs.setCurrentWidget(regions.cores)
+        app.processEvents()
+        probe_calls, item_calls = [], []
+        original_probe, original_items = regions.cores._scope_probe, regions.view.set_items
+        def count_probe(*args, **kwargs):
+            probe_calls.append(1)
+            return original_probe(*args, **kwargs)
+        def count_items(*args, **kwargs):
+            item_calls.append(1)
+            return original_items(*args, **kwargs)
+        monkeypatch.setattr(regions.cores, '_scope_probe', count_probe)
+        monkeypatch.setattr(regions.view, 'set_items', count_items)
+        QtTest.QTest.mouseClick(regions._roi_strip.buttons[1], Qt.LeftButton)
+        QtTest.QTest.mouseClick(regions._roi_strip.buttons[2], Qt.LeftButton)
+        assert not probe_calls and not item_calls
+        regional = measure(regions._roi_strip)
+        print(f'FX latency ms: Step0 median={step0[0]:.2f} p95={step0[1]:.2f}; '
+              f'Regions median={regional[0]:.2f} p95={regional[1]:.2f}')
+        assert step0[1] < 40
+        assert regional[1] < 30
+    finally:
+        w.close()
+        fixture.close()
+
+
 @pytest.mark.parametrize("count", [0, 1, 3, 8])
 def test_strip_rows_and_mouse_events(app, count):
     rois = [{"name": f"ROI {i + 1}", "color": "#61afef"} for i in range(count)]
@@ -467,3 +559,62 @@ def test_regions_lock_survives_refresh_and_context_switch(app, tmp_path, monkeyp
     finally:
         page.shutdown()
         page.close()
+
+
+def test_fx_focus_keeps_camera_and_navigator(app, tmp_path, monkeypatch):
+    import numpy as np
+    import tifffile
+    from test_step1_preseg_run_ui import _window
+    from test_multiroi_roi_ui import _rois
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={"axes": "CYX"})
+        rois = _rois()[:2]
+        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        w._rois = rois
+        w._sync_step0_roi_blocks()
+        panel = page.overview
+        camera = panel.vb.viewRange()
+        artists = [entry[0] for entry in panel._roi_artists]
+        QtTest.QTest.mouseClick(page._roi_strip.buttons[0], Qt.LeftButton)
+        QtTest.QTest.mouseClick(page._roi_strip.buttons[1], Qt.LeftButton)
+        assert panel.vb.viewRange() == camera
+        assert [entry[0] for entry in panel._roi_artists] == artists
+        assert len(panel._v2_roi_outline.selected) == 1
+    finally:
+        w.close()
+
+
+def test_fx_focus_preserves_regions_undo(app, tmp_path, monkeypatch):
+    import numpy as np
+    import tifffile
+    from block01.core.regions import document as D
+    from test_step1_preseg_run_ui import _window
+    from test_tma_f3_page import env as regions_env
+    from test_multiroi_roi_ui import _rois
+    fixture = regions_env.__wrapped__(tmp_path, monkeypatch)
+    ctx, _ = next(fixture)
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={"axes": "CYX"})
+        rois = _rois()[:2]
+        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        w._rois = rois
+        w._sync_step0_roi_blocks()
+        parents = [dict(bbox_fullres=r['bbox_fullres'], polygon_fullres=r['polygon_fullres']) for r in rois]
+        regions = w._regions
+        regions.set_context(dict(ctx, full_wsi=False, parent=parents[0], parents=parents))
+        w._current_step = w.REGIONS_STEP
+        QtTest.QTest.mouseClick(page._roi_strip.buttons[0], Qt.LeftButton)
+        regions.edit(D.add_exclusion, [[1, 1], [8, 1], [8, 8], [1, 8]], [])
+        assert regions.holder.can_undo
+        QtTest.QTest.mouseClick(page._roi_strip.buttons[1], Qt.LeftButton)
+        QtTest.QTest.mouseClick(page._roi_strip.buttons[0], Qt.LeftButton)
+        assert regions.holder.can_undo
+        regions.btn_undo.click()
+        assert not regions.holder.d['exclusions']
+    finally:
+        w.close()
+        fixture.close()

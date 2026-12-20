@@ -853,6 +853,7 @@ def test_esc_cancels_a_line_and_its_preview_and_ctrl_z_steps_back_one_level(app,
     assert not page.cores.numbering.btn_confirm.isEnabled()
     # Ctrl+Z: the half-done drag, then the unconfirmed preview, then the last edit; the tool stays lit
     key = next(iter(page.holder.d["positions"]))
+    page.edit(D.set_run, key, False)
     page.edit(D.set_run, key, True)
     _line(page, (1, 1), (1, 3))
     assert page.ctl.press(*_centre(2, 1)) is True

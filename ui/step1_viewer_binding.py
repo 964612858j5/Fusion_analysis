@@ -162,7 +162,23 @@ class Step1ViewerBinding(QtCore.QObject):
 
     def _source_moved(self, **kwargs):
         """Would a new table answer differently from the live one?"""
-        from ..viewer.step1_source import Step1SourceTable
+        from ..viewer.step1_source import CORRECTED_DECISIONS, Step1SourceTable
+        from .step1_core_binding import Step1CoreBinding
+
+        stack = self.host.stack
+        live = getattr(getattr(stack, "provider", None), "source_table", None)
+        mounts = (getattr(self._window, "_step1_mount", None),
+                  getattr(getattr(self._window, "_regions_view", None), "mount", None))
+        mount = next((m for m in mounts if m is not None and m.host is self.host), None)
+        regional = bool(mount is not None and getattr(live, "whole_slide_raw", False))
+        if not regional and stack is not None:
+            binding = getattr(mount, "gpu_binding", None)
+            regional = bool(isinstance(binding, Step1CoreBinding) and binding.stack is stack
+                            and binding._display_source().regions is not None)
+        if (regional and live is not None and not any(
+                str(value or "").strip().lower() in CORRECTED_DECISIONS
+                for value in self.decisions().values())):
+            kwargs["roi_bbox"] = live.roi_bbox()
 
         table = Step1SourceTable(**kwargs)
         current = getattr(self._token, "corrected_artifact", None)

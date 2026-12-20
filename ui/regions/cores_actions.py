@@ -295,6 +295,9 @@ class CoresActions:
             uid = ident
         if uid is not None:
             if not self.in_scope(uid):
+                row = next((r for r in self.table._rows if r["kind"] == kind and r["id"] == ident), None)
+                if jump and row and row.get("scope_visible", True):
+                    self._jump_to([d["pieces"][p]["polygon"] for p in d["cores"][uid]["pieces"]])
                 return
             pieces = d["cores"][uid]["pieces"]
             sid = next((p for p in pieces if self.in_scope(p)), pieces[0])
@@ -440,7 +443,7 @@ class CoresActions:
             if page.holder.revision != revision:
                 message = f"Map sheet attached to the {len(page.holder.d['cores'])} core(s) found: number them."
                 if not page.cores_editable():
-                    message += " Existing cores in this workspace now use position Run settings, initially off."
+                    message += " Existing cores in this workspace now use position Run settings, initially on."
                 self.say(message)
         page.refresh()
 
@@ -521,8 +524,8 @@ class CoresActions:
         # (button restyle plan §3); the words stay Yes / No
         if has_cores and not theme_dialogs.confirm_danger(
                 page, "New candidates", f"Found {n} candidates (v{rec['version']}). Replace the cores of the draft "
-                "with them? All numbering, sample overrides and position marks (missing, QC, Run) are cleared; the exclusions are "
-                "kept.", action="Yes", cancel="No"):
+                "with them? All numbering, sample overrides and position marks (missing, QC) are cleared and Run is reset to on; "
+                "the exclusions are kept.", action="Yes", cancel="No"):
             page.refresh()
             return
         if h is None or h.read_only:

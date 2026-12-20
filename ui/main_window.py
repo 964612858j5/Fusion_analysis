@@ -6292,12 +6292,12 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self._regions_refused(f"The Regions draft has not been written ({exc}). Check the disk and try again.")
             return
-        if self._rois and len(self._enabled_rois()) != len(self._rois):
-            self._refresh_roi_strip()
         if self._current_step == 1:
             self._stop_all_loaders()
         self._stack.setCurrentWidget(self._regions)
         self._set_step_active(self.REGIONS_STEP)
+        if self._rois and len(self._enabled_rois()) != len(self._rois):
+            self._refresh_roi_strip()
 
     def _regions_refused(self, text):
         QMessageBox.information(self, "Step 0.5: Regions", text.replace("Step1", "Regions"))
@@ -6327,6 +6327,11 @@ class MainWindow(QMainWindow):
         out["parents"] = [{"region_id": None, "bbox_fullres": [int(v) for v in r["bbox_fullres"]],
                            "polygon_fullres": [list(map(int, q)) for q in r.get("polygon_fullres") or []] or None}
                           for r in rois]
+        disabled = getattr(self, "_disabled_region_ids", set())
+        roi_id = getattr(self, "_roi_id", lambda r: None)
+        out["visible_rois"] = [r for r in rois if roi_id(r) not in disabled]
+        out["hidden_rois"] = [r for r in rois if roi_id(r) in disabled]
+        out["outside_roi"] = getattr(self, "_outside_roi", False)
         out["parent"] = self._step1_core_parent()
         if project and slide:
             from ..core import provenance as prov
@@ -8498,7 +8503,7 @@ class MainWindow(QMainWindow):
         overlay.set_items(items, selected=[item["id"] for item in items])
         overlay.raise_()
 
-    def _refresh_roi_outlines(self):
+    def _refresh_roi_outlines(self, focus_only=False):
         page = self.__dict__.get("_step0")
         if page is None:
             return
@@ -8506,14 +8511,15 @@ class MainWindow(QMainWindow):
         # User ruling 2026-12-18: the current ROI is highlighted in the
         # Tissue Navigator only; the viewers draw no ROI outline.
         for panel in page._registered_roi_overviews():
-            panel.set_rois_and_patches(
-                list(page._roi_model.rois), list(page._roi_model.patches),
-                page._roi_model.full_wsi_mode,
-                hidden_indices={i for i, r in enumerate(page._roi_model.rois)
-                                if self._roi_id(r) in self._disabled_region_ids})
+            if not focus_only:
+                panel.set_rois_and_patches(
+                    list(page._roi_model.rois), list(page._roi_model.patches),
+                    page._roi_model.full_wsi_mode,
+                    hidden_indices={i for i, r in enumerate(page._roi_model.rois)
+                                    if self._roi_id(r) in self._disabled_region_ids})
             self._draw_roi_outline(panel, panel.gview, panel.vb, roi, float(panel.ds or 1))
 
-    def _sync_step0_roi_blocks(self):
+    def _sync_step0_roi_blocks(self, focus_only=False):
         from ..utils import workspace_session
         page = self._step0
         slide = self._roi_slide_id or (workspace_session.slide_id_of(getattr(page, "ome_path", "")) if getattr(page, "ome_path", "") else "")
@@ -8539,7 +8545,7 @@ class MainWindow(QMainWindow):
                                 [i for i, rid in enumerate(ids) if rid in self._active_region_ids])
         page._roi_strip.apply_button.setEnabled(len(rois) >= 2 and bool(self._active_region_ids))
         self._refresh_roi_lock()
-        self._refresh_roi_outlines()
+        self._refresh_roi_outlines(focus_only=focus_only)
 
     def _step0_rois_deleting(self, indexes, rois):
         ids = [self._roi_id(r) for r in rois]
@@ -8613,12 +8619,15 @@ class MainWindow(QMainWindow):
         self._step0_active_roi_id = focus
         match = next((r for r in self._rois if self._roi_id(r) == focus), None)
         if match is not self._active_roi and (match is not None or focus is None):
-            self._set_edit_roi(match)
+            if reopened:
+                self._set_edit_roi(match, focus_only=False)
+            else:
+                self._set_edit_roi(match)
         else:
-            self._sync_step0_roi_blocks()
-            self._refresh_roi_strip()
+            self._sync_step0_roi_blocks(focus_only=not reopened)
+            self._refresh_roi_strip(sync_step0=False, geometry_changed=reopened)
         if reopened:
-            self._toggle_outside_roi(self._outside_roi)
+            self._toggle_outside_roi(self._outside_roi, refresh_strip=False)
         self._save_roi_view()
         bbox = roi.get("bbox_fullres") or []
         if double and len(bbox) == 4:
@@ -8642,7 +8651,7 @@ class MainWindow(QMainWindow):
                 if mount is not None and mount.host.stack is not None:
                     mount.show_patch(bbox)
 
-    def _refresh_roi_strip(self):
+    def _refresh_roi_strip(self, sync_step0=True, geometry_changed=True):
         strip = self.__dict__.get("_roi_strip")
         if strip is None:
             return
@@ -8651,7 +8660,7 @@ class MainWindow(QMainWindow):
         active = [i for i, r in enumerate(rois) if self._roi_id(r) in self._active_region_ids]
         strip.rebuild(rois, enabled, active)
         page = self.__dict__.get("_step0")
-        if page is not None:
+        if page is not None and sync_step0:
             page_rois = list(page._roi_model.rois) if not page._roi_model.full_wsi_mode else []
             page._roi_strip.rebuild(page_rois,
                                     [self._roi_id(r) not in self._disabled_region_ids for r in page_rois],
@@ -8663,7 +8672,9 @@ class MainWindow(QMainWindow):
                 regions.ctx["visible_rois"] = [r for r, visible in zip(rois, enabled) if visible]
                 regions.ctx["hidden_rois"] = [r for r, visible in zip(rois, enabled) if not visible]
                 regions.ctx["outside_roi"] = self._outside_roi
-                regions.refresh_roi_scope(self._step1_core_parent())
+                regions.refresh_roi_scope(self._step1_core_parent(),
+                                          refresh=self._current_step == self.REGIONS_STEP,
+                                          geometry_changed=geometry_changed)
         for button in (self.__dict__.get("_btn_outside_roi"),
                        self.__dict__.get("_btn_step3_outside_roi"),
                        getattr(regions, "_btn_outside_roi", None)):
@@ -8672,9 +8683,10 @@ class MainWindow(QMainWindow):
                 button.setChecked(self._outside_roi)
         self._refresh_roi_lock()
 
-    def _toggle_outside_roi(self, checked):
+    def _toggle_outside_roi(self, checked, refresh_strip=True):
         self._outside_roi = bool(checked)
-        self._refresh_roi_strip()
+        if refresh_strip:
+            self._refresh_roi_strip()
         step = self.__dict__.get("_current_step")
         mount = (self.__dict__.get("_step1_mount") if step == 1 else
                  self.__dict__.get("_step3_mount") if step == 3 else
@@ -8705,23 +8717,23 @@ class MainWindow(QMainWindow):
     def _choose_roi(self, index, shift=False, double=False):
         self._choose_step0_roi(index, shift, double)
 
-    def _set_edit_roi(self, roi):
+    def _set_edit_roi(self, roi, focus_only=True):
         self._active_roi = roi
         self._step0_active_roi_id = self._roi_id(roi) if roi else None
         patches = (self.step0_output or {}).get("patches") or []
         patches = self._filter_patches_to_roi(patches, roi) if roi else []
-        self._stop_all_loaders()
-        self._patch_channel_cache.clear()
-        self._overlay_display_cache.clear()
-        self._signal_cache.clear()
-        self._patch_load_ready.clear()
-        self._preview_patch_idx = -1
+        if patches:
+            self._stop_all_loaders()
+            self._patch_channel_cache.clear()
+            self._overlay_display_cache.clear()
+            self._signal_cache.clear()
+            self._patch_load_ready.clear()
+            self._preview_patch_idx = -1
         self._on_patches(patches)
-        self._refresh_roi_strip()
-        self._sync_step0_roi_blocks()
+        self._sync_step0_roi_blocks(focus_only=focus_only)
+        self._refresh_roi_strip(sync_step0=False, geometry_changed=not focus_only)
         regions = self.__dict__.get("_regions")
-        if regions is not None and regions.ctx:
-            regions.refresh_roi_scope(self._step1_core_parent())
+        if regions is not None and regions.ctx and self._current_step == self.REGIONS_STEP:
             host = self.__dict__.get("_regions_view")
             if host is not None:
                 mount = host.mount
@@ -8747,10 +8759,10 @@ class MainWindow(QMainWindow):
                         mount.resume_requests()
         mount = self.__dict__.get("_step1_mount")
         if roi is None and self._current_step == 3:
-            self._toggle_outside_roi(self._outside_roi)
+            self._toggle_outside_roi(self._outside_roi, refresh_strip=False)
         if roi is not None and self._current_step == 1 and (mount is None or mount.host.stack is None):
             if self._step1_follow_step(1):
-                self._refresh_roi_outlines()
+                self._refresh_roi_outlines(focus_only=focus_only)
             return
         if mount is not None:
             if roi is None:
@@ -8794,11 +8806,11 @@ class MainWindow(QMainWindow):
         self._step0_active_roi_id = focus
         match = next((r for r in self._rois if self._roi_id(r) == focus), None)
         if match is not self._active_roi and (match is not None or focus is None):
-            self._set_edit_roi(match)
+            self._set_edit_roi(match, focus_only=False)
         else:
             self._sync_step0_roi_blocks()
-            self._refresh_roi_strip()
-        self._toggle_outside_roi(self._outside_roi)
+            self._refresh_roi_strip(sync_step0=False)
+        self._toggle_outside_roi(self._outside_roi, refresh_strip=False)
         self._save_roi_view()
 
     # ── ROI changes ─────────────────────────────────────────────────

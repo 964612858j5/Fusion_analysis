@@ -264,7 +264,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self.refresh_view()
 
     # ── context ──
-    def refresh_roi_scope(self, parent):
+    def refresh_roi_scope(self, parent, refresh=True, geometry_changed=True):
         if parent is not None:
             self.ctx["parent"] = parent
             self.ctx["full_wsi"] = False
@@ -272,13 +272,36 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         if not available and self._roi_scope_available:
             self.commit_transform()
         self._roi_scope_available = available
+        if not refresh:
+            return
         self.cores.setEnabled(True)
         self.exclusions.setEnabled(available)
         for shortcut in self.findChildren(QShortcut):
             shortcut.setEnabled(available)
         for control in (*self.family_buttons.values(), self.btn_merge, self.btn_undo, self.btn_redo):
             control.setEnabled(available)
-        self.refresh()
+        if geometry_changed:
+            self.cores.refresh()
+        else:
+            self.cores.refresh_scope_permissions()
+        self.cores.numbering_changed()
+        if geometry_changed:
+            self.refresh_view()
+        elif hasattr(self.view, "order_labels"):
+            order = {}
+            if self.cores.numbering_allowed():
+                d = self.holder.d
+                for pair in self.cores.current_plan()["pairs"]:
+                    obj = pair["object"]
+                    carrier = d["cores"][obj]["pieces"][0] if obj in d["cores"] else obj
+                    order[carrier] = f"{pair['number']} → {pair['record']['label']}"
+            try:
+                if self.view.order_labels != order:
+                    self.view.order_labels = order
+                    self.view.update()
+            except RuntimeError:  # a source rebind deleted the old viewport
+                pass  # the replacement overlay receives a full refresh on attachment
+        self._sync_enabled()
 
     def set_context(self, ctx):
         """`ctx`: project_dir, slide_path, slide_id, shape, workspace_id,
@@ -526,7 +549,6 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self._refresh_title()
         self.cores.refresh()
         self.exclusions.refresh()
-        self.refresh_view()
         self.numbering_changed()
         self._sync_enabled()
 

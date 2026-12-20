@@ -433,6 +433,42 @@ def test_hidden_find_and_display(app, env, monkeypatch, tmp_path):
         w.close()
 
 
+def test_fx_all_hidden_before_regions_entry(app, env, monkeypatch, tmp_path):
+    import tifffile
+    from block01.qt import QtCore, QtTest
+    from test_step1_preseg_run_ui import _window
+
+    ctx, _ = env
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    rois = [dict(name=name, bbox_fullres=[0, 120, x, x + 60],
+                 polygon_fullres=[[x, 0], [x + 60, 0], [x + 60, 120], [x, 120]])
+            for name, x in [('A', 0), ('B', 60)]]
+    parents = [dict(bbox_fullres=r['bbox_fullres'], polygon_fullres=r['polygon_fullres']) for r in rois]
+    try:
+        tifffile.imwrite(w._step0.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={'axes': 'CYX'})
+        w._step0._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        w._rois, w._active_roi = rois, rois[0]
+        w._sync_step0_roi_blocks()
+        monkeypatch.setattr(w, '_handoff_ready', lambda *args: 'ready')
+        monkeypatch.setattr(w, '_regions_context', lambda: dict(ctx, shape=(128, 128), full_wsi=False,
+                                                                parent=parents[0], parents=parents))
+        w.show()
+        for i in range(2):
+            strip = w._step0._roi_strip
+            QtTest.QTest.mouseClick(strip.buttons[i], QtCore.Qt.RightButton)
+            strip._context_menu.actions()[0].trigger()
+        w._go_to_regions()
+        page = w._regions
+        assert page.cores.btn_find.isEnabled()
+        assert not page.cores.table.isEnabled()
+        assert not page.exclusions.isEnabled()
+        assert not page.btn_save.isEnabled()
+        assert not page.btn_merge.isEnabled()
+        assert all(not button.isEnabled() for button in page.family_buttons.values())
+    finally:
+        w.close()
+
+
 def test_real_window_hidden_entry_find_show_and_numbering(app, env, monkeypatch, tmp_path):
     import tifffile
     from block01.core.tma import dearray
@@ -577,3 +613,88 @@ def test_hidden_unclassified_mask_blocks_step1(app, env, monkeypatch, tmp_path):
         assert K.load_saved(ctx['workspace_dir'], ctx['slide_id']) is None
     finally:
         w.close()
+
+
+def test_fx_all_roi_core_colours_and_rows(app, env, monkeypatch):
+    from block01.core.regions import display
+    ctx, xlsx = env
+    parents = [{'bbox_fullres': [0, 400, x, x + 200], 'polygon_fullres': None} for x in (0, 200, 400)]
+    page = _page(app, (dict(ctx, full_wsi=False, parent=parents[0], parents=parents,
+                            visible_rois=parents[:2], hidden_rois=parents[2:]), xlsx), monkeypatch, find=False)
+    try:
+        rec = {'slide_id': ctx['slide_id'], 'version': 1, 'core_diameter_px': 40,
+               'candidates': [{'candidate_id': i, 'cy': 100, 'cx': x, 'radius': 20, 'area': 1300}
+                              for i, x in enumerate((100, 300, 500), 1)]}
+        page.edit(D.append_candidates, rec, parents)
+        uids = list(page.holder.d['cores'])
+        rows = [r for r in page.cores.table._rows if r['kind'] == 'core']
+        assert [r['id'] for r in rows] == uids
+        items, *_ = page.cores.draw_parts()
+        colours = {it['owner']: it['color'] for it in items if 'owner' in it}
+        assert [colours[u] for u in uids] == [display.GREEN, display.GREEN, display.YELLOW]
+        D.set_core_run(page.holder.d, uids[1], False)
+        assert next(it['color'] for it in page.cores.draw_parts()[0] if it.get('owner') == uids[1]) == display.YELLOW
+    finally:
+        page.shutdown()
+
+
+def test_fx_crossing_hidden_and_map(app, env, monkeypatch):
+    from block01.core.regions import numbering as N, display
+    ctx, xlsx = env
+    parents = [{'bbox_fullres': [0, 400, x, x + 200], 'polygon_fullres': None} for x in (0, 200)]
+    page = _page(app, (dict(ctx, full_wsi=False, parent=parents[0], parents=parents,
+                            visible_rois=parents[:1], hidden_rois=parents[1:]), xlsx), monkeypatch, find=False)
+    try:
+        page.cores.btn_map.click()
+        rec = candidates(ctx['slide_id'], [[190, 80], [210, 80], [210, 120], [190, 120]])
+        page.cores._detect_done(page.cores._gen, rec)
+        uid = next(iter(page.holder.d['cores']))
+        record = next(r for r in page.cores.records() if r['occupied'])
+        key = record['position_key']
+        assert page.holder.d['positions'][key]['run'] is True
+        page.edit(N.apply_binding, N.plan_binding(page.holder.d, [uid], [record]), 'single')
+        rows = [r for r in page.cores.table._rows if r['id'] == key]
+        assert len(rows) == 1 and 'Multi-ROI' in rows[0]['status']
+        assert rows[0]['scope_editable']
+        page.holder.d['cores'][uid]['mapping'] = 'review'
+        assert next(it['color'] for it in page.cores.draw_parts()[0] if it.get('owner') == uid) == display.YELLOW
+        D.set_run(page.holder.d, key, False)
+        K.save_draft(ctx['project_dir'], page.holder.d)
+        loaded = K.load_draft(ctx['project_dir'], ctx['slide_id'])
+        assert loaded['positions'][key]['run'] is False
+    finally:
+        page.shutdown()
+
+
+def test_fx_full_wsi_find_resets_position_run(app, env, monkeypatch):
+    from block01.qt import QtTest
+    from block01.qt.QtCore import Qt, QPoint
+    from block01.ui.theme import dialogs
+    from test_tma_f3_page import _centre, _set_target, _wait
+    page = _page(app, env, monkeypatch)
+    try:
+        page.frame.left_tabs.setCurrentWidget(page.cores)
+        _set_target(page, 'X1-Y01', 'X1-Y01')
+        page.ctl.click(*_centre(1, 1))
+        page.cores.numbering.btn_confirm.click()
+        key = next(c['position_key'] for c in page.holder.d['cores'].values() if c['position_key'])
+        table = page.cores.table
+        row = next(i for i, r in enumerate(table._rows) if r['id'] == key)
+        grid = table.table
+        grid.scrollToItem(grid.item(row, 0))
+        app.processEvents()
+        rect = grid.visualItemRect(grid.item(row, 0))
+        QtTest.QTest.mouseClick(grid.viewport(), Qt.LeftButton, pos=QPoint(rect.left() + 10, rect.center().y()))
+        assert page.holder.d['positions'][key]['run'] is False
+        confirmed = []
+        monkeypatch.setattr(dialogs, 'confirm_danger', lambda *a, **k: confirmed.append(a[2]) or True)
+        page.cores.btn_find.click()
+        _wait(app, lambda: not page.cores._detecting)
+        assert confirmed and 'Run is reset to on' in confirmed[0]
+        _set_target(page, 'X1-Y01', 'X1-Y01')
+        page.ctl.click(*_centre(1, 1))
+        page.cores.numbering.btn_confirm.click()
+        assert any(c['position_key'] == key for c in page.holder.d['cores'].values())
+        assert page.holder.d['positions'][key]['run'] is True
+    finally:
+        page.shutdown()

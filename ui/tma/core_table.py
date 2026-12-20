@@ -116,7 +116,7 @@ class CoreTable(QWidget):
             run = QTableWidgetItem("")
             if r["run"] is not None:
                 flags = Qt.ItemIsUserCheckable | Qt.ItemIsSelectable
-                if not read_only:
+                if not read_only and r.get("scope_editable", True):
                     flags |= Qt.ItemIsEnabled
                 run.setFlags(flags)
                 run.setCheckState(Qt.Checked if r["run"] else Qt.Unchecked)
@@ -127,7 +127,7 @@ class CoreTable(QWidget):
             cells = (r["position"], r["donor"], r["sample"], status_en(status), r["pieces"], r["tissue"])
             for j, v in enumerate(cells, start=1):
                 it = QTableWidgetItem("" if v is None else str(v))
-                if read_only or j not in r.get("editable", ()):
+                if read_only or not r.get("scope_editable", True) or j not in r.get("editable", ()):
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 if j == 4:
                     key = status.split("·")[0]
@@ -141,6 +141,25 @@ class CoreTable(QWidget):
         self._read_only = bool(read_only)
         self._filling = False
         self._apply_filter()
+        self.set_row_permissions()
+
+    def set_row_permissions(self):
+        """Apply current row permissions without refilling the table."""
+        self.table.blockSignals(True)
+        for i, row in enumerate(self._rows):
+            editable = row.get("scope_editable", True) and not self._read_only
+            selectable = row.get("scope_visible", True)
+            for col in range(len(COLUMNS)):
+                item = self.table.item(i, col)
+                flags = item.flags()
+                flags = (flags | Qt.ItemIsSelectable) if selectable else (flags & ~Qt.ItemIsSelectable)
+                if col == 0 and row["run"] is not None:
+                    flags = (flags | Qt.ItemIsEnabled) if editable else (flags & ~Qt.ItemIsEnabled)
+                if col > 0:
+                    flags = (flags | Qt.ItemIsEditable) if editable and col in row.get("editable", ()) else (flags & ~Qt.ItemIsEditable)
+                item.setFlags(flags)
+        self.table.blockSignals(False)
+        self._sync_select_all()
 
     def select_ident(self, ident: str):
         for i, r in enumerate(self._rows):
@@ -189,7 +208,7 @@ class CoreTable(QWidget):
 
     def _sync_select_all(self):
         values = [bool(r["run"]) for i, r in enumerate(self._rows)
-                  if r["run"] is not None and not self.table.isRowHidden(i)]
+                  if r["run"] is not None and r.get("scope_editable", True) and not self.table.isRowHidden(i)]
         self.select_all.blockSignals(True)
         self.select_all.setEnabled(bool(values) and not getattr(self, "_read_only", True))
         self.select_all.setCheckState(Qt.Checked if values and all(values) else
@@ -220,7 +239,7 @@ class CoreTable(QWidget):
         if getattr(self, "_read_only", False):
             return
         keys = [r["id"] for i, r in enumerate(self._rows)
-                if r["run"] is not None and not self.table.isRowHidden(i) and bool(r["run"]) != on]
+                if r["run"] is not None and r.get("scope_editable", True) and not self.table.isRowHidden(i) and bool(r["run"]) != on]
         if keys:
             self.runs_set.emit(keys, bool(on))
 

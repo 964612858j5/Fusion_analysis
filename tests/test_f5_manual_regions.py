@@ -31,6 +31,8 @@ def _tick(d, n):
 
 def test_no_tick_at_all_is_told_apart_and_all_eligible_leaves_only_the_tick_out(project):
     s, d = _finished()
+    for key in d["positions"]:
+        D.set_run(d, key, False)
     K.save(project, d, s)
     with pytest.raises(A.NothingTicked):
         A.build_snapshot(project, SID, ["DAPI"], study=s)
@@ -61,6 +63,8 @@ def test_all_eligible_still_leaves_out_review_and_qc_excluded_cores(project):
 def test_ticked_cores_that_cannot_run_are_refused_not_widened(project):
     s, d = _finished()
     keys = sorted(d["positions"])
+    for key in keys:
+        D.set_run(d, key, False)
     D.set_run(d, keys[0], True)
     uid = next(u for u, c in d["cores"].items() if c["position_key"] == keys[0])
     d["cores"][uid]["mapping"] = "review"
@@ -92,6 +96,8 @@ def _window(project, monkeypatch, tmp_path, study, files=True, fusion=FCFG):
 
 def test_the_freeze_asks_only_without_ticks_and_no_means_no_run(project, monkeypatch, tmp_path):
     s, d = _finished()
+    for key in d["positions"]:
+        D.set_run(d, key, False)
     K.save(project, d, s)
     freeze, _f = _window(project, monkeypatch, tmp_path, s)
     asked = []
@@ -224,6 +230,8 @@ def test_a_tma_project_whose_slide_cannot_be_told_is_refused_not_run_whole(proje
 
 def test_the_question_counts_the_candidate_that_then_runs(project, monkeypatch, tmp_path):
     s, d = _finished()
+    for key in d["positions"]:
+        D.set_run(d, key, False)
     K.save(project, d, s)
     freeze, _f = _window(project, monkeypatch, tmp_path, s)
     asked = []

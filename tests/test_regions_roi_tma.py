@@ -34,7 +34,7 @@ def test_roi_first_append_attaches_map_without_changing_existing_geometry():
     D.append_candidates(doc, rec, parent, _study())
     assert doc["pieces"][pid] == before and doc["cores"][uid]["pieces"] == [pid]
     assert doc["map_sha256"] == _study()["map_sheet"]["sha256"]
-    assert doc["positions"] and not any(p["run"] for p in doc["positions"].values())
+    assert doc["positions"] and all(p["run"] for p in doc["positions"].values())
     assert all("run" not in core for core in doc["cores"].values())
 
 

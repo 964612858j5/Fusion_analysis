@@ -176,7 +176,15 @@ class RegionsViewerHost:
             m.restore_legacy()
             self._drop_overlay()
             return False
-        self.attach_overlay()
+        view = self.view()
+        try:
+            attached = (self.overlay is not None and view is not None
+                        and self.overlay.viewport() is view.graphics.viewport()
+                        and self.overlay.vb is view.view_box)
+        except RuntimeError:  # the old viewport has been deleted
+            attached = False
+        if not attached:
+            self.attach_overlay()
         return ok
 
     def set_mode(self, mode):

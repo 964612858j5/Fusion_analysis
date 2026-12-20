@@ -220,10 +220,6 @@ class CoresPanel(QWidget, CoresActions):
         d = h.d
         labels = self.labels_by_key()
         analysed = DISPLAY.analysed_uids(d, self.study)
-        scoped = set(d["cores"])
-        if not self.page.cores_editable():
-            shown = {r["id"] for r in self.table._rows if r["kind"] in ("core", "position")}
-            scoped = {u for u, c in d["cores"].items() if u in shown or c["position_key"] in shown}
         order = {}
         if self.numbering_allowed():
             plan = self.current_plan()
@@ -232,10 +228,23 @@ class CoresPanel(QWidget, CoresActions):
                 carrier = d["cores"][obj]["pieces"][0] if obj in d["cores"] else obj
                 order[carrier] = f"{pair['number']} → {pair['record']['label']}"
         items = []
-        visible_rois = self.page.ctx.get("visible_rois", [])
+        parents = self.page.ctx.get("parents") or ([] if self.page.cores_editable() else [self.page.ctx.get("parent")])
+        parents = [p for p in parents if p]
+        visible_rois = self.page.ctx.get("visible_rois", parents)
         hidden_rois = self.page.ctx.get("hidden_rois", [])
         probes_visible = [None] * len(visible_rois)
         probes_hidden = [None] * len(hidden_rois)
+        shape = tuple(d["slide_shape"])
+        if parents:
+            eligible = set()
+            for uid in analysed:
+                polys = [d["pieces"][p]["polygon"] for p in d["cores"][uid]["pieces"]]
+                if not polys:
+                    continue
+                outline = G.region_outline(polys, shape)
+                if G.has_area(outline) and D.intersecting_regions(outline["polygon_fullres"], visible_rois, shape, probes=probes_visible, first=True):
+                    eligible.add(uid)
+            analysed = eligible
         for pid, p in d["pieces"].items():
             it = {"id": pid, "polygon": p["polygon"]}
             if "visible_rois" in self.page.ctx and self.page.ctx.get("parents"):
@@ -258,8 +267,7 @@ class CoresPanel(QWidget, CoresActions):
             else:
                 c = d["cores"][p["owner"]]
                 key = c["position_key"]
-                it["color"] = (COLOR["not_analysed"] if p["owner"] not in scoped else
-                               COLOR["review"] if c["mapping"] == "review" else
+                it["color"] = (COLOR["review"] if not parents and c["mapping"] == "review" else
                                COLOR["analysed"] if p["owner"] in analysed else COLOR["not_analysed"])
                 it["owner"] = p["owner"]
                 it["dot"] = bool(d.get("map_sha256") and not key)
@@ -298,6 +306,7 @@ class CoresPanel(QWidget, CoresActions):
                     row["editable"] = ((1, 2, 3) if kind == "position" and row.get("occupied")
                                        and d["positions"][ident].get("observed") != "missing" else (1,))
         self.table.set_rows(rows, counts, read_only)
+        self.refresh_scope_permissions()
         if h is not None and self.page.selected is not None:
             uid = self.page.selected_core()
             ident = (h.d["cores"][uid]["position_key"] or uid) if uid else self.page.selected
@@ -313,7 +322,8 @@ class CoresPanel(QWidget, CoresActions):
 
     def refresh(self):
         h = self.page.holder
-        parents = self.page.ctx.get("parents") or []
+        parents = self.page.ctx.get("parents") or ([] if self.page.cores_editable() else [self.page.ctx.get("parent")])
+        parents = [p for p in parents if p]
         def core_status(status, uid):
             if uid is None or len(parents) < 2:
                 return status
@@ -327,10 +337,28 @@ class CoresPanel(QWidget, CoresActions):
         recs = self.records()
         self.numbering.set_records([r for r in recs if r["occupied"]])
         probe = self._scope_probe()
-        # classified masks get no row; their scope is found here, once, with the
-        # same probe, so a Line gesture over a Fold need not rasterise the ROI again
-        self._excl_scope = ({uid: self.in_scope(uid, probe) for uid, e in h.d["exclusions"].items()
-                             if e["reasons"]} if h is not None and probe is not None else {})
+        current = self.page.ctx.get("parent")
+        membership_probes = [probe if probe is not None and p == current else None for p in parents]
+        visible = self.page.ctx.get("visible_rois", parents)
+        visible_probes = [None] * len(visible)
+        membership = {}
+        visibility = {}
+        if h is not None and parents:
+            d = h.d
+            shape = tuple(d["slide_shape"])
+            for uid, core in d["cores"].items():
+                polys = [d["pieces"][p]["polygon"] for p in core["pieces"]]
+                if not polys:
+                    continue
+                outline = G.region_outline(polys, shape)
+                poly = outline["polygon_fullres"]
+                membership[uid] = bool(D.intersecting_regions(poly, parents, shape, probes=membership_probes, first=True))
+                visibility[uid] = (membership[uid] if visible == parents else
+                                   bool(D.intersecting_regions(poly, visible, shape, probes=visible_probes, first=True)))
+            if probe is not None:
+                probe.cores = []
+        def listed(uid):
+            return not parents or membership.get(uid, False)
         if h is None or not h.d.get("map_sha256"):
             rows = [{"kind": "position", "id": r["position_key"], "run": None, "position": r["label"],
                      "donor": r["donor"], "sample": r["sample"], "status": "未对应" if r["occupied"] else "空位",
@@ -342,11 +370,11 @@ class CoresPanel(QWidget, CoresActions):
                 own_run = self.study is None      # no map sheet at all: each core has its own Run tick
                 scoped = []
                 for uid, c in d["cores"].items():
-                    if not self.in_scope(uid, probe):
+                    if not listed(uid):
                         continue
                     scoped.append(uid)
                     cy, cx = D.core_centre(d, uid)
-                    rows.append({"kind": "core", "id": uid, "run": D.core_runs(d, uid) if own_run else None,
+                    rows.append({"kind": "core", "id": uid, "scope_visible": visibility.get(uid, True), "run": D.core_runs(d, uid) if own_run else None,
                                  "position": c["custom_label"] or f"core at ({cy:.0f}, {cx:.0f})", "donor": "",
                                  "sample": "", "status": core_status("未对应", uid), "pieces": len(c["pieces"]),
                                  "tissue": self._tissue(uid)})
@@ -385,13 +413,13 @@ class CoresPanel(QWidget, CoresActions):
             key, occ = r["position_key"], r["occupied"]
             st = D.status_text(d, key, occ) if key in d["positions"] else ("未对应" if occ else "空位")
             uid = held.get(key)
-            if not self.page.cores_editable() and (uid is None or not self.in_scope(uid, probe)):
+            if not self.page.cores_editable() and (uid is None or not listed(uid)):
                 continue
             if (numbering_open and uid is None
                     and (d["positions"].get(key) or {}).get("observed") != "missing"):
                 waiting += occ
                 continue
-            rows.append({"kind": "position", "id": key, "occupied": occ,
+            rows.append({"kind": "position", "id": key, "scope_visible": visibility.get(uid, True), "occupied": occ,
                          "run": d["positions"][key]["run"] if occ and key in d["positions"] else None,
                          "position": r["label"], "donor": r["donor"], "sample": r["sample"], "status": core_status(st, uid),
                          "pieces": len(d["cores"][uid]["pieces"]) if uid else "", "tissue": self._tissue(uid)})
@@ -403,9 +431,9 @@ class CoresPanel(QWidget, CoresActions):
                 n["missing"] += head == "缺失"
                 n["excluded"] += "排除" in st
         for uid, c in d["cores"].items():
-            if not c["position_key"] and self.in_scope(uid, probe):
+            if not c["position_key"] and listed(uid):
                 cy, cx = D.core_centre(d, uid)
-                rows.append({"kind": "core", "id": uid, "run": None,
+                rows.append({"kind": "core", "id": uid, "scope_visible": visibility.get(uid, True), "run": None,
                              "position": c["custom_label"] or f"core at ({cy:.0f}, {cx:.0f})", "donor": "",
                              "sample": "", "status": core_status("Custom: information to complete" if c["custom_label"] else "未对应", uid),
                              "pieces": len(c["pieces"]), "tissue": self._tissue(uid)})
@@ -464,18 +492,14 @@ class CoresPanel(QWidget, CoresActions):
         if page.holder is None or page.frame.left_tabs.currentWidget() is not self:
             return []
         d, out = page.holder.d, []
-        # Rows were scoped with the same probe during refresh. Reuse those
-        # results during a line gesture; classified masks need a fresh probe.
         visible = None
         if not page.cores_editable() and probe is None:
             rows = self.table._rows
-            ids = {r["id"] for r in rows}
+            ids = {r["id"] for r in rows if r.get("scope_editable", True)}
             visible = {u for u, c in d["cores"].items() if u in ids or c["position_key"] in ids}
-            visible.update(r["id"] for r in rows if r["kind"] in ("piece", "mask"))
-            known = self.__dict__.get("_excl_scope", {})
-            visible.update(sid for sid in page.selection if known.get(sid))
-            masks = [sid for sid in page.selection if sid in d["exclusions"] and sid not in visible
-                     and sid not in known]
+            visible.update(r["id"] for r in rows if r["kind"] in ("piece", "mask")
+                           and r.get("scope_editable", True))
+            masks = [sid for sid in page.selection if sid in d["exclusions"] and sid not in visible]
             if masks:
                 probe = self._scope_probe()
                 visible.update(sid for sid in masks if self.in_scope(sid, probe))
@@ -499,6 +523,85 @@ class CoresPanel(QWidget, CoresActions):
         return (self.page._roi_scope_available and self.page.frame.left_tabs.currentWidget() is self and h is not None and not h.read_only and self.study is not None and self.valid_parent()
                 and h.d.get("map_sha256") == self.study["map_sheet"]["sha256"])
 
+    def refresh_scope_permissions(self):
+        h = self.page.holder
+        if h is None:
+            return
+        d = h.d
+        parent = self.page.ctx.get("parent")
+        parents = self.page.ctx.get("parents") or ([] if self.page.cores_editable() else [parent])
+        parents = [p for p in parents if p]
+        probe = None
+        # Loose pieces and unclassified masks follow the edit focus; core rows
+        # retain their workspace-wide membership and crossing status.
+        def loose_in_scope(uid, polygon):
+            nonlocal probe
+            if not self.page._roi_scope_available:
+                return False
+            if self.page.cores_editable():
+                return True
+            if not parent:
+                return False
+            box = G.bbox_of(polygon, tuple(d["slide_shape"]))
+            b = parent.get("bbox_fullres") or [0, d["slide_shape"][0], 0, d["slide_shape"][1]]
+            if not (box[0] < b[1] and b[0] < box[1] and box[2] < b[3] and b[2] < box[3]):
+                return False
+            probe = probe or self._scope_probe()
+            return self.in_scope(uid, probe)
+        loose = []
+        for pid, p in d["pieces"].items():
+            if p["owner"] is not None or not loose_in_scope(pid, p["polygon"]):
+                continue
+            cy, cx = G.centroid(p["polygon"])
+            loose.append({"kind": "piece", "id": pid, "run": None,
+                          "position": f"piece {pid} ({cy:.0f}, {cx:.0f})", "donor": "", "sample": "",
+                          "status": f"Left out: {p['dropped']}" if p["dropped"] else "Unassigned piece",
+                          "pieces": 1, "tissue": "" if p.get("tissue") is None else f"{p['tissue']:.2f}"})
+        loose.extend({"kind": "mask", "id": uid, "run": None, "position": f"Mask E{n}",
+                      "donor": "", "sample": "", "status": "Unclassified", "pieces": "", "tissue": ""}
+                     for n, (uid, e) in enumerate(d["exclusions"].items(), 1)
+                     if not e["reasons"] and loose_in_scope(uid, e["polygon"]))
+        old = [r for r in self.table._rows if r["kind"] in ("piece", "mask")]
+        if {(r["kind"], r["id"]) for r in old} != {(r["kind"], r["id"]) for r in loose}:
+            import re
+            rows = [r for r in self.table._rows if r["kind"] not in ("piece", "mask")]
+            for row in loose:
+                if self.numbering_allowed() and (row["kind"] == "mask" or not d["pieces"][row["id"]]["dropped"]):
+                    row["editable"] = (1,)
+            rows.extend(loose)
+            free = sum(r["kind"] == "piece" and not d["pieces"][r["id"]]["dropped"] for r in loose)
+            dropped = sum(r["kind"] == "piece" and bool(d["pieces"][r["id"]]["dropped"]) for r in loose)
+            counts = self.table.counts.text()
+            counts = re.sub(r"\d+ unassigned pieces", f"{free} unassigned pieces", counts)
+            counts = re.sub(r"Pieces: unassigned \d+, left out \d+",
+                            f"Pieces: unassigned {free}, left out {dropped}", counts)
+            self.table.set_rows(rows, counts, h.read_only)
+        for row in self.table._rows:
+            uid = D.holder_of(d, row["id"]) if row["kind"] == "position" else row["id"]
+            if uid not in d["cores"]:
+                row["scope_editable"] = self.page.cores_editable() or (uid is not None and row["kind"] in ("piece", "mask"))
+                continue
+            if self.page.cores_editable():
+                row["scope_editable"] = True
+            elif not self.page._roi_scope_available or not parent:
+                row["scope_editable"] = False
+            else:
+                polys = [d["pieces"][p]["polygon"] for p in d["cores"][uid]["pieces"]]
+                box = G.bbox_of([q for poly in polys for q in poly], tuple(d["slide_shape"]))
+                possible = []
+                for p in parents:
+                    b = p.get("bbox_fullres") or [0, d["slide_shape"][0], 0, d["slide_shape"][1]]
+                    if box[0] < b[1] and b[0] < box[1] and box[2] < b[3] and b[2] < box[3]:
+                        possible.append(p)
+                if not possible:
+                    row["scope_editable"] = False
+                elif len(possible) == 1:
+                    row["scope_editable"] = possible[0].get("bbox_fullres") == parent.get("bbox_fullres") and possible[0].get("polygon_fullres") == parent.get("polygon_fullres")
+                else:
+                    probe = probe or self._scope_probe()
+                    row["scope_editable"] = self.in_scope(uid, probe)
+        self.table.set_row_permissions()
+
     def _scope_probe(self):
         if self.page.cores_editable() or self.page.holder is None or not self.page.ctx.get("parent"):
             self._scope_kept = None                      # no ROI: let a large raster go
@@ -517,6 +620,8 @@ class CoresPanel(QWidget, CoresActions):
         return kept[1]
 
     def in_scope(self, obj, probe=None):
+        if not self.page._roi_scope_available:
+            return False
         if self.page.cores_editable():
             return True
         from ...core.regions.raster import ShapeRaster

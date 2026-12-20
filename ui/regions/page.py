@@ -101,6 +101,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
 
     # ── building ──
     def _build(self, metrics, title_bar):
+        self._roi_scope_available = True
         from ..step_frame import FRAME_TAB_QSS, StepFrame, StepFrameMetrics, free_tab_bar
         if metrics is None:
             metrics = StepFrameMetrics(title_height=34, bottom_height=8, tab_qss=FRAME_TAB_QSS)
@@ -199,6 +200,9 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         for b in (self.btn_undo, self.btn_redo):
             tools.addWidget(b)
         tools.addStretch()
+        from ..roi_strip import RoiStrip
+        self._roi_strip = RoiStrip(self)
+        tools.addWidget(self._roi_strip, 1)
         notice = QLabel(VIEWER_PENDING_TEXT)
         notice.setAlignment(Qt.AlignCenter)
         notice.setWordWrap(True)
@@ -251,11 +255,32 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         self.refresh_view()
 
     # ── context ──
+    def refresh_roi_scope(self, parent):
+        if parent is not None:
+            self.ctx["parent"] = parent
+            self.ctx["full_wsi"] = False
+        available = parent is not None or self.ctx.get("full_wsi", False)
+        self._roi_scope_available = available
+        self.cores.setEnabled(available)
+        self.exclusions.setEnabled(available)
+        for shortcut in self.findChildren(QShortcut):
+            shortcut.setEnabled(available)
+        for control in (*self.family_buttons.values(), self.btn_merge, self.btn_undo, self.btn_redo):
+            control.setEnabled(available)
+        self.refresh()
+
     def set_context(self, ctx):
         """`ctx`: project_dir, slide_path, slide_id, shape, workspace_id,
         handoff_path, handoff_sha256, full_wsi, channel_names. The same
         context keeps the open document; another one reloads."""
         self.commit_transform()                   # in the old context, before anything changes
+        self._roi_scope_available = True
+        self.cores.setEnabled(True)
+        self.exclusions.setEnabled(True)
+        for shortcut in self.findChildren(QShortcut):
+            shortcut.setEnabled(True)
+        for control in self.family_buttons.values():
+            control.setEnabled(True)
         # every entry starts on Select ▸ Click, whatever tool was left on
         # (the user's item 3, 2026-11-12); a half-drawn shape goes with it
         self.ctl.set_tool("select")
@@ -574,7 +599,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
 
     def _sync_undo(self):
         h = self.holder                                    # ↶ also steps back a half-done gesture
-        editable = h is not None and not h.read_only
+        editable = h is not None and not h.read_only and self._roi_scope_available
         self.btn_undo.setEnabled(editable and (h.can_undo or self.ctl.busy() or self.ctl.has_preview()
                                                or self.ctl.transform is not None
                                                or self.cores.select_preview_pending()))
@@ -582,7 +607,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
 
     def _sync_enabled(self):
         has = self.holder is not None
-        editable = has and not self.holder.read_only
+        editable = has and not self.holder.read_only and self._roi_scope_available
         self.family_buttons["Mask"].setEnabled(editable)
         for act in self.family_buttons["Select"].menu().actions():
             if act.data() == "line":
@@ -610,7 +635,7 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
                 why = "Select either unclassified masks or exclusions, not both."
             else:
                 why = None
-        self.btn_merge.setEnabled(why is None)
+        self.btn_merge.setEnabled(why is None and self._roi_scope_available)
         self.btn_merge.setToolTip(("Merge / Subtract the selected masks" if masks else "Merge the selected pieces into one core") + (f" ({why})" if why else ""))
         self._sync_undo()
         self.btn_save.setEnabled(editable and bool(self.ctx.get("workspace_dir")))

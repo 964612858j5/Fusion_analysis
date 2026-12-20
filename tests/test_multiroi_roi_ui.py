@@ -33,21 +33,22 @@ def test_step0_blocks_follow_click_rules_and_outline(app, tmp_path, monkeypatch)
         assert strip.parentWidget().layout().itemAt(strip.parentWidget().layout().count() - 1).widget() is strip
         assert strip.parentWidget() is not None
         assert [b.text() for b in strip.buttons] == ['R1', 'R2', 'R3']
-        assert all(b.isCheckable() and (b.width(), b.height()) == (42, 22) for b in strip.buttons)
+        assert all(not b.isCheckable() and (b.width(), b.height()) == (42, 22) for b in strip.buttons)
         assert not any(b.text() == '×' for b in strip.findChildren(QtWidgets.QPushButton))
-        assert all(b.isChecked() for b in strip.buttons)
-        assert strip.buttons[0].property('roi_current') == '1'
+        assert all(a.text().endswith('Shown') for a in strip.menu_actions)
+        assert not w._active_region_ids
         assert '#61afef' in strip.buttons[0].styleSheet()
         ids = [w._roi_id(r) for r in rois]
         assert w._step0_active_roi_id == ids[0]
         strip.buttons[1].click()
         assert w._step0_active_roi_id == ids[1]
         strip.buttons[1].click()
-        assert w._step0_active_roi_id == ids[2] and ids[1] in w._disabled_region_ids
+        assert w._step0_active_roi_id == ids[1] and not w._active_region_ids
+        assert ids[1] not in w._disabled_region_ids
         strip.buttons[1].click()
-        assert w._step0_active_roi_id == ids[1] and ids[1] not in w._disabled_region_ids
+        assert w._active_region_ids == [ids[1]]
         outline = page.overview._v2_roi_outline
-        assert outline.selected == {"current_roi"}
+        assert outline.selected == {"0"}
         assert outline.items[0]["polygon"] == [[x / page.overview.ds, y / page.overview.ds]
                                                   for x, y in rois[1]["polygon_fullres"]]
         # User ruling 2026-12-18: the viewers draw no ROI outline.
@@ -67,8 +68,9 @@ def test_single_block_can_close_and_reopen(app, tmp_path, monkeypatch):
         w._sync_step0_roi_blocks()
         assert not page._roi_strip.isHidden()
         page._roi_strip.buttons[0].click()
-        assert w._step0_active_roi_id is None
+        assert w._active_region_ids == [w._roi_id(_rois()[0])]
         page._roi_strip.buttons[0].click()
+        assert not w._active_region_ids
         assert w._step0_active_roi_id == w._roi_id(_rois()[0])
     finally:
         w.close()
@@ -100,8 +102,9 @@ def test_step1_blocks_share_selection_and_do_not_commit_parameters(app, tmp_path
         assert w._step0_active_roi_id == w._roi_id(rois[1])
         assert w._test_snapshot["value"] == snapshot
         w._roi_strip.buttons[1].click()
-        assert w._active_roi is rois[2]
-        assert w._roi_id(rois[1]) in w._disabled_region_ids
+        assert w._active_roi is rois[1]
+        assert not w._active_region_ids
+        assert w._roi_id(rois[1]) not in w._disabled_region_ids
         assert not w._roi_strip.menu_actions[1].isChecked()
         assert not w._roi_strip.buttons[1].isChecked()
     finally:
@@ -115,7 +118,7 @@ def test_menu_lists_all_and_caps_inline_buttons(app):
     strip.show()
     app.processEvents()
     assert [b.text() for b in strip.buttons] == [f'R{i}' for i in range(1, 8)]
-    assert [a.text() for a in strip.menu_actions] == [f'R{i+1}  {r["name"]}' for i, r in enumerate(rois)]
+    assert [a.text() for a in strip.menu_actions] == [f'R{i+1}  {r["name"]}    ' + ('Active' if i == 0 else 'Hidden' if i == 1 else 'Shown') for i, r in enumerate(rois)]
     assert strip.buttons[1].toolTip() == rois[1]['name']
     assert not strip.buttons[1].isChecked() and not strip.menu_actions[1].isChecked()
     chosen = []
@@ -192,7 +195,7 @@ def test_dataset_commit_clears_stale_blocks_and_outlines(app, tmp_path, monkeypa
         page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
         w._sync_step0_roi_blocks()
         assert len(page._roi_strip.buttons) == 3
-        assert page.overview._v2_roi_outline.items
+        assert len(page.overview._roi_artists) == 3
         new_slide = tmp_path / 'another.ome.tif'
         tifffile.imwrite(new_slide, np.ones((2, 128, 128), dtype=np.uint16), ome=True, metadata={'axes': 'CYX'})
         page.ome_path = str(new_slide)
@@ -233,8 +236,8 @@ def test_first_save_transfers_switches_and_current_roi(app, tmp_path, monkeypatc
         w._roi_slide_id = ''
         w._sync_step0_roi_blocks()
         bid = w._roi_id(rois[1])
-        page._roi_strip.buttons[1].click()
-        page._roi_strip.buttons[1].click()
+        w._toggle_roi(1, False)
+        page._roi_strip.buttons[2].click()
         assert w._step0_active_roi_id == w._roi_id(rois[2])
         monkeypatch.setattr(page, '_persist_step0_remap_config', lambda: True)
         handoffs, displayed = [], []
@@ -253,7 +256,7 @@ def test_first_save_transfers_switches_and_current_roi(app, tmp_path, monkeypatc
             assert json.load(f)['roi_view']['disabled_region_ids'] == [bid]
         first_handoff = dict(handoffs[-1])
         w._on_step0_complete(dict(first_handoff, opened_workspace=True))
-        assert w._active_roi['name'] == 'A'
+        assert w._active_roi['name'] == 'C'
         assert bid in w._disabled_region_ids
         # Start an empty workspace on the same slide, then save different switches.
         page._roi_context = None
@@ -265,8 +268,7 @@ def test_first_save_transfers_switches_and_current_roi(app, tmp_path, monkeypatc
         page._roi_model.adopt(rois=rois, patches=patches, full_wsi_mode=False)
         w._sync_step0_roi_blocks()
         cid = w._roi_id(rois[2])
-        page._roi_strip.buttons[2].click()
-        page._roi_strip.buttons[2].click()
+        w._toggle_roi(2, False)
         page._save_and_continue()
         second_handoff = dict(handoffs[-1])
         assert first_handoff['roi_dir'] != second_handoff['roi_dir']
@@ -309,12 +311,12 @@ def test_all_closed_clears_navigator_outline_and_reopens(app, tmp_path, monkeypa
         rois = _rois()[:1]
         page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
         w._sync_step0_roi_blocks()
-        assert page.overview._v2_roi_outline.items
+        assert not page.overview._v2_roi_outline.selected
         page._roi_strip.buttons[0].click()
-        assert w._step0_active_roi_id is None
-        assert not page.overview._v2_roi_outline.items
+        assert len(page.overview._v2_roi_outline.selected) == 1
         page._roi_strip.buttons[0].click()
-        assert page.overview._v2_roi_outline.items
+        assert not page.overview._v2_roi_outline.selected
+        assert w._step0_active_roi_id == w._roi_id(rois[0])
     finally:
         w.close()
 

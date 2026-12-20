@@ -29,7 +29,7 @@ def test_strip_controls_and_style(app, rois):
     assert seen == [1]
     strip.buttons[2].click()
     assert seen == [1, 2]
-    assert all(b.isCheckable() for b in strip.buttons)
+    assert all(not b.isCheckable() for b in strip.buttons)
     assert strip.layout().spacing() == STEP1_PATCH_BTN_SPACING
     assert all(b.height() == STEP1_PATCH_BTN_H for b in strip.buttons)
     strip.rebuild(rois[:1], [True], 0)
@@ -38,31 +38,46 @@ def test_strip_controls_and_style(app, rois):
     assert not strip.menu_button.isEnabled()
 
 
-def test_switches_persist_and_follow_order(app, tmp_path, rois):
-    (tmp_path / 'roi_manifest.json').write_text('{}')
-    window = SimpleNamespace(_rois=rois, _active_roi=rois[0], _roi_slide_id='slide',
-                             _disabled_region_ids=set(), step0_output={'roi_dir': str(tmp_path)},
-                             _busy_reason=lambda: None, _refresh_roi_strip=lambda: None)
-    window._roi_id = lambda roi: MainWindow._roi_id(window, roi)
-    window._enabled_rois = lambda: MainWindow._enabled_rois(window)
-    window._rm_roi_dir = lambda: MainWindow._rm_roi_dir(window)
-    window._set_edit_roi = lambda roi: setattr(window, '_active_roi', roi)
-    MainWindow._choose_roi(window, 1)
-    assert window._active_roi is rois[1]
-    MainWindow._toggle_roi(window, 1, False)
-    assert window._active_roi is rois[2]
-    data = json.loads((tmp_path / 'session.json').read_text())
-    assert data['roi_view'] == {'disabled_region_ids': [region_id_of_roi('slide', rois[1])]}
-    window._disabled_region_ids = set(data['roi_view']['disabled_region_ids'] + ['obsolete'])
-    assert window._enabled_rois() == [rois[0], rois[2]]
-    window._rois.append(dict(name='D', bbox_fullres=[80, 90, 0, 10]))
-    assert window._enabled_rois()[-1]['name'] == 'D'
-    window._toggle_roi = lambda index, enabled: MainWindow._toggle_roi(window, index, enabled)
-    MainWindow._choose_roi(window, 1)
-    assert window._active_roi is rois[1]
-    window._busy_reason = lambda: 'running'
-    MainWindow._toggle_roi(window, 0, False)
-    assert window._enabled_rois()[0] is rois[0]
+def test_switches_persist_and_follow_order(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _window
+    import numpy as np
+    import tifffile
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        tifffile.imwrite(w._step0.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={'axes': 'CYX'})
+        for r in rois:
+            y0, y1, x0, x1 = r['bbox_fullres']
+            r['polygon_display'] = r['polygon_fullres'] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        w._step0._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        w._rois = rois
+        workspace = tmp_path / 'roi_workspace'
+        workspace.mkdir()
+        (workspace / 'roi_manifest.json').write_text('{}')
+        w._rm_roi_dir = lambda: str(workspace)
+        w._step0._roi_context = {'roi_dir': str(workspace)}
+        w._sync_step0_roi_blocks()
+        w._choose_roi(1)
+        assert w._active_roi is rois[1]
+        w._toggle_roi(1, False)
+        assert w._active_roi is rois[0]
+        assert w._enabled_rois() == [rois[0], rois[2]]
+        data = json.loads((workspace / 'session.json').read_text())
+        assert data['roi_view']['disabled_region_ids'] == [w._roi_id(rois[1])]
+        assert data['roi_view']['active_region_ids'] == []
+        w._disabled_region_ids = set(data['roi_view']['disabled_region_ids'] + ['obsolete'])
+        assert w._enabled_rois() == [rois[0], rois[2]]
+        new_roi = dict(name='D', bbox_fullres=[80, 90, 0, 10])
+        w._rois = rois + [new_roi]
+        assert w._enabled_rois()[-1] is new_roi
+        w._rois = rois
+        w._disabled_region_ids.discard('obsolete')
+        w._toggle_roi(1, True)
+        assert w._enabled_rois() == rois
+        w._busy_reason = lambda: 'running'
+        w._toggle_roi(0, False)
+        assert w._enabled_rois() == rois
+    finally:
+        w.close()
 
 
 def test_patch_filter_follows_edit_roi(rois):
@@ -88,9 +103,9 @@ def test_all_off_refuses_regions_and_preseg(rois):
     notices = []
     w = SimpleNamespace(_current_step=1, REGIONS_STEP=5, _rois=rois, _active_roi=None,
                         _handoff_ready=lambda *args: 'ready', _go_to_regions=lambda: None,
-                        _regions_refused=notices.append)
+                        _regions_refused=notices.append, _enabled_rois=lambda: [])
     MainWindow._go_to_regions(w)
-    assert 'Enable at least one ROI' in notices[0]
+    assert 'All ROIs are hidden' in notices[0]
     assert MainWindow._preseg_source(w) == (None, None, None)
 
 
@@ -102,7 +117,7 @@ def test_regions_notice_names_editing_roi(rois):
                         _regions_context=lambda: {'workspace_dir': '/synthetic/workspace', 'handoff_path': 'synthetic', 'handoff_sha256': 'hash'},
                         _regions=SimpleNamespace(set_context=contexts.append, say=notices.append),
                         _stack=SimpleNamespace(setCurrentWidget=lambda widget: None),
-                        _set_step_active=lambda step: None)
+                        _set_step_active=lambda step: None, _enabled_rois=lambda: rois)
     MainWindow._go_to_regions(w)
     # no multi-ROI notice line in Regions (user ruling 2026-12-19)
     assert notices == [] and 'regions_roi_notice' not in contexts[0]
@@ -180,16 +195,26 @@ def test_load_plan_refuses_an_id_now_held_by_another_roi(app, tmp_path, monkeypa
         w.close()
 
 
-def test_clicking_current_roi_closes_it(app, rois):
-    window = SimpleNamespace(_rois=rois, _active_roi=rois[1], _roi_slide_id="slide",
-                             _disabled_region_ids=set(), _busy_reason=lambda: None,
-                             _refresh_roi_strip=lambda: None, _rm_roi_dir=lambda: "")
-    window._roi_id = lambda roi: MainWindow._roi_id(window, roi)
-    window._set_edit_roi = lambda roi: setattr(window, "_active_roi", roi)
-    window._toggle_roi = lambda index, enabled: MainWindow._toggle_roi(window, index, enabled)
-    MainWindow._choose_roi(window, 1)
-    assert window._active_roi is rois[2]
-    assert window._roi_id(rois[1]) in window._disabled_region_ids
+def test_clicking_current_roi_closes_it(app, tmp_path, monkeypatch, rois):
+    from test_step1_preseg_run_ui import _window
+    import numpy as np
+    import tifffile
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        tifffile.imwrite(w._step0.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={'axes': 'CYX'})
+        for r in rois:
+            y0, y1, x0, x1 = r['bbox_fullres']
+            r['polygon_display'] = r['polygon_fullres'] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        w._step0._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        w._rois = rois
+        w._sync_step0_roi_blocks()
+        w._choose_roi(1)
+        w._choose_roi(1)
+        assert not w._active_region_ids
+        assert w._active_roi is rois[1]
+        assert w._roi_id(rois[1]) not in w._disabled_region_ids
+    finally:
+        w.close()
 
 
 def test_workspace_draft_does_not_save_editing_roi(app, tmp_path, monkeypatch, rois):
@@ -278,7 +303,7 @@ def test_generate_filters_worker_and_refuses_all_off(app, tmp_path, monkeypatch,
         w._disabled_region_ids = {region_id_of_roi('slide', r) for r in rois}
         w._save()
         assert len(workers) == 1
-        assert any('Enable at least one ROI' in text for text in warnings)
+        assert any('All ROIs are hidden' in text for text in warnings)
     finally:
         w.close()
 
@@ -292,12 +317,12 @@ def test_step2_refuses_all_off_before_input_or_worker(app, monkeypatch, rois):
     page.enabled_rois = lambda rois: []
     page._run()
     assert page._worker is None
-    assert any('Enable at least one ROI' in text for text in warnings)
+    assert any('All ROIs are hidden' in text for text in warnings)
     page.set_rois([])  # an empty input list must not become a whole-slide run
     page.enabled_rois = lambda rois: None
     warnings.clear()
     page._run()
-    assert any('Enable at least one ROI' in text for text in warnings)
+    assert any('All ROIs are hidden' in text for text in warnings)
     page.deleteLater()
 
 

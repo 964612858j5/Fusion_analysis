@@ -478,7 +478,8 @@ def test_enter_regions_reports_first_of_multiple_rois():
         _regions_context=lambda: {"workspace_dir": "workspace", "handoff_path": "handoff", "handoff_sha256": "hash"},
         _stack=types.SimpleNamespace(setCurrentWidget=lambda widget: None),
         _set_step_active=lambda step: None, _regions=page,
-        _rois=[{"name": "A"}, {"name": "B"}], _active_roi={"name": "B"})
+        _rois=[{"name": "A"}, {"name": "B"}], _active_roi={"name": "B"},
+        _enabled_rois=lambda: [{"name": "A"}, {"name": "B"}])
     MainWindow._go_to_regions(window)
     # no multi-ROI notice line in Regions (user ruling 2026-12-19)
     assert messages == []

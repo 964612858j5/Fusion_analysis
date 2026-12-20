@@ -3065,7 +3065,7 @@ class OverviewPanel(QWidget):
         """Return the stored current-view rect (y0,y1,x0,x1) full-image px, or None."""
         return self._current_view_full
 
-    def set_rois_and_patches(self, rois, patches, full_wsi_mode=False):
+    def set_rois_and_patches(self, rois, patches, full_wsi_mode=False, hidden_indices=()):
         """Replace ROI/patch model and redraw using the Step0 patch machinery."""
         self.full_wsi_mode = bool(full_wsi_mode)
         for arts in self._roi_artists:
@@ -3090,11 +3090,12 @@ class OverviewPanel(QWidget):
             if pts:
                 pts_c = list(pts) + [pts[0]]
                 color = roi.get("color", ROI_COLORS[idx % len(ROI_COLORS)])
+                hidden = idx in hidden_indices
                 poly_item = pg.PlotDataItem(
                     [p[0] for p in pts_c], [p[1] for p in pts_c],
-                    pen=pg.mkPen(color, width=2),
-                    fillLevel=0,
-                    brush=pg.mkBrush(color + "33"),
+                    pen=pg.mkPen(color, width=2, style=Qt.DashLine if hidden else Qt.SolidLine),
+                    fillLevel=None if hidden else 0,
+                    brush=None if hidden else pg.mkBrush(color + "33"),
                 )
                 cx = np.mean([p[0] for p in pts])
                 cy = np.mean([p[1] for p in pts])

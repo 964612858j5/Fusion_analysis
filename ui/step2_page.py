@@ -3177,7 +3177,7 @@ class Step2Page(QWidget):
             laps.append(now)
         run_rois = (self.enabled_rois(self._rois) if callable(self.enabled_rois) else self._rois)
         if run_rois is None or (self._rois and not run_rois):
-            QMessageBox.warning(self, "Step2", "Enable at least one ROI before running.")
+            QMessageBox.warning(self, "Step2", "All ROIs are hidden")
             return
         self._box_cancel()                      # a box still being dragged changes nothing
         if not self._zarr_path or not os.path.exists(self._zarr_path):

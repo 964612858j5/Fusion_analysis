@@ -11,6 +11,7 @@
 - **I1–I5**：按第六节推荐。
 - **Neon 的条件**：本文件写入仓库；B0 先于 B1；B4 的“显示 ROI 以外区域”开关先出样图并经用户确认；开放覆盖保存的局部失效前必须完成 B8；P7b 先做原型；B4c（Python GPU）单独验收。
 - 每块需要用户单独启动。提交和推送分别取得授权。
+- **B1 补充裁定（2026-12-20）**：按钮不写作用范围；单击、Shift、菜单选 ROI 时视野不动，双击像点 Patch 块一样落到该 ROI；Step0 提示改为 `Activate an ROI first.`；Tissue Navigator 中 Hidden ROI 画虚线轮廓、不填充。
 
 ---
 
@@ -621,7 +622,7 @@ Step2 继续根据每个 ROI 的正式 Regions 内容选择已有分析方式。
 - Step0.5、1、2、3：ROI 以外的组织**默认不显示**，另设一个开关按钮，打开后显示为定位背景（用户 2026-12-20 裁定；按钮位置和名称在样图阶段确定）。
 - ROI 块的三种样式（Shown 用颜色填满；Active 加粗边框；Hidden 用虚线加删除线）已通过样图确认。
 - 0 个或 1 个 ROI 时，ROI 块也显示；0 个 ROI 时显示 “Full slide”。
-- 按钮上写明作用范围，例如 `Auto · R2`、`Generate · 3 ROIs`、`Generate · Full Slide`。
+- ~~按钮上写明作用范围~~：用户 2026-12-20 裁定取消，任何按钮都不写作用范围。
 - 一个组织芯跨在两个 ROI 上时，由人工确认归属；确认之前，这个芯不能编号，也不能参加运行。
 - Step4 里缺少已选用的结果时，阻止量化，不会自动替你选。
 
@@ -699,7 +700,7 @@ Step2 继续根据每个 ROI 的正式 Regions 内容选择已有分析方式。
 - 零 ROI 显示 Full slide。
 - 状态跨 Step 保持、重新打开恢复。
 - 取消 Step1 删除 ROI 的权限。
-- 范围按钮文字与全隐藏提示。
+- 全隐藏提示 `All ROIs are hidden`（范围按钮文字已由用户取消）。
 
 **不包含**：Find 写入、Viewer 多来源读取、校正配置格式、科学计算。
 
@@ -843,7 +844,7 @@ UI 接入另外限定在 MW `_build_ui/_build_step3_page`、`ui/regions/page.py:
 | `ui/step0/window_tables.py` | `put`、`window_of`，仅在现有接口不足时 |
 | MW | `_display_mapping`、`_display_window_for`、`_set_intensity_editing_enabled` |
 
-**允许的可见变化**：Mixed、统一改值、合并直方图和 Auto、逐区 Reset、Intensity Apply to、作用范围文字。
+**允许的可见变化**：Mixed、统一改值、合并直方图和 Auto、逐区 Reset、Intensity Apply to。
 
 **不包含**：Viewer 读取、scheduler、校正、Generate。
 

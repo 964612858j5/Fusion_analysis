@@ -4372,7 +4372,7 @@ class Step0Page(QWidget):
         if panel is not None:
             panel.setTitle(title)
             panel.setEnabled(key is not None and self.display.intensity_policy()["editable"])
-            panel.setToolTip("Open an ROI first." if key is None else "")
+            panel.setToolTip("Activate an ROI first." if key is None else "")
         win = self.display.intensity_window()
         if win is not None:
             win.setWindowTitle(title)
@@ -4408,7 +4408,7 @@ class Step0Page(QWidget):
         if wb is None:
             return
         if self.intensity_roi_key() is None:
-            wb._roi_samples_hint.setText("Open an ROI first.")
+            wb._roi_samples_hint.setText("Activate an ROI first.")
             wb._roi_samples_hint.show()
             return
         if self.intensity_roi_key() == "full_wsi":
@@ -5590,7 +5590,7 @@ class Step0Page(QWidget):
         panel = getattr(getattr(self, "_cond_workbench", None), "_inspector", None)
         if panel is not None and self.intensity_roi_key() is None:
             panel.setEnabled(False)
-            panel.setToolTip("Open an ROI first.")
+            panel.setToolTip("Activate an ROI first.")
 
     def display_mapping_draft(self):
         """The Min/Max/Gamma the user is looking at RIGHT NOW.

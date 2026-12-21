@@ -1558,12 +1558,7 @@ class Step0Page(QWidget):
         row = QHBoxLayout()
         row.addWidget(self._view_toolbar)
         from ..roi_strip import RoiStrip
-        self._roi_strip = RoiStrip(self, apply_button=True)
-        self._apply_roi_menu = QtWidgets.QMenu(self._roi_strip.apply_button)
-        self._apply_roi_menu.addAction("All ROIs", self._apply_windows_all_rois)
-        self._apply_roi_menu.addAction("Choose ROIs…", self._choose_apply_windows_rois)
-        self._roi_strip.apply_button.setMenu(self._apply_roi_menu)
-        self._roi_strip.apply_button.setEnabled(False)
+        self._roi_strip = RoiStrip(self)
         row.addWidget(self._roi_strip, 1)
         frame.tool_row(self._view_box.layout(), row)
         frame.bottom_layout.addWidget(self._decision_box)
@@ -4327,46 +4322,21 @@ class Step0Page(QWidget):
 
     def set_intensity_roi(self, key, roi=None, index=None):
         old = getattr(self, "_intensity_roi_id", "full_wsi")
-        records = getattr(self, "_roi_window_records", None)
-        if records is None:
-            records = self._roi_window_records = {}
         if old != key:
-            if old is not None:
-                current = self._records(SHARED_TABLE)
-                records[old] = {"params": window_tables.export(current),
-                                "user_adjusted": set(current["user_adjusted"])}
             self._intensity_roi_id = key
             self._intensity_roi = roi
             self._auto_window_cache.clear()
-            saved = records.get(key, {})
             wb = getattr(self, "_cond_workbench", None)
             if wb is not None:
                 for name in list(wb._raw):
                     wb._raw[name] = self._workbench_pixels_async(name)
                 wb._raw_range.clear()
-            if key is not None:
-                params = dict(saved.get("params", {}))
-                current = self._records(SHARED_TABLE)
-                channels = set(self._conditioning_channels()) | set(params)
-                channels.update(ch for ch, _nucleus in self.display.state.mappings())
-                for ch in channels:
-                    if ch in params:
-                        continue
-                    held = window_tables.get(current, ch)
-                    if held is not None and ch not in current["user_adjusted"]:
-                        params[ch] = dict(held)
-                        continue
-                    lo, hi, real = self._seed_display_mapping(ch, strict=True, fetch=False)
-                    if real:
-                        params[ch] = window_tables.window_params(lo, hi, 1.0, auto=True)
-                self._install_windows(SHARED_TABLE, params,
-                                      user=saved.get("user_adjusted", set()), replace=True)
-            if wb is not None and key is not None:
-                self._restore_editor_windows(seed_missing=key is not None)
+                if key is not None:
+                    self._restore_editor_windows()
             self._update_roi_sample_hint()
         else:
             self._intensity_roi_id, self._intensity_roi = key, roi
-        title = "Intensity" if roi is None else f"Intensity — R{index + 1} {roi.get('name', '')}"
+        title = "Intensity" if roi is None else f"Intensity — Shared · R{index + 1} {roi.get('name', '')}"
         wb = getattr(self, "_cond_workbench", None)
         panel = getattr(wb, "_inspector", None)
         if panel is not None:
@@ -4385,9 +4355,6 @@ class Step0Page(QWidget):
         wb = self._cond_workbench
         ch = wb.active_channel()
         if not ch or self.intensity_roi_key() is None:
-            return
-        if self.intensity_roi_key() == "full_wsi":
-            wb._on_reset()
             return
         lo, hi, real = self._seed_display_mapping(ch, strict=True)
         if not real:
@@ -5211,13 +5178,12 @@ class Step0Page(QWidget):
             self._apply_windows_to_rois([rid for rid, box in choices if box.isChecked()])
 
     def _step0_roi_save_config(self, wb, blocking=False):
-        self._snapshot_roi_windows()
         cfg = self._step0_save_config(wb)
         cfg.pop("channels", None)
         cfg["rois"] = {}
         missing = []
+        record = self._records(SHARED_TABLE)
         for rid, roi in self._intensity_save_rois():
-            record = self._roi_window_records.get(rid, {})
             channels = {ch: dict(p) for ch, p in record.get("params", {}).items()
                         if ch in record.get("user_adjusted", ()) or not self._is_stored_placeholder(p)}
             for ch in self._conditioning_channels():
@@ -9772,7 +9738,7 @@ class Step0Page(QWidget):
             return (row.state_slot.property("state") if row else None) or "unchanged"
         records = self._records(SHARED_TABLE)
         params = window_tables.get(records, ch)
-        saved = getattr(self, "_saved_roi_windows", {}).get(key, {}).get(ch)
+        saved = next(iter(getattr(self, "_saved_roi_windows", {}).values()), {}).get(ch)
         current_changed = ch in records["user_adjusted"]
         # Loading existing windows does not populate user_adjusted. The auto
         # flag and non-default gamma identify restored manual windows without
@@ -12382,7 +12348,8 @@ class Step0Page(QWidget):
             record["params"].update(entry.get("params") or {})
             record["user_adjusted"].update(entry.get("user_adjusted") or ())
         self._roi_window_records = records
-        active = records.get(self.intensity_roi_key(), {})
+        active = next((records[rid] for rid in drafts if rid in records),
+                      next(iter(records.values()), {}))
         self._remerge_draft_on_accept = None
         self._shared_pending = (active.get("params", {}), active.get("user_adjusted", set()))
         self._apply_workspace_intensity()
@@ -12390,13 +12357,11 @@ class Step0Page(QWidget):
         self._refresh_all_channel_states()
 
     def _put_shared_windows_draft(self, sess, records, run):
-        self._snapshot_roi_windows()
-        valid = {rid for rid, _ in self._intensity_save_rois()}
         return run_store.put_draft(sess, "shared_windows", {
             "edited_against": {"correct_run": run}, "unified": True,
-            "rois": {rid: {"params": window_tables.export(rec, keys=self._INTENSITY_KEYS),
-                           "user_adjusted": sorted(rec["user_adjusted"])}
-                     for rid, rec in self._roi_window_records.items() if rid in valid}})
+            "rois": {rid: {"params": window_tables.export(records, keys=self._INTENSITY_KEYS),
+                           "user_adjusted": sorted(records["user_adjusted"])}
+                     for rid, _ in self._intensity_save_rois()}})
 
     def rm_save_shared_windows(self, failures=None, migration_only=False):
         """Persist the unified draft and remove the old active field atomically."""
@@ -12947,16 +12912,11 @@ class Step0Page(QWidget):
         return changed
 
     def _show_step0_saved(self, decisions):
-        self._snapshot_roi_windows()
-        adjusted = []
-        for rid, roi in self._intensity_save_rois():
-            channels = sorted(self._roi_window_records.get(rid, {}).get("user_adjusted", ()))
-            if channels:
-                adjusted.append(f"{roi.get('name', '') if roi else 'Full slide'} {', '.join(channels)}")
+        adjusted = sorted(self._records(SHARED_TABLE)["user_adjusted"])
         region = "Full slide" if self._is_full_wsi_mode() else f"ROIs: {len(self.rois)}"
         lines = ["Saved!", region]
         if adjusted:
-            lines.append("remap: " + "; ".join(adjusted))
+            lines.append("remap: " + ", ".join(adjusted))
         for label, channels in (
                                 ("tophat", sorted(ch for ch, method in (decisions or {}).items() if method == "tophat")),
                                 ("cucim", sorted(ch for ch, method in (decisions or {}).items() if method == "cucim"))):
@@ -13708,7 +13668,7 @@ class Step0Page(QWidget):
             saved_rois = load_channel_remap_config(self._step0_conditioning_config_path()).get("rois") or {}
         except (OSError, ValueError):
             saved_rois = {}
-        self._saved_roi_windows = self._saved_window_snapshot(saved_rois, getattr(self, "_roi_window_records", {}))
+        self._saved_roi_windows = self._saved_window_snapshot(saved_rois, {rid: self._records(SHARED_TABLE) for rid in saved_rois})
         self._refresh_all_channel_states()
         self._show_decision_status(self.current_channel)
         self.step0_complete.emit(

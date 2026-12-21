@@ -75,12 +75,12 @@ def test_roi_selection_updates_intensity_title_and_all_closed(tmp_path, monkeypa
         w._sync_step0_roi_blocks()
         panel = page.intensity_panel_widget()
         win = page.display.ensure_intensity()
-        assert panel.title() == "Intensity — R1 A"
-        assert not page._roi_strip.apply_button.isEnabled()
+        assert panel.title() == "Intensity — Shared · R1 A"
+        assert page._roi_strip.apply_button is None
         assert win.windowTitle() == panel.title()
         page._roi_strip.buttons[0].click()
         assert not panel.isEnabled()
-        assert not page._roi_strip.apply_button.isEnabled()
+        assert page._roi_strip.apply_button is None
         assert not page._cond_workbench._sp_min.isEnabled()
         assert not page._cond_workbench._btn_auto.isEnabled()
         assert not page._cond_workbench._btn_reset.isEnabled()
@@ -114,7 +114,7 @@ def test_two_roi_controls_use_local_pixels_and_keep_edits(tmp_path, monkeypatch)
         page._rebuild_channel_list()
         page._roi_model.adopt(rois=_rois()[:2], patches=[], full_wsi_mode=False)
         w._sync_step0_roi_blocks()
-        assert page._roi_strip.apply_button.isEnabled()
+        assert page._roi_strip.apply_button is None
         page.current_channel = "CD3"
         w._display.show_intensity("CD3")
         wb = page._cond_workbench
@@ -133,6 +133,7 @@ def test_two_roi_controls_use_local_pixels_and_keep_edits(tmp_path, monkeypatch)
         page._roi_strip.buttons[1].click()
         app.processEvents()
         assert wb._histogram._data_range == pytest.approx((300, 408))
+        assert (wb._sp_min.value(), wb._sp_max.value(), wb._sp_gamma.value()) == pytest.approx((20, 110, 1.4))
         wb._btn_auto.click()
         assert wb._sp_min.value() >= 300
         wb._btn_reset.click()
@@ -141,9 +142,9 @@ def test_two_roi_controls_use_local_pixels_and_keep_edits(tmp_path, monkeypatch)
         wb._sp_min.setValue(310)
         wb._sp_gamma.setValue(0.7)
         page._roi_strip.buttons[0].click()
-        assert wb._sp_min.value() == pytest.approx(20)
-        assert wb._sp_max.value() == pytest.approx(110)
-        assert wb._sp_gamma.value() == pytest.approx(1.4)
+        assert wb._sp_min.value() == pytest.approx(310)
+        assert wb._sp_max.value() == pytest.approx(seed_display_range(image)[1], abs=0.05)
+        assert wb._sp_gamma.value() == pytest.approx(0.7)
         page._roi_strip.buttons[1].click()
         assert wb._sp_min.value() == pytest.approx(310)
         assert wb._sp_gamma.value() == pytest.approx(0.7)
@@ -310,6 +311,7 @@ def test_first_save_handoff_keeps_the_current_roi_window(tmp_path, monkeypatch):
         expected = (wb._sp_min.value(), wb._sp_max.value(), wb._sp_gamma.value())
         page._roi_strip.buttons[0].click()
         wb._sp_min.setValue(20)
+        expected = (wb._sp_min.value(), wb._sp_max.value(), wb._sp_gamma.value())
         page._roi_strip.buttons[1].click()
         assert (wb._sp_min.value(), wb._sp_max.value(), wb._sp_gamma.value()) == pytest.approx(expected)
         page._btn_continue.click()
@@ -318,10 +320,11 @@ def test_first_save_handoff_keeps_the_current_roi_window(tmp_path, monkeypatch):
         assert set(saved["rois"]) == {w._roi_id(roi) for roi in rois}
         from block01.core.display_mapping import seed_display_range
         slide_window = seed_display_range(np.arange(1001 * 999, dtype=np.float32).reshape(1001, 999))
-        for ch in ("DAPI", "CD3", "CD8"):
+        for ch in ("CD8",):
             params = saved["rois"][w._roi_id(rois[2])]["channels"][ch]
             assert (params["min"], params["max"]) == pytest.approx(slide_window)
-        assert any("remap: A CD3; B CD3" in str(message) for message in notices)
+        assert all(saved["rois"][w._roi_id(roi)]["channels"]["CD3"]["min"] == pytest.approx(expected[0]) for roi in rois)
+        assert any("remap: CD3, DAPI" in str(message) for message in notices)
         r2_saved = saved["rois"][w._roi_id(rois[1])]
         assert r2_saved["channels"]["CD3"]["min"] == pytest.approx(expected[0])
         assert r2_saved["channels"]["CD3"]["calibration_source_identity"]["roi_bbox_fullres"] == rois[1]["bbox_fullres"]
@@ -338,7 +341,7 @@ def test_first_save_handoff_keeps_the_current_roi_window(tmp_path, monkeypatch):
         session = run_store.load_session(page._roi_context["roi_dir"])
         drafts = session["drafts"]["shared_windows"]["rois"]
         assert drafts[w._roi_id(rois[0])]["params"]["CD3"]["min"] == 25
-        assert drafts[w._roi_id(rois[1])]["params"]["CD3"]["min"] == 120
+        assert drafts[w._roi_id(rois[1])]["params"]["CD3"]["min"] == 25
         drafts[w._roi_id(rois[1])]["params"].pop("DAPI", None)
         drafts[w._roi_id(rois[1])]["user_adjusted"] = [
             ch for ch in drafts[w._roi_id(rois[1])]["user_adjusted"] if ch != "DAPI"]
@@ -363,23 +366,17 @@ def test_first_save_handoff_keeps_the_current_roi_window(tmp_path, monkeypatch):
         session = run_store.load_session(page._roi_context["roi_dir"])
         restored = session["drafts"]["shared_windows"]["rois"][w._roi_id(rois[1])]
         assert restored["params"]["DAPI"]["min"] == pytest.approx(3)
-        assert restored["params"]["CD3"]["min"] == pytest.approx(120)
-        assert restored["params"]["CD8"]["min"] == pytest.approx(7)
+        assert restored["params"]["CD3"]["min"] == pytest.approx(25)
+        assert restored["params"]["CD8"]["min"] == pytest.approx(9)
         assert session["drafts"]["shared_windows"]["rois"][w._roi_id(rois[0])]["params"]["CD8"]["min"] == pytest.approx(9)
         page._roi_strip.buttons[0].click() if w._step0_active_roi_id != w._roi_id(rois[0]) else None
         assert wb._sp_min.value() == pytest.approx(25)
         page._roi_strip.buttons[1].click()
-        assert wb._sp_min.value() == pytest.approx(120)
+        assert wb._sp_min.value() == pytest.approx(25)
         page._btn_save_menu.menu().actions()[0].trigger()
         copied = load_channel_remap_config(page._step0_conditioning_config_path())
         assert copied["rois"][w._roi_id(rois[0])]["channels"]["CD3"]["min"] == 25
-        assert copied["rois"][w._roi_id(rois[1])]["channels"]["CD3"]["min"] == 120
-        page._roi_strip.buttons[0].click()
-        page._apply_roi_menu.actions()[0].trigger()
-        session = run_store.load_session(page._roi_context["roi_dir"])
-        applied = session["drafts"]["shared_windows"]["rois"][w._roi_id(rois[1])]
-        assert applied["params"]["CD3"]["min"] == 25
-        assert "CD3" in applied["user_adjusted"]
+        assert copied["rois"][w._roi_id(rois[1])]["channels"]["CD3"]["min"] == 25
     finally:
         w.close()
 
@@ -419,7 +416,7 @@ def test_deleting_current_roi_restores_the_next_roi_window(tmp_path, monkeypatch
         page._btn_del_roi.click()
         assert w._step0_active_roi_id == w._roi_id(rois[0])
         assert len(page._roi_model.rois) == 1
-        assert wb._sp_min.value() != 5001
+        assert wb._sp_min.value() == 5001
     finally:
         w.close()
 
@@ -457,25 +454,16 @@ def test_apply_all_and_choose_roi_windows(tmp_path, monkeypatch):
         wb._sp_max.setValue(900)
         wb._sp_min.setValue(50)
         wb.set_active_channel("CD3")
-        page._apply_roi_menu.actions()[0].trigger()
-        assert page._roi_window_records[w._roi_id(rois[1])]["params"]["CD3"]["min"] == pytest.approx(30)
-        assert page._roi_window_records[w._roi_id(rois[1])]["params"]["DAPI"]["min"] == pytest.approx(50)
-        page._roi_strip.buttons[1].click()
-        assert wb._sp_min.value() == pytest.approx(30)
-        assert wb._sp_gamma.value() == pytest.approx(1.4)
+        assert page._roi_strip.apply_button is None
+        for i in (1, 2, 0):
+            page._roi_strip.buttons[i].click()
+            assert wb._sp_min.value() == pytest.approx(30)
+            assert wb._sp_gamma.value() == pytest.approx(1.4)
         wb._sp_min.setValue(40)
-        def choose():
-            dlg = app.activeModalWidget()
-            assert "Apply B settings to" in dlg.windowTitle()
-            boxes = dlg.findChildren(QtWidgets.QCheckBox)
-            boxes[0].setChecked(True)
-            dlg.accept()
-        QtCore.QTimer.singleShot(0, choose)
-        page._apply_roi_menu.actions()[1].trigger()
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.buttons[1].click()
         assert wb._sp_min.value() == pytest.approx(40)
-        page._roi_strip.buttons[2].click()
-        assert wb._sp_min.value() == pytest.approx(30)
+        wb.set_active_channel("DAPI")
+        assert wb._sp_min.value() == pytest.approx(50)
     finally:
         w.close()
 
@@ -534,7 +522,7 @@ def test_deleted_roi_redrawn_in_same_place_does_not_restore_window_or_draft(tmp_
         draw(panel, [(x + .5, y + .5) for x, y in roi["polygon_display"]])
         assert len(page._roi_model.rois) == 1
         assert w._roi_id(page._roi_model.rois[0]) == old_id
-        assert wb._sp_min.value() != 5001
+        assert wb._sp_min.value() == 5001
         assert old_id not in run_store.load_session(str(ws))["drafts"]["shared_windows"]["rois"]
     finally:
         w.close()
@@ -584,10 +572,9 @@ def test_switch_to_unsampled_roi_then_apply_and_save_reports_missing_pixels(tmp_
         page._roi_strip.buttons[1].click()
         assert wb._raw.get("CD3") is None
         from block01.core.display_mapping import seed_display_range
-        assert page.display.state.mapping("CD3") == pytest.approx((*seed_display_range(np.arange(256, dtype=np.float32).reshape(16, 16)), 1.0))
+        assert page.display.state.mapping("CD3") == pytest.approx((10, 100, 1.0))
         assert not wb._btn_auto.isEnabled()
         page._roi_strip.buttons[0].click()
-        page._apply_roi_menu.actions()[0].trigger()
         assert page._persist_step0_remap_config()
         assert not warnings
     finally:
@@ -663,7 +650,6 @@ def test_save_button_reports_an_unsampled_applied_roi(tmp_path, monkeypatch):
         page._rebuild_channel_list()
         w._display.show_intensity("CD3")
         page._cond_workbench.set_active_channel("CD3")
-        page._apply_roi_menu.actions()[0].trigger()
         page._btn_continue.click()
         assert not warnings
         assert w.step0_done
@@ -703,7 +689,7 @@ def test_unadjusted_roi_windows_share_slide_seed_and_closed_keeps_display(tmp_pa
         wb._sp_min.setValue(100)
         edited = w._display.state.mapping("CD3")
         page._roi_strip.buttons[0].click()
-        assert w._display.state.mapping("CD3") == first["CD3"]
+        assert w._display.state.mapping("CD3") == edited
         page._roi_strip.buttons[1].click()
         assert w._display.state.mapping("CD3") == edited
         wb._btn_reset.click()
@@ -764,7 +750,7 @@ def test_roi_switch_before_opening_intensity_keeps_all_seeded_windows(tmp_path, 
         wb._sp_min.setValue(100)
         edited = snapshot()[('CD3', False)]
         page._roi_strip.buttons[1].click()
-        assert snapshot() == expected
+        assert snapshot()[('CD3', False)] == edited
         page._roi_strip.buttons[0].click()
         assert snapshot()[('CD3', False)] == edited
         assert snapshot()[('DAPI', True)] == expected[('DAPI', True)]

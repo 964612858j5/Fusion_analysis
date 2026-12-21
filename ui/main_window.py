@@ -4731,19 +4731,13 @@ class MainWindow(QMainWindow):
         run = run_store.rel(project, os.path.dirname(corrected)) if project and corrected else None
         remerge_draft = page._remerge_draft_on_accept
         if self.step0_output.get("opened_workspace") and remerge_draft is not None:
-            page._snapshot_roi_windows()
-            edits = {rid: {ch: dict(record["params"][ch])
-                           for ch in record["user_adjusted"] if ch in record["params"]}
-                     for rid, record in page._roi_window_records.items()}
+            current = page._records(display_identity.SHARED_TABLE)
+            edits = {ch: dict(params) for ch, params in current["params"].items()}
+            adjusted = set(current["user_adjusted"])
             page._restore_workspace_windows(ws, remerge_draft)
-            for rid, channels in edits.items():
-                record = page._roi_window_records.setdefault(
-                    rid, {"params": {}, "user_adjusted": set()})
-                record["params"].update(channels)
-                record["user_adjusted"].update(channels)
-            active = page._roi_window_records.get(page.intensity_roi_key(), {})
-            page._install_windows(display_identity.SHARED_TABLE, active.get("params", {}),
-                                  user=active.get("user_adjusted", set()), replace=True)
+            page._records(display_identity.SHARED_TABLE)["user_adjusted"].difference_update(edits)
+            page._install_windows(display_identity.SHARED_TABLE, edits,
+                                  user=adjusted, replace=False)
             page._restore_editor_windows(seed_missing=page.intensity_roi_key() is not None)
         page._remerge_draft_on_accept = None
         page._windows_workspace = (ws, run) if ws and run else None
@@ -8460,11 +8454,8 @@ class MainWindow(QMainWindow):
         roi = rois[ids.index(current)] if current in ids else None
         key = current if rois else "full_wsi"
         page.set_intensity_roi(key, roi, ids.index(current) if roi is not None else None)
-        for stale in set(getattr(page, "_roi_window_records", {})) - set(ids) - {"full_wsi"}:
-            page._roi_window_records.pop(stale, None)
         page._roi_strip.rebuild(rois, [rid not in self._disabled_region_ids for rid in ids],
                                 ids.index(current) if current in ids else -1)
-        page._roi_strip.apply_button.setEnabled(len(rois) >= 2 and current is not None)
         self._refresh_roi_lock()
         self._refresh_roi_outlines()
 
@@ -10784,8 +10775,25 @@ class MainWindow(QMainWindow):
         if not isinstance(saved, dict):
             return []
         now = self._fusion_component_identity(snapshot.get("fusion_config"))
-        return sorted(ch for ch in set(saved) | set(now)
-                      if list(saved.get(ch) or []) != list(now.get(ch) or []))
+        _key, _source, manifest = self._preseg_source()
+        zpath = self._corrected_zarr_path or (manifest or {}).get("corrected_zarr_path") or ""
+        changed = []
+        for ch in set(saved) | set(now):
+            previous = list(saved.get(ch) or [])
+            current = list(now.get(ch) or [])
+            if previous == current:
+                continue
+            if (len(previous) == 2 and len(current) == 2
+                    and previous[0] == current[0] and previous[1]):
+                identities = {
+                    str((preseg_run.product_meta(open_corrected_channel_array(
+                        zpath, ch, roi.get("name"))) or {}).get("source_identity") or "")
+                    for roi in (self._rois or []) if roi.get("name")
+                }
+                if previous[1] in identities:
+                    continue
+            changed.append(ch)
+        return sorted(changed)
 
     def _rm_check_settings_binding(self):
         """Block RM option C, inside a session (acceptance 2026-10-04): a
@@ -11885,10 +11893,8 @@ class MainWindow(QMainWindow):
                 if expected_hash and actual_hash != expected_hash:
                     print(f"[Step1] remap hash mismatch for handoff: expected={expected_hash} actual={actual_hash}")
                     return {}, ""
-                roi = self._active_roi or {}
-                full = (roi.get("type") or roi.get("analysis_region_type")) == "full_wsi"
-                rid = self._roi_id(roi) if roi and not full else "full_wsi"
-                chans = ((cfg.get("rois") or {}).get(rid) or {}).get("channels") or {}
+                first = next(iter((cfg.get("rois") or {}).values()), {})
+                chans = first.get("channels") or {}
                 params = {str(n): dict(pr) for n, pr in chans.items()}
                 return self._without_remap_placeholders(params), declared
             except Exception as exc:

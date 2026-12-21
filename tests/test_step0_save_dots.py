@@ -142,7 +142,7 @@ def test_saved_window_reset_and_closing_rois(tmp_path, monkeypatch):
             app.processEvents()
             assert row.state_slot.palette().color(QtGui.QPalette.WindowText).name() == color
         page._roi_strip.buttons[1].click()
-        assert row.state_slot.property("state") == "unchanged"
+        assert row.state_slot.property("state") == "saved"
         page._roi_strip.buttons[0].click()
         assert row.state_slot.property("state") == "saved"
         saved_min = wb._sp_min.value()

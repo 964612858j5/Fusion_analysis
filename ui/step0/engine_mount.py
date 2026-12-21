@@ -393,7 +393,7 @@ class Step0EngineMount(QtCore.QObject):
         sockets = notice_pair()
         try:
             core = fvc.ViewerCore(self._raw_manifest, config, None, sockets[1].fileno(),
-                                  bool(tile_trace.ON), sources)
+                                  bool(tile_trace.ON), sources, identity == RAW_CORE and self.group is None)
         except CORE_ERRORS as exc:                            # noqa: BLE001
             for end in sockets:
                 end.close()
@@ -866,7 +866,40 @@ class Step0EngineMount(QtCore.QObject):
                 self._push_display(slot)
         self.host.request_frame()
 
-    def _push_display(self, slot):
+    def _regional_rows(self, rows):
+        """Translate the Step0 raw display input to API 2 rows."""
+        from ..step1_display_types import sanitize_roi_polygon
+        spec = getattr(self.controller, "_display_regions", None)
+        if getattr(self, "group", None) is not None or spec is None or spec[0] is None or self.controller.method is not None:
+            return None
+        regions, outside_roi, outside_mappings = spec
+        names = {int(index): name for name, index in self._index.items()}
+        def mapped(mappings):
+            result = []
+            for row in rows:
+                window = mappings.get(names.get(int(row[0])))
+                if window is not None:
+                    result.append((row[0], *(float(v) for v in window), *row[4:]))
+            return result
+        result = []
+        for rid, polygon, bbox, visible, mappings in regions:
+            y0, y1, x0, x1 = bbox
+            polygon, _error = sanitize_roi_polygon(polygon, (x0, x1, y0, y1))
+            result.append((rid, bbox, polygon, visible, mapped(dict(mappings)) if visible else []))
+        return (result, bool(outside_roi), mapped(outside_mappings) if outside_roi else [])
+
+    def _push_display_for_paint(self, slot, trial):
+        spec = getattr(self.controller, "_display_regions", None)
+        if (trial and getattr(self.controller, "_marker_visible", True)
+                and ((slot.pending in self._index.values() and self.controller.method is not None)
+                     or (self._index.get(self.controller.channel) != slot.pending
+                         and (slot.pending in self._index.values()
+                              or (self.controller.method is None and spec and spec[0] is not None))))):
+            return False
+        self._push_display(slot, trial=trial)
+        return True
+
+    def _push_display(self, slot, trial=False):
         """`slot`'s rows. No switch: the picture's rows as they read now
         (and they are what the picture shows). A switch being prepared: the
         rows the old picture was published with, unchanged, plus every row
@@ -894,12 +927,30 @@ class Step0EngineMount(QtCore.QObject):
             yield_ = [c for c in old_ch if c not in final_ch]
             if slot.switch is not None:
                 slot.switch = (tuple(promote), tuple(yield_), slot.switch[2])
+        regional = self._regional_rows(final) if slot.identity == RAW_CORE else None
+        if switching:
+            if trial:
+                # A regional target: API 2 also filters preparing rows inside
+                # regions/outside. A non-regional target (a correction
+                # preview): the trial is drawn without the old regions,
+                # which would leave its preparing rows out (a blank frame).
+                if regional is not None:
+                    preparing = [c for c in preparing if c not in promote]
+            else:
+                regional = getattr(slot, "shown_regions", None)
+        else:
+            slot.shown_regions = regional
         gains = self._gains_for(slot)
-        key = (tuple(rows), tuple(preparing), tuple(sorted((k, tuple(v)) for k, v in gains.items())),
+        key = (regional, tuple(rows), tuple(preparing), tuple(sorted((k, tuple(v)) for k, v in gains.items())),
                bool(self.host.smooth))
         if self._rows_sent.get(id(slot.core)) != key:
             self._rows_sent[id(slot.core)] = key
-            slot.core.set_display(rows, bool(self.host.smooth), False, preparing, gains)
+            if regional is None:
+                slot.core.set_display(rows, bool(self.host.smooth), False, preparing, gains)
+            else:
+                regions, outside_roi, outside_rows = regional
+                slot.core.set_display(rows, bool(self.host.smooth), False, preparing, gains,
+                                      regions=regions, outside_roi=outside_roi, outside_rows=outside_rows)
         return promote, yield_
 
     def _cannot_draw(self, core) -> str:

@@ -666,6 +666,9 @@ class Step0ExploreTab(QtWidgets.QWidget):
             traceback.print_exc()
             return
         self._stack = stack
+        refresh = getattr(self._page, "_refresh_raw_display", None)
+        if refresh is not None:
+            refresh(stack=stack)
         # The overview is read OFF the GUI thread now (§12): a read that
         # fails is the build failure it used to be, reported the same way.
         # the read the build is waiting on (none when the record was resident
@@ -790,6 +793,9 @@ class Step0ExploreTab(QtWidgets.QWidget):
                                    host=controller)
         if viewport_l0 is not None:
             controller.jump_to(*(int(v) for v in viewport_l0))
+        refresh = getattr(self._page, "_refresh_raw_display", None)
+        if refresh is not None:
+            refresh(stack=self._stack)
         if self._engine is not None:
             self._engine.sync()
         # The channel or the parameters may just have moved, and the specs

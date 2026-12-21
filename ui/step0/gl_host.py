@@ -1117,6 +1117,14 @@ class Step0GlHost(QtWidgets.QOpenGLWidget):
         slot.fbo = fbo
         if pump and slot.adapter is not None:
             slot.adapter.pump()
+        from .engine_mount import RAW_CORE
+        if panel is self.full and slot.switch is not None and slot.identity == RAW_CORE:
+            mount = getattr(getattr(panel, "on_switched", None), "__self__", None)
+            spec = getattr(getattr(mount, "controller", None), "_display_regions", None)
+            if mount is not None and (getattr(slot, "shown_regions", None) is not None
+                                      or (spec is not None and spec[0] is not None)):
+                if not mount._push_display_for_paint(slot, trial is not None):
+                    return {"trial_exact": False, "trial_admitted": False, "level": -1}
         session = slot.session
         report = session.paint(fbo.handle(), width, height, view, trial)
         if self._collect is not None:

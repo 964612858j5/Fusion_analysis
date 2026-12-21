@@ -768,6 +768,7 @@ import functools
 import logging
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -1328,6 +1329,41 @@ class _PoolEntry:
         self.key = None  # RawKey / CorrectionKey last successfully blitted
 
 
+class _RegionalImageItem(pg.ImageItem):
+    """Use the existing regional composer at the raw image paint boundary."""
+
+    def render(self):
+        pool_ref = getattr(self, "_regional_pool", None)
+        pool = pool_ref() if pool_ref is not None else None
+        controller_ref = (getattr(pool, "_regional_controller", None) if pool is not None
+                          else getattr(self, "_regional_controller", None))
+        controller = controller_ref() if controller_ref is not None else None
+        spec = getattr(controller, "_display_regions", None)
+        if not spec or spec[0] is None or self.image is None or self.image.ndim != 2:
+            return super().render()
+        from .step1_compose import compose, MODE_OVERLAY
+        layer_ref = getattr(pool, "_regional_layer", None) if pool is not None else None
+        layer = layer_ref() if layer_ref is not None else None
+        channel = layer.channel if layer is not None else controller.channel
+        tint = layer._tint if layer is not None else controller._tint
+        h, w = self.image.shape
+        rect = self.mapRectToParent(self.boundingRect())
+        sy, sx = rect.height() / h, rect.width() / w
+        rgba, _, _ = compose(
+            MODE_OVERLAY, {channel: (self.image, None)},
+            weights={channel: 1.0}, colors={channel: tint or (1., 1., 1.)},
+            regions=spec[0], outside_roi=spec[1], outside_mappings=spec[2],
+            tile_xy=(rect.x() / sx, rect.y() / sy), tile_size=1,
+            level_scale=(sy, sx))
+        # Marker tiles replace the coarser layer, including blank regions.
+        if layer is None:
+            rgba[..., 3] = 255
+        self.qimage = QtGui.QImage(rgba.data, w, h, rgba.strides[0],
+                                   QtGui.QImage.Format_RGBA8888).copy()
+        self._renderRequired = False
+        self._unrenderable = False
+
+
 class TileItemPool:
     """One `pg.ImageItem` per delivered tile, keyed by `(level, tx, ty)`.
 
@@ -1439,7 +1475,8 @@ class TileItemPool:
             # array with `quickMinMax` (measured: 17 nanmin + 17 nanmax per
             # channel switch) only for levels we immediately overwrite with
             # the fixed (0, 255).
-            item = pg.ImageItem(axisOrder="row-major")
+            item = _RegionalImageItem(axisOrder="row-major")
+            item._regional_pool = weakref.ref(self)
             item.setZValue(self._z_for_level(level))
             item.setImage(arr_uint8, autoLevels=False,
                           levels=self._levels_for_level(level))
@@ -1648,7 +1685,7 @@ class ExploreView(QtWidgets.QWidget):
 
         # Every ImageItem constructed with axisOrder="row-major" EXPLICITLY
         # (module docstring) -- never relying on a process-global config.
-        self.overview_item = pg.ImageItem(axisOrder="row-major")
+        self.overview_item = _RegionalImageItem(axisOrder="row-major")
         self.overview_item.setZValue(0)
         self.view_box.addItem(self.overview_item)
 
@@ -1943,8 +1980,13 @@ class RawOverlayLayer(QtCore.QObject):
         self._display_lo, self._display_hi = float(lo), float(hi)
         if gamma is not None:
             self._gamma = max(float(gamma), 1e-3)
-        self._pool.set_levels((self._display_lo, self._display_hi))
-        self._pool.set_lookup_table(build_display_lut(self._tint, self._gamma))
+        regional = getattr(self.parent(), "_display_regions", None) if self.parent() is not None else None
+        if not regional or regional[0] is None:
+            self._pool.set_levels((self._display_lo, self._display_hi))
+            self._pool.set_lookup_table(build_display_lut(self._tint, self._gamma))
+        self._pool._regional_layer = weakref.ref(self)
+        if self.parent() is not None:
+            self._pool._regional_controller = weakref.ref(self.parent())
         self._announce_display()
 
     @property
@@ -2890,13 +2932,44 @@ class ExploreController(QtCore.QObject):
 
         return levels_for
 
+    def set_display_regions(self, regions, outside_roi, outside_mappings):
+        """Install the Step0 raw display input and invalidate painted items."""
+        spec = (regions, bool(outside_roi), dict(outside_mappings))
+        if getattr(self, "_display_regions", None) == spec:
+            return False
+        self._display_regions = spec
+        if hasattr(self, "view"):
+            self._apply_display_mapping()
+            overlay = getattr(self, "_overlay", None)
+            if regions is None and overlay is not None and overlay._display_lo is not None:
+                # Leaving regional mode: the DAPI pool gets its own mapping back.
+                overlay.pool.set_levels((overlay._display_lo, overlay._display_hi))
+                overlay.pool.set_lookup_table(build_display_lut(overlay._tint, overlay._gamma))
+            for item in ([self.view.overview_item]
+                         + [entry.item for entry in self._raw_pool.entries.values()]
+                         + ([entry.item for entry in overlay.pool.entries.values()] if overlay else [])):
+                item._renderRequired = True
+                item.update()
+        announce = getattr(self, "_announce_display", None)
+        if announce is not None:
+            announce()
+        return True
+
     def _apply_display_mapping(self):
         """Push the current `(lo, hi, gamma)` and tint to every item."""
+        self.view.overview_item._regional_controller = weakref.ref(self)
+        self._raw_pool._regional_controller = weakref.ref(self)
+        overlay = getattr(self, "_overlay", None)
+        if overlay is not None:
+            overlay.pool._regional_controller = weakref.ref(self)
+            overlay.pool._regional_layer = weakref.ref(overlay)
         lut = (None if (self._tint is None and self._gamma == 1.0)
                else build_display_lut(self._tint, self._gamma))
-        if self._overview_arr is not None:
-            _set_levels_if_changed(self.view.overview_item, self._raw_levels())
-        _set_lut_if_changed(self.view.overview_item, lut)
+        regional = getattr(self, "_display_regions", None)
+        if not regional or regional[0] is None:
+            if self._overview_arr is not None:
+                _set_levels_if_changed(self.view.overview_item, self._raw_levels())
+            _set_lut_if_changed(self.view.overview_item, lut)
         if self.view.corrected_floor_item.image is not None and self._floor_level is not None:
             _set_levels_if_changed(self.view.corrected_floor_item,
                                    self._corrected_levels(self._floor_level))
@@ -2906,9 +2979,10 @@ class ExploreController(QtCore.QObject):
         # cycle, and a torn-down controller would then die in a cyclic GC
         # pass at an arbitrary moment -- measured as a segfault inside
         # `QPainter::drawImage` while the old view was still painting.
-        self._raw_pool.set_levels(self._raw_levels())
+        if not regional or regional[0] is None:
+            self._raw_pool.set_levels(self._raw_levels())
+            self._raw_pool.set_lookup_table(lut)
         self._precise_pool.set_levels_for_level(self._corrected_levels_fn())
-        self._raw_pool.set_lookup_table(lut)
         self._precise_pool.set_lookup_table(lut)
 
     def set_display_mapping(self, lo, hi, gamma=None, *, channel=None):

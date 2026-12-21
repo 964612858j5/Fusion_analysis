@@ -95,7 +95,7 @@ def test_fx_roi_click_latency(app, tmp_path, monkeypatch):
         regional = measure(regions._roi_strip)
         print(f'FX latency ms: Step0 median={step0[0]:.2f} p95={step0[1]:.2f}; '
               f'Regions median={regional[0]:.2f} p95={regional[1]:.2f}')
-        assert step0[1] < 40
+        assert step0[1] < 20
         assert regional[1] < 30
     finally:
         w.close()

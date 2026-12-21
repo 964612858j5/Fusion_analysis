@@ -908,12 +908,18 @@ class MainWindow(QMainWindow):
         self._step0.step0_complete.connect(self._on_step0_complete)
         self._step0.step0_complete.connect(
             lambda payload: self._toggle_outside_roi(False) if payload.get("opened_workspace") else None)
+        self._step0.step0_complete.connect(
+            lambda payload: self._step0._btn_step0_outside_roi.setChecked(True) if payload.get("opened_workspace") else None)
+        self._display.state.visibility_changed.connect(
+            lambda ch, visible: self._step0._refresh_raw_display()
+            if self._step0._display_scope_is_mine() and ch == self._step0.current_channel else None)
         self._step0.before_product_swap = self._before_product_swap
         # A committed dataset switch invalidates every Step1 fact that was
         # derived from the previous dataset.  This is a different event from
         # step0_complete (Save/handoff) and must not be folded into it.
         self._step0.dataset_committed.connect(self._on_step0_dataset_committed)
         self._step0.dataset_committed.connect(lambda _info: self._toggle_outside_roi(False))
+        self._step0.dataset_committed.connect(lambda _info: self._step0._btn_step0_outside_roi.setChecked(True))
         # Block RM (§9): Step0's chooser deletes through the window, which
         # knows whether anything is running and what it holds open.
         self._step0.deletion_blocker = self._busy_reason
@@ -8544,6 +8550,7 @@ class MainWindow(QMainWindow):
         page._roi_strip.rebuild(rois, [rid not in self._disabled_region_ids for rid in ids],
                                 [i for i, rid in enumerate(ids) if rid in self._active_region_ids])
         page._roi_strip.apply_button.setEnabled(len(rois) >= 2 and bool(self._active_region_ids))
+        page._update_full_method_buttons()
         self._refresh_roi_lock()
         self._refresh_roi_outlines(focus_only=focus_only)
 

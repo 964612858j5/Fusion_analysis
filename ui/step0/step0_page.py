@@ -1557,6 +1557,19 @@ class Step0Page(QWidget):
         frame.right_tabs.addTab(self._view_box, "Viewer")
         row = QHBoxLayout()
         row.addWidget(self._view_toolbar)
+        from ..patch_strip import MENU_BUTTON_QSS
+        self._btn_step0_outside_roi = QtWidgets.QToolButton()
+        self._btn_step0_outside_roi.setText("Outside ROI")
+        self._btn_step0_outside_roi.setCheckable(True)
+        self._btn_step0_outside_roi.setChecked(True)
+        self._btn_step0_outside_roi.setEnabled(False)
+        self._btn_step0_outside_roi.setFixedHeight(22)
+        self._btn_step0_outside_roi.setProperty("ds", "ghost")
+        self._btn_step0_outside_roi.setStyleSheet(MENU_BUTTON_QSS)
+        self._btn_step0_outside_roi.toggled.connect(self._refresh_raw_display)
+        self._btn_full_marker.toggled.connect(self._refresh_raw_display)
+        self._btn_full_nucleus.toggled.connect(self._refresh_raw_display)
+        row.addWidget(self._btn_step0_outside_roi)
         from ..roi_strip import RoiStrip
         self._roi_strip = RoiStrip(self, apply_button=True)
         self._apply_roi_menu = QtWidgets.QMenu(self._roi_strip.apply_button)
@@ -1961,6 +1974,7 @@ class Step0Page(QWidget):
         freshly built stack otherwise shows its own percentile seed."""
         if stack is None:
             return
+        self._refresh_raw_display(stack=stack)
         ch = self.current_channel
         set_marker = getattr(getattr(stack, "controller", None), "set_display_mapping", None)
         if ch and set_marker is not None:
@@ -1976,6 +1990,75 @@ class Step0Page(QWidget):
                 and self._nucleus_layer_visible()):
             lo, hi, gamma = self.display_window(self.nucleus_channel)
             set_nuc(lo, hi, gamma)
+
+    def _raw_display_spec(self):
+        """Assemble the raw display input from the live ROI and window records."""
+        owner = self.window()
+        model = self._roi_model
+        rois = [] if model.full_wsi_mode else list(model.rois)
+        rois = [r for r in rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+        outside = self._btn_step0_outside_roi.isChecked()
+        if not rois:
+            return (None, outside, {})
+        roi_id = getattr(owner, "_roi_id", lambda _roi: "")
+        hidden = getattr(owner, "_disabled_region_ids", set())
+        channels = []
+        if self.current_channel and (self._showing_nucleus() or self._btn_full_marker.isChecked()):
+            channels.append(self.current_channel)
+        if self.nucleus_channel and self._nucleus_layer_visible() and self.nucleus_channel not in channels:
+            channels.append(self.nucleus_channel)
+        defaults = {}
+        for ch in channels:
+            rec = self._resident_overview_record(ch)
+            if rec is not None:
+                defaults[ch] = (float(rec.display_lo), float(rec.display_hi), 1.0)
+                continue
+            params = window_tables.get(getattr(self, "_roi_window_records", {}).get("full_wsi"), ch)
+            if params is not None and params.get("auto"):
+                defaults[ch] = window_tables.window_of(params)
+                continue
+            lo, hi, real = self._seed_display_mapping(ch, strict=True, fetch=False)
+            if real:
+                defaults[ch] = (float(lo), float(hi), 1.0)
+        current = self.intensity_roi_key()
+        regions = []
+        for roi in rois:
+            rid = roi_id(roi)
+            windows = {}
+            for ch in channels:
+                value = self.display_window(ch, nucleus=(ch == self.nucleus_channel), computed_only=True) if current is not None and rid == current else None
+                if value is None:
+                    record = getattr(self, "_roi_window_records", {}).get(rid)
+                    params = window_tables.get(record, ch)
+                    if params is not None and (window_tables.is_user(record, ch)
+                                               or not self._is_stored_placeholder(params)):
+                        value = window_tables.window_of(params)
+                if value is None:
+                    saved = getattr(self, "_saved_roi_windows", {}).get(rid, {}).get(ch)
+                    if saved is not None:
+                        value = saved[0]
+                if value is None:
+                    value = defaults.get(ch)
+                if value is not None:
+                    windows[ch] = tuple(value)
+            polygon = roi.get("polygon_fullres")
+            regions.append((rid, tuple(tuple(p) for p in polygon) if polygon else None,
+                            tuple(roi["bbox_fullres"]), rid not in hidden,
+                            tuple(sorted(windows.items()))))
+        return (tuple(regions), outside, defaults)
+
+    def _refresh_raw_display(self, _checked=None, stack=None):
+        if stack is None:
+            tab = getattr(self, "_explore_tab", None)
+            stack = tab.stack if tab is not None else None
+        controller = getattr(stack, "controller", None)
+        setter = getattr(controller, "set_display_regions", None)
+        if setter is not None:
+            spec = self._raw_display_spec()
+            if self._compare_mode() or (self._full_image_source != "original"
+                                        and not self._full_image_preview_blocked()):
+                spec = (None, spec[1], spec[2])
+            setter(*spec)
 
     @staticmethod
     def _set_layer_toggle_text(button, name, checked):
@@ -3746,6 +3829,13 @@ class Step0Page(QWidget):
                 button.setToolTip(FULL_IMAGE_SOURCE_TIPS[source])
         if group is not None:
             group.setExclusive(True)
+        outside = getattr(self, "_btn_step0_outside_roi", None)
+        if outside is not None:
+            rois = self._roi_model.rois if not self._roi_model.full_wsi_mode else ()
+            if not rois:
+                outside.setChecked(True)
+            outside.setEnabled(bool(rois) and not comparing and shown == "original")
+            self._refresh_raw_display()
         self._update_full_nucleus_button()
         self._update_full_level_hint()
 
@@ -4543,6 +4633,8 @@ class Step0Page(QWidget):
         nothing for a channel the user has moved off: `deliver_pixels` files
         late arrivals and refills the controls only for the active one.
         """
+        if channel in (self.current_channel, self.nucleus_channel):
+            self._refresh_raw_display()
         wb = getattr(self, "_cond_workbench", None)
         if wb is None or not channel:
             return False
@@ -5183,6 +5275,7 @@ class Step0Page(QWidget):
                 base.update(min=lo, max=hi, gamma=gamma, auto=False)
                 window_tables.put(target, channel, base, user=True)
         self.rm_save_shared_windows()
+        self._refresh_raw_display()
 
     def _apply_windows_all_rois(self):
         self._apply_windows_to_rois([rid for rid, roi in self._intensity_save_rois() if roi is not None])
@@ -9527,6 +9620,8 @@ class Step0Page(QWidget):
             if self._owe_own_redraw(cid):
                 return
             if cid in (self.current_channel, self.nucleus_channel):
+                self._refresh_raw_display()
+            if cid in (self.current_channel, self.nucleus_channel):
                 with perf_trace.span("step0.compare_setters", channel=cid):
                     self._refresh_preview_display(keep_zoom=True)
                 # The Tissue Preview follows these numbers too, and it is
@@ -10869,6 +10964,7 @@ class Step0Page(QWidget):
         if self._display_scope_is_mine():
             self._replay_owed_redraws()
             self._start_preload()
+        self._refresh_raw_display()
 
     def _on_channel_selected_by_id(self, cid):
         """The shared dock's selection, as a channel id, routed to the
@@ -12412,6 +12508,7 @@ class Step0Page(QWidget):
         self._apply_workspace_intensity()
         self._restore_editor_windows(seed_missing=self.intensity_roi_key() is not None)
         self._refresh_all_channel_states()
+        self._refresh_raw_display()
 
     def _put_shared_windows_draft(self, sess, records, run):
         self._snapshot_roi_windows()

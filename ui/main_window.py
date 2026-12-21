@@ -915,6 +915,7 @@ class MainWindow(QMainWindow):
         self._step0.roi_blocks_changed = self._sync_step0_roi_blocks
         self._step0.roi_blocks_deleting = self._step0_rois_deleting
         self._step0._roi_strip.chosen.connect(self._choose_step0_roi)
+        self._step0._roi_strip.visibility_changed.connect(lambda i, shown: self._toggle_roi(i, shown, step0=True))
         self._step0.delete_run = self._rm_delete_run
         # ROI/patch edits made anywhere are published by Step0's writer; Step1
         # re-reads them from that commit instead of keeping its own copy.
@@ -1220,6 +1221,7 @@ class MainWindow(QMainWindow):
         self._patch_menu_actions = self._patch_strip.menu_actions
         self._roi_strip = RoiStrip(self)
         self._roi_strip.chosen.connect(self._choose_roi)
+        self._roi_strip.visibility_changed.connect(self._toggle_roi)
         self._roi_lock_timer = QTimer(self)
         self._roi_lock_timer.timeout.connect(self._refresh_roi_lock)
         self._roi_lock_timer.start(150)
@@ -4171,6 +4173,7 @@ class MainWindow(QMainWindow):
             self._step1_cores_held = None
             self._step1_cores_seq = int(self.__dict__.get("_step1_cores_seq", 0)) + 1
         if incoming.get("opened_workspace"):
+            self._step0._outside_roi.setChecked(True)
             self._active_roi = None
             self._step0_active_roi_id = None
         self.step0_output = incoming
@@ -4186,12 +4189,9 @@ class MainWindow(QMainWindow):
         with perf_trace.span("step1.handoff.accept_after_save"):
             accepted = (self._load_step0_roi_result(auto=True, roi_view_override=staged)
                         if staged and staged[0] else self._load_step0_roi_result(auto=True))
-        if accepted is True and staged and staged[0] and staged[0] == self._roi_slide_id and incoming_roi:
-            try:
-                run_store.update_session(incoming_roi, roi_view={"disabled_region_ids": sorted(self._disabled_region_ids)})
-            except Exception as exc:
-                error_hook.report(exc, "ROI switches not saved")
-                QMessageBox.warning(self, "ROI", "Could not save ROI switches to the workspace session.")
+        if (accepted is True and staged and staged[0] == self._roi_slide_id and incoming_roi
+                and (not previous_roi or os.path.realpath(previous_roi) != os.path.realpath(incoming_roi))):
+            self._save_roi_visibility(incoming_roi)
         if accepted is True:
             # Step0 is considered complete only after a valid handoff was
             # accepted. Step1 readiness is tracked separately below.
@@ -4619,9 +4619,10 @@ class MainWindow(QMainWindow):
         if self._roi_slide_id and roi_dir:
             saved = run_store.load_session(roi_dir).get("roi_view") or {}
             if isinstance(saved, dict):
-                self._disabled_region_ids = set(saved.get("disabled_region_ids") or [])
+                self._disabled_region_ids = set(saved.get("hidden_region_ids", saved.get("disabled_region_ids")) or [])
         if roi_view_override and roi_view_override[0] == self._roi_slide_id:
             self._disabled_region_ids = set(roi_view_override[1])
+        self._disabled_region_ids.intersection_update(self._roi_id(r) for r in self._rois)
         available = self._enabled_rois()
         self._active_roi = next(iter(available), None)
         if (roi_view_override and roi_view_override[0] == self._roi_slide_id
@@ -6204,7 +6205,7 @@ class MainWindow(QMainWindow):
         if state != "ready":
             return
         if self._rois and self._active_roi is None:
-            self._regions_refused("Enable at least one ROI before opening Regions.")
+            self._regions_refused("Show at least one ROI before opening Regions.")
             return
         # The handoff is checked BEFORE the page changes: Regions records
         # every edit against its hash, and an empty one would register an
@@ -7077,7 +7078,7 @@ class MainWindow(QMainWindow):
 
     def _on_preseg_run(self):
         if self._rois and self._active_roi is None:
-            QMessageBox.information(self, "Run", "Enable at least one ROI before running pre-segmentation.")
+            QMessageBox.information(self, "Run", "Show at least one ROI before running pre-segmentation.")
             return False
         job = self._preseg_job
         if job is not None and job.is_running():
@@ -8072,7 +8073,7 @@ class MainWindow(QMainWindow):
             return False
         records = list(plan.get("patches") or [])
         if records and self._rois and self._active_roi is None:
-            QMessageBox.warning(self, "Load plan", "Enable an ROI before restoring plan patches.")
+            QMessageBox.warning(self, "Load plan", "Show an ROI before restoring plan patches.")
             return False
         if len(self._rois) > 1 and records:
             active_index = next((i for i, r in enumerate(self._rois) if r is self._active_roi), None)
@@ -8147,7 +8148,7 @@ class MainWindow(QMainWindow):
     def _random_patches_request(self, count, height, width):
         """What a `Random…` run needs, gathered on the GUI thread."""
         if self._rois and self._active_roi is None:
-            return None, "Enable at least one ROI before making patches."
+            return None, "Show at least one ROI before making patches."
         loader = getattr(self, "loader", None)
         if loader is None or not hasattr(loader, "read_region_lowres"):
             return None, "No slide is loaded."
@@ -8340,8 +8341,10 @@ class MainWindow(QMainWindow):
             return
         patch = choices[index]
         owner = Step0Page._patch_roi_index(patch, self._rois) if self._rois else None
-        if owner is not None and (self._rois[owner] is not self._active_roi
-                                  or self._roi_id(self._rois[owner]) in self._disabled_region_ids):
+        if owner is not None and self._roi_id(self._rois[owner]) in self._disabled_region_ids:
+            self._sync_patch_selection_marks(self._preview_patch_idx)
+            return
+        if owner is not None and self._rois[owner] is not self._active_roi:
             self._choose_roi(owner)
         key = _patch_id_of(patch)
         index = next((i for i, p in enumerate(self._all_patches)
@@ -8456,6 +8459,7 @@ class MainWindow(QMainWindow):
         return region_id_of_roi(self._roi_slide_id, roi) if self._roi_slide_id else ""
 
     def _enabled_rois(self):
+        """Display selection and restoration only; analysis uses all ROIs."""
         return [r for r in self._rois if self._roi_id(r) not in self._disabled_region_ids]
 
     def _enabled_step2_rois(self, rois):
@@ -8488,6 +8492,8 @@ class MainWindow(QMainWindow):
         # User ruling 2026-12-18: the current ROI is highlighted in the
         # Tissue Navigator only; the viewers draw no ROI outline.
         for panel in page._registered_roi_overviews():
+            panel.set_roi_visibility([self._roi_id(r) not in self._disabled_region_ids
+                                      for r in page._roi_model.rois])
             self._draw_roi_outline(panel, panel.gview, panel.vb, roi, float(panel.ds or 1))
 
     def _sync_step0_roi_blocks(self):
@@ -8510,8 +8516,10 @@ class MainWindow(QMainWindow):
         page.set_intensity_roi(key, roi, ids.index(current) if roi is not None else None)
         page._roi_strip.rebuild(rois, [rid not in self._disabled_region_ids for rid in ids],
                                 ids.index(current) if current in ids else -1)
+        QTimer.singleShot(0, page._fit_patch_buttons)
         self._refresh_roi_lock()
         self._refresh_roi_outlines()
+        page._update_hidden_roi_masks(rois, [rid in self._disabled_region_ids for rid in ids])
 
     def _step0_rois_deleting(self, indexes, rois):
         ids = [self._roi_id(r) for r in rois]
@@ -8537,8 +8545,11 @@ class MainWindow(QMainWindow):
         if owner is None:
             return
         rid = self._roi_id(rois[owner])
+        if rid in self._disabled_region_ids:
+            return False
         if rid != getattr(self, "_step0_active_roi_id", None):
             self._choose_step0_roi(owner)
+        return True
 
     def _choose_step0_roi(self, index):
         if self._busy_reason():
@@ -8549,24 +8560,10 @@ class MainWindow(QMainWindow):
         ids = [self._roi_id(r) for r in rois]
         rid = ids[index]
         current = getattr(self, "_step0_active_roi_id", None)
-        if rid in self._disabled_region_ids:
-            self._disabled_region_ids.discard(rid)
-            current = rid
-        elif rid == current:
-            self._disabled_region_ids.add(rid)
-            current = next((ids[(index + n) % len(ids)] for n in range(1, len(ids) + 1)
-                            if ids[(index + n) % len(ids)] not in self._disabled_region_ids), None)
-        else:
-            current = rid
+        if rid in self._disabled_region_ids or rid == current:
+            return
+        current = rid
         self._step0_active_roi_id = current
-        workspace = self._rm_roi_dir()
-        page_workspace = (getattr(self._step0, "_roi_context", None) or {}).get("roi_dir") or ""
-        if workspace and page_workspace and os.path.realpath(workspace) == os.path.realpath(page_workspace):
-            try:
-                run_store.update_session(workspace, roi_view={"disabled_region_ids": sorted(self._disabled_region_ids)})
-            except Exception as exc:
-                error_hook.report(exc, "ROI switches not saved")
-                QMessageBox.warning(self, "ROI", "Could not save ROI switches to the workspace session.")
         match = next((r for r in self._rois if self._roi_id(r) == current), None)
         if self._rois and (match is not None or current is None):
             self._set_edit_roi(match)
@@ -8596,14 +8593,9 @@ class MainWindow(QMainWindow):
         if self._busy_reason() or not 0 <= index < len(self._rois):
             return
         roi = self._rois[index]
-        if self._roi_id(roi) in self._disabled_region_ids:
-            self._toggle_roi(index, True)
-            if self._active_roi is not roi:
-                self._set_edit_roi(roi)
-        elif roi is self._active_roi:
-            self._toggle_roi(index, False)
-        else:
-            self._set_edit_roi(roi)
+        if self._roi_id(roi) in self._disabled_region_ids or roi is self._active_roi:
+            return
+        self._set_edit_roi(roi)
 
     def _set_edit_roi(self, roi):
         self._active_roi = roi
@@ -8616,7 +8608,13 @@ class MainWindow(QMainWindow):
         self._signal_cache.clear()
         self._patch_load_ready.clear()
         self._preview_patch_idx = -1
+        timer = self._step1_session_timer
+        remaining = timer.remainingTime() if timer.isActive() else -1
         self._on_patches(patches)
+        if remaining < 0:
+            timer.stop()
+        else:
+            timer.start(max(1, remaining))
         self._refresh_roi_strip()
         self._sync_step0_roi_blocks()
         mount = self.__dict__.get("_step1_mount")
@@ -8635,35 +8633,49 @@ class MainWindow(QMainWindow):
                     mount.resume_requests()
                     QTimer.singleShot(0, lambda: self._refresh_core_outlines("step1"))
 
-    def _toggle_roi(self, index, enabled):
-        if self._busy_reason() or not 0 <= index < len(self._rois):
-            self._refresh_roi_strip()
+    def _save_roi_visibility(self, workspace):
+        try:
+            view = dict(run_store.load_session(workspace).get("roi_view") or {})
+            view.pop("disabled_region_ids", None)
+            view["hidden_region_ids"] = sorted(self._disabled_region_ids)
+            run_store.update_session(workspace, roi_view=view)
+        except Exception as exc:
+            error_hook.report(exc, "ROI visibility not saved")
+            QMessageBox.warning(self, "ROI", "Could not save ROI visibility to the workspace session.")
+
+    def _toggle_roi(self, index, enabled, step0=False):
+        page = self._step0
+        rois = list(page._roi_model.rois) if step0 else self._rois
+        if self._busy_reason() or not 0 <= index < len(rois):
             return
-        roi = self._rois[index]
-        rid = self._roi_id(roi)
+        ids = [self._roi_id(r) for r in rois]
+        rid = ids[index]
+        if enabled == (rid not in self._disabled_region_ids):
+            return
         if enabled:
             self._disabled_region_ids.discard(rid)
         else:
             self._disabled_region_ids.add(rid)
         workspace = self._rm_roi_dir()
-        if workspace:
-            try:
-                run_store.update_session(workspace, roi_view={"disabled_region_ids": sorted(self._disabled_region_ids)})
-            except Exception as exc:
-                error_hook.report(exc, "ROI switches not saved")
-                QMessageBox.warning(self, "ROI", "Could not save ROI switches to the workspace session.")
-        active = self._active_roi
-        if not enabled and roi is active:
-            active = next((self._rois[(index + offset) % len(self._rois)]
-                           for offset in range(1, len(self._rois) + 1)
-                           if self._roi_id(self._rois[(index + offset) % len(self._rois)])
-                           not in self._disabled_region_ids), None)
-        elif enabled and active is None:
-            active = roi
-        if active is not self._active_roi:
-            self._set_edit_roi(active)
+        page_workspace = (getattr(page, "_roi_context", None) or {}).get("roi_dir") or ""
+        if workspace and page_workspace and os.path.realpath(workspace) == os.path.realpath(page_workspace):
+            self._save_roi_visibility(workspace)
+        current = getattr(self, "_step0_active_roi_id", None) if step0 else (self._roi_id(self._active_roi) if self._active_roi else None)
+        if not enabled and current == rid:
+            current = next((ids[(index + n) % len(ids)] for n in range(1, len(ids) + 1)
+                            if ids[(index + n) % len(ids)] not in self._disabled_region_ids), None)
+        elif enabled and current is None:
+            current = rid
+        self._step0_active_roi_id = current
+        match = next((r for r in self._rois if self._roi_id(r) == current), None)
+        if self._rois and (match is not None or current is None):
+            if match is not self._active_roi:
+                self._set_edit_roi(match)
+            else:
+                self._refresh_roi_strip()
+                self._sync_step0_roi_blocks()
         else:
-            self._refresh_roi_strip()
+            self._sync_step0_roi_blocks()
 
     # ── ROI changes ─────────────────────────────────────────────────
 

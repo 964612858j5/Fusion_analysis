@@ -1557,10 +1557,18 @@ class Step0Page(QWidget):
         frame.right_tabs.addTab(self._view_box, "Viewer")
         row = QHBoxLayout()
         row.addWidget(self._view_toolbar)
+        self._outside_roi = QtWidgets.QToolButton(self)
+        self._outside_roi.setText("Outside ROI")
+        self._outside_roi.setCheckable(True)
+        self._outside_roi.setChecked(True)
+        self._outside_roi.setEnabled(False)
+        theme_widgets.button(self._outside_roi, "ghost", "padding:2px 8px;font-size:10px;")
+        self._outside_roi.toggled.connect(self._on_outside_roi_toggled)
+        row.addWidget(self._outside_roi)
         from ..roi_strip import RoiStrip
         self._roi_strip = RoiStrip(self)
         row.addWidget(self._roi_strip, 1)
-        frame.tool_row(self._view_box.layout(), row)
+        frame.tool_row(self._view_box.layout(), row).installEventFilter(self)
         frame.bottom_layout.addWidget(self._decision_box)
         frame.bottom_layout.addStretch(1)
         save_pair = QHBoxLayout()
@@ -2313,6 +2321,10 @@ class Step0Page(QWidget):
         is also what stops the press reaching a pyqtgraph ViewBox, which
         would accept it and swallow the gesture.
         """
+        if obj is self._view_toolbar.parentWidget():
+            if event.type() == QtCore.QEvent.Resize:
+                QTimer.singleShot(0, self._fit_patch_buttons)
+            return super().eventFilter(obj, event)
         if self._compare_mode() and self._is_compare_exit_event(event):
             self._exit_compare_mode()
             return True
@@ -2822,6 +2834,61 @@ class Step0Page(QWidget):
         self._clear_preparing_compare()
         self._exit_compare_mode()
 
+    def _on_outside_roi_toggled(self, _checked):
+        self._update_hidden_roi_masks()
+
+    def _update_hidden_roi_masks(self, rois=None, hidden=None):
+        if rois is not None:
+            self._mask_rois = list(rois)
+            self._mask_hidden = list(hidden or [])
+        rois = getattr(self, "_mask_rois", [])
+        hidden = getattr(self, "_mask_hidden", [])
+        button = getattr(self, "_outside_roi", None)
+        if button is None:
+            return
+        if not rois and not button.isChecked():
+            button.blockSignals(True)
+            button.setChecked(True)
+            button.blockSignals(False)
+        button.setEnabled(bool(rois))
+        from ...qt import is_deleted
+        overlays = [overlay for overlay in getattr(self, "_roi_mask_overlays", [])
+                    if not is_deleted(overlay) and overlay._active]
+        if not rois:
+            for overlay in overlays:
+                overlay.dispose()
+            self._roi_mask_overlays = []
+            return
+        from .roi_mask_overlay import RoiMaskOverlay
+        stack = getattr(getattr(self, "_explore_tab", None), "stack", None)
+        full = getattr(stack, "view", None)
+        if full is None:
+            # Workspace visibility can be restored just before landing builds
+            # the CPU view, which has no first-picture callback.
+            def update_after_landing():
+                stack = getattr(getattr(self, "_explore_tab", None), "stack", None)
+                if getattr(stack, "view", None) is not None:
+                    self._update_hidden_roi_masks()
+            QTimer.singleShot(0, update_after_landing)
+        strip = getattr(self, "_compare_strip_widget", None)
+        views = [(full, full.graphics.viewport())] if full is not None else []
+        if strip is not None:
+            views.extend((view, strip.panes_widget) for view in strip.views)
+        for overlay in overlays[:]:
+            try:
+                if not any(overlay._view is view for view, _parent in views):
+                    overlay.dispose()
+                    overlays.remove(overlay)
+            except RuntimeError:
+                overlays.remove(overlay)
+        for view, parent in views:
+            overlay = next((o for o in overlays if o._view is view), None)
+            if overlay is None:
+                overlay = RoiMaskOverlay(view, parent)
+                overlays.append(overlay)
+            overlay.set_masks(rois, hidden, button.isChecked())
+        self._roi_mask_overlays = overlays
+
     def _ensure_compare_strip(self, channel, centre_l0, scale):
         """Build the three tile stacks on first use, then keep them.
 
@@ -2843,6 +2910,7 @@ class Step0Page(QWidget):
                 strip.set_channel(channel,
                                   params_for=self._compare_params_for,
                                   tint=self._full_image_tint())
+            self._update_hidden_roi_masks()
             return strip
         pw, ph = self._compare_panel_px()
         w = max(1, int(round(pw / scale))) if scale > 0 else 1024
@@ -2880,6 +2948,7 @@ class Step0Page(QWidget):
                 "Compare could not be opened \u2014 the full image is "
                 "unaffected.")
             return None
+        self._update_hidden_roi_masks()
         self._connect_compare_right_click(strip)
         # ONE of the three. They share a store, so they are all woken by
         # the same read and all three would report the same record --
@@ -4375,7 +4444,7 @@ class Step0Page(QWidget):
         if wb is None:
             return
         if self.intensity_roi_key() is None:
-            wb._roi_samples_hint.setText("Open an ROI first.")
+            wb._roi_samples_hint.setText("Show an ROI first.")
             wb._roi_samples_hint.show()
             return
         if self.intensity_roi_key() == "full_wsi":
@@ -6643,6 +6712,7 @@ class Step0Page(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._align_bottom_row()
+        QTimer.singleShot(0, self._fit_patch_buttons)
 
     @staticmethod
     def _box_style(color):
@@ -10177,6 +10247,29 @@ class Step0Page(QWidget):
                 row.addWidget(btn)
         self._sync_patch_buttons()
         self._update_patch_info()
+        QTimer.singleShot(0, self._fit_patch_buttons)
+
+    def _fit_patch_buttons(self):
+        row = getattr(self, '_patch_buttons_row', None)
+        toolbar = getattr(self, '_view_toolbar', None)
+        if row is None or toolbar is None or toolbar.parentWidget() is None:
+            return
+        buttons = [row.itemAt(i).widget() for i in range(row.count())]
+        buttons = [button for button in buttons if button is not None]
+        for button in buttons:
+            button.hide()
+        toolbar.layout().invalidate()
+        outer = toolbar.parentWidget()
+        layout = outer.layout()
+        available = (outer.width() - self._outside_roi.sizeHint().width()
+                     - self._roi_strip.minimumWidth() - 2 * layout.spacing()
+                     - toolbar.layout().minimumSize().width())
+        count = min(len(buttons), max(0, (available + PATCH_BTN_SPACING)
+                                      // (PATCH_BTN_W + PATCH_BTN_SPACING)))
+        for i, button in enumerate(buttons):
+            button.setVisible(i < count)
+            if i >= count:
+                button.move(0, 0)
 
     def _rebuild_patch_menu(self, count):
         """One checkable action per patch, in patch order -- Step1's menu."""
@@ -11143,7 +11236,9 @@ class Step0Page(QWidget):
         if navigate:
             callback = getattr(self, "roi_for_patch_chosen", None)
             if callback is not None:
-                callback(idx)
+                if callback(idx) is False:
+                    self._sync_patch_buttons()
+                    return
         self.current_patch_idx = idx
         self._patch_selected_idx = idx
         if self._patch_list.count() > idx:
@@ -11814,6 +11909,8 @@ class Step0Page(QWidget):
         dataset is bound, so nothing of the previous dataset can survive on
         screen -- not even until the first new result arrives.
         """
+        self._outside_roi.setChecked(True)
+        self._update_hidden_roi_masks([], [])
         self._roi_window_records = {}
         self._saved_roi_windows = {}
         for ch, row in getattr(self, "_channel_rows", {}).items():

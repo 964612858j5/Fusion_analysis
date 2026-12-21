@@ -192,10 +192,10 @@ def test_saved_window_reset_and_closing_rois(tmp_path, monkeypatch):
             previous = row.state_slot.property("state")
             index = next(i for i, roi in enumerate(rois)
                          if w._roi_id(roi) == w._step0_active_roi_id)
-            page._roi_strip.buttons[index].click()
+            page._roi_strip.visibility_changed.emit(index, False)
         assert page.intensity_roi_key() is None
         assert row.state_slot.property("state") == previous
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, True)
         row.checkbox.click()
         page._dec_top.setChecked(True)
         page._apply_btn.click()

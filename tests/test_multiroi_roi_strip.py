@@ -26,9 +26,9 @@ def test_strip_controls_and_style(app, rois):
     seen = []
     strip.chosen.connect(seen.append)
     strip.buttons[1].click()
-    assert seen == [1]
+    assert seen == []
     strip.buttons[2].click()
-    assert seen == [1, 2]
+    assert seen == [2]
     assert all(b.isCheckable() for b in strip.buttons)
     assert strip.layout().spacing() == STEP1_PATCH_BTN_SPACING
     assert all(b.height() == STEP1_PATCH_BTN_H for b in strip.buttons)
@@ -49,17 +49,20 @@ def test_switches_persist_and_follow_order(app, tmp_path, rois):
     window._set_edit_roi = lambda roi: setattr(window, '_active_roi', roi)
     MainWindow._choose_roi(window, 1)
     assert window._active_roi is rois[1]
+    window._step0 = SimpleNamespace(_roi_context={'roi_dir': str(tmp_path)})
+    window._sync_step0_roi_blocks = lambda: None
+    window._save_roi_visibility = lambda workspace: MainWindow._save_roi_visibility(window, workspace)
     MainWindow._toggle_roi(window, 1, False)
     assert window._active_roi is rois[2]
     data = json.loads((tmp_path / 'session.json').read_text())
-    assert data['roi_view'] == {'disabled_region_ids': [region_id_of_roi('slide', rois[1])]}
-    window._disabled_region_ids = set(data['roi_view']['disabled_region_ids'] + ['obsolete'])
+    assert data['roi_view'] == {'hidden_region_ids': [region_id_of_roi('slide', rois[1])]}
+    window._disabled_region_ids = set(data['roi_view']['hidden_region_ids'] + ['obsolete'])
     assert window._enabled_rois() == [rois[0], rois[2]]
     window._rois.append(dict(name='D', bbox_fullres=[80, 90, 0, 10]))
     assert window._enabled_rois()[-1]['name'] == 'D'
     window._toggle_roi = lambda index, enabled: MainWindow._toggle_roi(window, index, enabled)
     MainWindow._choose_roi(window, 1)
-    assert window._active_roi is rois[1]
+    assert window._active_roi is rois[2]
     window._busy_reason = lambda: 'running'
     MainWindow._toggle_roi(window, 0, False)
     assert window._enabled_rois()[0] is rois[0]
@@ -90,7 +93,7 @@ def test_all_off_refuses_regions_and_preseg(rois):
                         _handoff_ready=lambda *args: 'ready', _go_to_regions=lambda: None,
                         _regions_refused=notices.append)
     MainWindow._go_to_regions(w)
-    assert 'Enable at least one ROI' in notices[0]
+    assert notices[0] == 'Show at least one ROI before opening Regions.'
     assert MainWindow._preseg_source(w) == (None, None, None)
 
 
@@ -188,8 +191,8 @@ def test_clicking_current_roi_closes_it(app, rois):
     window._set_edit_roi = lambda roi: setattr(window, "_active_roi", roi)
     window._toggle_roi = lambda index, enabled: MainWindow._toggle_roi(window, index, enabled)
     MainWindow._choose_roi(window, 1)
-    assert window._active_roi is rois[2]
-    assert window._roi_id(rois[1]) in window._disabled_region_ids
+    assert window._active_roi is rois[1]
+    assert not window._disabled_region_ids
 
 
 def test_workspace_draft_does_not_save_editing_roi(app, tmp_path, monkeypatch, rois):

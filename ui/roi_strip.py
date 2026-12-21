@@ -1,5 +1,5 @@
 """ROI selector using the same compact layout as the patch selector."""
-from ..qt.QtCore import Qt, Signal
+from ..qt.QtCore import Qt, Signal, QEvent
 from ..qt.QtWidgets import QHBoxLayout, QMenu, QPushButton, QSizePolicy, QToolButton
 from .patch_strip import (MENU_BUTTON_QSS, STEP1_INLINE_PATCH_BUTTONS,
                           STEP1_PATCH_BTN_H, STEP1_PATCH_BTN_SPACING,
@@ -8,6 +8,7 @@ from .patch_strip import (MENU_BUTTON_QSS, STEP1_INLINE_PATCH_BUTTONS,
 
 class RoiStrip(_StripHolder):
     chosen = Signal(int)
+    visibility_changed = Signal(int, bool)
 
     def __init__(self, parent=None, apply_button=False):
         super().__init__(self)
@@ -21,6 +22,7 @@ class RoiStrip(_StripHolder):
         self.menu_button.setStyleSheet(MENU_BUTTON_QSS)
         self.menu = QMenu(self.menu_button)
         self.menu.setMinimumWidth(step1_patch_menu_width())
+        self.menu.installEventFilter(self)
         self.menu_button.setMenu(self.menu)
         self.menu_actions, self.buttons = [], []
         self.container = QHBoxLayout()
@@ -76,12 +78,14 @@ class RoiStrip(_StripHolder):
         self.menu.setMinimumWidth(step1_patch_menu_width())
         self.menu_button.setEnabled(bool(rois))
         self.menu_button.setToolTip(f"{len(rois)} ROI{'s' if len(rois) != 1 else ''} — click to choose" if rois else "No ROIs yet")
+        self._shown = list(enabled)
+        self._current = active
         for i, roi in enumerate(rois):
             name = str(roi.get('name') or f'ROI {i + 1}')
             action = self.menu.addAction(f"R{i + 1}  {name}")
             action.setCheckable(True)
             action.setChecked(enabled[i])
-            action.triggered.connect(lambda _=False, idx=i: self.chosen.emit(idx))
+            action.triggered.connect(lambda _=False, idx=i: self.set_current(idx))
             self.menu_actions.append(action)
             if i < STEP1_INLINE_PATCH_BUTTONS:
                 button = QPushButton(f"R{i + 1}")
@@ -96,7 +100,49 @@ class RoiStrip(_StripHolder):
                                       'border-width:2px;border-style:solid;')
                 button.setStyleSheet(qss)
                 button.setChecked(enabled[i])
-                button.clicked.connect(lambda _=False, idx=i: self.chosen.emit(idx))
+                button.clicked.connect(lambda _=False, idx=i: self.set_current(idx))
+                button.installEventFilter(self)
                 self.container.addWidget(button)
                 self.buttons.append(button)
         self._fit_buttons(self.width())
+
+    def set_current(self, index):
+        # Restore check state after keyboard or programmatic activation.
+        if index < len(self.buttons):
+            self.buttons[index].setChecked(self._shown[index])
+        if index < len(self.menu_actions):
+            self.menu_actions[index].setChecked(self._shown[index])
+        if self._shown[index] and index != self._current:
+            self.chosen.emit(index)
+
+    def eventFilter(self, obj, event):
+        if obj is self.menu:
+            if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+                action = self.menu.actionAt(event.pos())
+                if action in self.menu_actions:
+                    index = self.menu_actions.index(action)
+                    if event.type() == QEvent.MouseButtonRelease:
+                        if event.button() == Qt.RightButton:
+                            self._show_visibility_menu(index, event.globalPosition().toPoint())
+                        elif event.button() == Qt.LeftButton:
+                            self.menu.hide()
+                            if self._shown[index] and index != self._current:
+                                self.chosen.emit(index)
+                    return True
+        elif obj in self.buttons and event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+            index = self.buttons.index(obj)
+            if event.type() == QEvent.MouseButtonRelease:
+                if event.button() == Qt.RightButton:
+                    self._show_visibility_menu(index, event.globalPosition().toPoint())
+                elif event.button() == Qt.LeftButton and self._shown[index] and index != self._current:
+                    self.chosen.emit(index)
+            return True
+        return super().eventFilter(obj, event)
+
+    def _show_visibility_menu(self, index, pos):
+        menu = QMenu(self)
+        shown = self._shown[index]
+        action = menu.addAction("Hide" if shown else "Show")
+        action.triggered.connect(lambda: self.visibility_changed.emit(index, not shown))
+        menu.exec(pos)
+        menu.deleteLater()

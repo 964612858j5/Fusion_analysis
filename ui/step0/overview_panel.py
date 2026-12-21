@@ -3065,6 +3065,12 @@ class OverviewPanel(QWidget):
         """Return the stored current-view rect (y0,y1,x0,x1) full-image px, or None."""
         return self._current_view_full
 
+    def set_roi_visibility(self, visible):
+        self._roi_visibility = list(visible)
+        for i, artists in enumerate(self._roi_artists):
+            for artist in artists:
+                artist.setVisible(i >= len(visible) or bool(visible[i]))
+
     def set_rois_and_patches(self, rois, patches, full_wsi_mode=False):
         """Replace ROI/patch model and redraw using the Step0 patch machinery."""
         self.full_wsi_mode = bool(full_wsi_mode)
@@ -3135,6 +3141,7 @@ class OverviewPanel(QWidget):
             self._selected_patch_idx = len(self._patches) - 1
         self._rebuild_patch_artists()
         self._update_info()
+        self.set_roi_visibility(getattr(self, "_roi_visibility", []))
 
     def select_patch(self, patch_idx):
         """Enter the adjust state on `patch_idx` -- or leave it, with -1."""

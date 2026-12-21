@@ -78,16 +78,16 @@ def test_roi_selection_updates_intensity_title_and_all_closed(tmp_path, monkeypa
         assert panel.title() == "Intensity — Shared · R1 A"
         assert page._roi_strip.apply_button is None
         assert win.windowTitle() == panel.title()
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, False)
         assert not panel.isEnabled()
         assert page._roi_strip.apply_button is None
         assert not page._cond_workbench._sp_min.isEnabled()
         assert not page._cond_workbench._btn_auto.isEnabled()
         assert not page._cond_workbench._btn_reset.isEnabled()
         assert "open" in panel.toolTip().lower()
-        assert "open an roi" in page._cond_workbench._roi_samples_hint.text().lower()
+        assert page._cond_workbench._roi_samples_hint.text() == "Show an ROI first."
         assert not page._cond_workbench._roi_samples_hint.isHidden()
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, True)
         assert panel.isEnabled()
     finally:
         w.close()
@@ -189,8 +189,8 @@ def test_patch_choice_opens_owning_roi_in_both_steps(tmp_path, monkeypatch):
         assert w._step0_active_roi_id == w._roi_id(rois[1])
         w._toggle_roi(0, False)
         w._patch_strip.menu_actions[0].trigger()
-        assert w._active_roi is rois[0]
-        assert w._roi_id(rois[0]) not in w._disabled_region_ids
+        assert w._active_roi is rois[1]
+        assert w._roi_id(rois[0]) in w._disabled_region_ids
     finally:
         w.close()
 
@@ -696,13 +696,13 @@ def test_unadjusted_roi_windows_share_slide_seed_and_closed_keeps_display(tmp_pa
         assert w._display.state.mapping("CD3") == pytest.approx(first["CD3"])
         assert "CD3" not in page._records()["user_adjusted"]
         page._roi_strip.buttons[0].click()
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, False)
         before = {ch: w._display.state.mapping(ch, nucleus=(ch == "DAPI")) for ch in first}
-        page._roi_strip.buttons[1].click()
+        page._roi_strip.visibility_changed.emit(1, False)
         assert page.intensity_roi_key() is None
         assert {ch: w._display.state.mapping(ch, nucleus=(ch == "DAPI")) for ch in first} == before
         assert not wb._inspector.isEnabled()
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, True)
         assert w._display.state.mapping("CD3") == first["CD3"]
     finally:
         w.close()
@@ -739,12 +739,12 @@ def test_roi_switch_before_opening_intensity_keeps_all_seeded_windows(tmp_path, 
         w._sync_step0_roi_blocks()
         page._roi_strip.buttons[1].click()
         page._roi_strip.buttons[0].click()
-        page._roi_strip.buttons[0].click()
-        page._roi_strip.buttons[1].click()
+        page._roi_strip.visibility_changed.emit(0, False)
+        page._roi_strip.visibility_changed.emit(1, False)
         assert page.intensity_roi_key() is None
         assert snapshot() == expected
         assert all(s == expected for s in observed)
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, True)
         w._display.show_intensity("CD3")
         wb = page._cond_workbench
         wb._sp_min.setValue(100)

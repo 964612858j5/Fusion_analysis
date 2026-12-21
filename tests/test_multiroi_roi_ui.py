@@ -43,9 +43,12 @@ def test_step0_blocks_follow_click_rules_and_outline(app, tmp_path, monkeypatch)
         strip.buttons[1].click()
         assert w._step0_active_roi_id == ids[1]
         strip.buttons[1].click()
+        assert w._step0_active_roi_id == ids[1]
+        strip.visibility_changed.emit(1, False)
         assert w._step0_active_roi_id == ids[2] and ids[1] in w._disabled_region_ids
+        strip.visibility_changed.emit(1, True)
+        assert w._step0_active_roi_id == ids[2] and ids[1] not in w._disabled_region_ids
         strip.buttons[1].click()
-        assert w._step0_active_roi_id == ids[1] and ids[1] not in w._disabled_region_ids
         outline = page.overview._v2_roi_outline
         assert outline.selected == {"current_roi"}
         assert outline.items[0]["polygon"] == [[x / page.overview.ds, y / page.overview.ds]
@@ -66,9 +69,9 @@ def test_single_block_can_close_and_reopen(app, tmp_path, monkeypatch):
         page._roi_model.adopt(rois=_rois()[:1], patches=[], full_wsi_mode=False)
         w._sync_step0_roi_blocks()
         assert not page._roi_strip.isHidden()
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, False)
         assert w._step0_active_roi_id is None
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, True)
         assert w._step0_active_roi_id == w._roi_id(_rois()[0])
     finally:
         w.close()
@@ -99,7 +102,7 @@ def test_step1_blocks_share_selection_and_do_not_commit_parameters(app, tmp_path
         assert w._active_roi is rois[1]
         assert w._step0_active_roi_id == w._roi_id(rois[1])
         assert w._test_snapshot["value"] == snapshot
-        w._roi_strip.buttons[1].click()
+        w._roi_strip.visibility_changed.emit(1, False)
         assert w._active_roi is rois[2]
         assert w._roi_id(rois[1]) in w._disabled_region_ids
         assert not w._roi_strip.menu_actions[1].isChecked()
@@ -234,7 +237,7 @@ def test_first_save_transfers_switches_and_current_roi(app, tmp_path, monkeypatc
         w._sync_step0_roi_blocks()
         bid = w._roi_id(rois[1])
         page._roi_strip.buttons[1].click()
-        page._roi_strip.buttons[1].click()
+        page._roi_strip.visibility_changed.emit(1, False)
         assert w._step0_active_roi_id == w._roi_id(rois[2])
         monkeypatch.setattr(page, '_persist_step0_remap_config', lambda: True)
         handoffs, displayed = [], []
@@ -250,7 +253,7 @@ def test_first_save_transfers_switches_and_current_roi(app, tmp_path, monkeypatc
         assert displayed and set(displayed) == {'C'}
         assert [p.name for p in w._all_patches] == ['C patch']
         with open(page._roi_context['roi_dir'] + '/session.json') as f:
-            assert json.load(f)['roi_view']['disabled_region_ids'] == [bid]
+            assert json.load(f)['roi_view']['hidden_region_ids'] == [bid]
         first_handoff = dict(handoffs[-1])
         w._on_step0_complete(dict(first_handoff, opened_workspace=True))
         assert w._active_roi['name'] == 'A'
@@ -266,12 +269,12 @@ def test_first_save_transfers_switches_and_current_roi(app, tmp_path, monkeypatc
         w._sync_step0_roi_blocks()
         cid = w._roi_id(rois[2])
         page._roi_strip.buttons[2].click()
-        page._roi_strip.buttons[2].click()
+        page._roi_strip.visibility_changed.emit(2, False)
         page._save_and_continue()
         second_handoff = dict(handoffs[-1])
         assert first_handoff['roi_dir'] != second_handoff['roi_dir']
         with open(second_handoff['roi_dir'] + '/session.json') as f:
-            assert json.load(f)['roi_view']['disabled_region_ids'] == [cid]
+            assert json.load(f)['roi_view']['hidden_region_ids'] == [cid]
         w._on_step0_complete(dict(first_handoff, opened_workspace=True))
         assert w._disabled_region_ids == {bid}
         w._on_step0_complete(dict(second_handoff, opened_workspace=True))
@@ -310,10 +313,10 @@ def test_all_closed_clears_navigator_outline_and_reopens(app, tmp_path, monkeypa
         page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
         w._sync_step0_roi_blocks()
         assert page.overview._v2_roi_outline.items
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, False)
         assert w._step0_active_roi_id is None
         assert not page.overview._v2_roi_outline.items
-        page._roi_strip.buttons[0].click()
+        page._roi_strip.visibility_changed.emit(0, True)
         assert page.overview._v2_roi_outline.items
     finally:
         w.close()

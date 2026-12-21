@@ -85,6 +85,7 @@ class ChannelWorkbench(QtWidgets.QWidget):
     # seeded its params -- `params_changed` is the USER's signal and a lazy
     # load emits none. A host that keeps the params elsewhere listens here.
     pixels_installed = Signal(str)
+    inspector_shown = Signal()
 
     def __init__(self, parent=None, *, show_reference_bar=True,
                  show_enabled_checkbox=True, multichannel_overlay=False,
@@ -1337,6 +1338,8 @@ class ChannelWorkbench(QtWidgets.QWidget):
     def _on_active_changed(self, name):
         if name not in self._params:
             return
+        if self._step0_intensity_panel:
+            self._active = name
         self._ensure_loaded(name)               # lazy fetch if stale/None
         self._active = name
         # QuPath interaction: selecting a row also makes it visible (checked).
@@ -1777,9 +1780,11 @@ class ChannelWorkbench(QtWidgets.QWidget):
         self._sync_all_checkbox()
 
     def eventFilter(self, watched, event):  # noqa: N802
-        if (watched is self._inspector and event.type() == QEvent.Show
-                and self._histogram_owed and self._active in self._params):
-            self._load_params_into_controls(self._active)
+        if watched is self._inspector and event.type() == QEvent.Show:
+            if self._step0_intensity_panel:
+                self.inspector_shown.emit()
+            if self._histogram_owed and self._active in self._params:
+                self._load_params_into_controls(self._active)
         return super().eventFilter(watched, event)
 
     def flush_pending_preview(self):

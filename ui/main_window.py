@@ -8622,7 +8622,7 @@ class MainWindow(QMainWindow):
             if self._step1_follow_step(1):
                 self._refresh_roi_outlines()
             return
-        if mount is not None:
+        if mount is not None and self._current_step == 1:
             if roi is None:
                 mount.pause_requests()
                 mount.host.hide()

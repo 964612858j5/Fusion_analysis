@@ -75,7 +75,7 @@ def test_roi_selection_updates_intensity_title_and_all_closed(tmp_path, monkeypa
         w._sync_step0_roi_blocks()
         panel = page.intensity_panel_widget()
         win = page.display.ensure_intensity()
-        assert panel.title() == "Intensity — Shared · R1 A"
+        assert panel.title() == "Intensity — Shared"
         assert page._roi_strip.apply_button is None
         assert win.windowTitle() == panel.title()
         page._roi_strip.visibility_changed.emit(0, False)

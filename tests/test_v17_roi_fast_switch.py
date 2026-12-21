@@ -482,3 +482,395 @@ def test_visibility_session_round_trip_and_legacy(app, tmp_path, monkeypatch):
             assert w._active_roi['name'] == 'A'
     finally:
         w.close()
+
+
+@pytest.fixture
+def intensity_case(app, tmp_path, monkeypatch):
+    import numpy as np
+    import tifffile
+    from test_step1_preseg_run_ui import _window
+    from test_multiroi_roi_ui import _rois
+
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    page = w._step0
+    tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16),
+                     ome=True, metadata={'axes': 'CYX'})
+    image = np.full((128, 128), 900, np.float32)
+    image[:11, :11] = np.arange(121).reshape(11, 11) + 10
+    image[:11, 20:31] = np.arange(121).reshape(11, 11) + 300
+    page.install_tissue_lowres('CD3', page.tissue_dataset_token(), image)
+    page.install_tissue_lowres('DAPI', page.tissue_dataset_token(), image + 1000)
+    page._rebuild_channel_list()
+    page._roi_model.adopt(rois=_rois()[:2], patches=[], full_wsi_mode=False)
+    w._sync_step0_roi_blocks()
+    calls = []
+    sample = page._roi_intensity_samples
+    def record(array, *args, **kwargs):
+        calls.append((page.intensity_roi_key(), array))
+        return sample(array, *args, **kwargs)
+    monkeypatch.setattr(page, '_roi_intensity_samples', record)
+    yield w, page, image, calls
+    w.close()
+    w.deleteLater()
+    app.processEvents()
+
+
+def test_closed_intensity_samples_nothing(app, intensity_case):
+    w, page, image, calls = intensity_case
+    page._roi_strip.buttons[1].click()
+    page._roi_strip.buttons[0].click()
+    assert calls == []
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    w._display.intensity_window().hide()
+    calls.clear()
+    page._roi_strip.buttons[1].click()
+    page.wake_intensity_pixels('CD3')
+    assert calls == []
+
+
+def test_open_intensity_samples_only_inspected_channel(app, intensity_case):
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    wb = page._cond_workbench
+    assert wb.active_channel() == 'CD3'
+    calls.clear()
+    page._roi_strip.buttons[1].click()
+    assert calls and all(a is image for _, a in calls)
+    assert wb._raw['DAPI'] is None
+    assert wb._histogram._data_range == pytest.approx((300, 408))
+    calls.clear()
+    page.wake_intensity_pixels('DAPI')
+    assert not calls
+
+
+def test_reopen_and_late_overview_use_latest_roi(app, intensity_case, monkeypatch):
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    wb = page._cond_workbench
+    w._display.intensity_window().hide()
+    page._roi_strip.buttons[1].click()
+    calls.clear()
+    page.wake_intensity_pixels('CD3')
+    assert not calls
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    assert wb._histogram._data_range == pytest.approx((300, 408))
+    original_lowres = page._slide_lowres_array
+    pending = [True]
+    def delayed(channel, **kwargs):
+        if channel == 'CD3' and pending[0]:
+            return None
+        return original_lowres(channel, **kwargs)
+    monkeypatch.setattr(page, '_slide_lowres_array', delayed)
+    monkeypatch.setattr(page.display, 'ensure_lowres', lambda channels: None)
+    page._roi_strip.buttons[0].click()
+    page._roi_strip.buttons[1].click()
+    assert wb._raw['CD3'] is None
+    pending[0] = False
+    page.install_tissue_lowres('CD3', page.tissue_dataset_token(), image)
+    page.wake_intensity_pixels('CD3')
+    assert wb._histogram._data_range == pytest.approx((300, 408))
+    assert calls and all(key == page.intensity_roi_key() for key, _ in calls[-1:])
+
+
+def test_shared_title_windows_reset_and_dots_survive_focus(app, intensity_case):
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    wb = page._cond_workbench
+    assert wb._inspector.title() == 'Intensity — Shared'
+    assert w._display.intensity_window().windowTitle() == 'Intensity — Shared'
+    wb._sp_min.setValue(20)
+    wb._sp_max.setValue(110)
+    before = page.display.state.mapping('CD3')
+    row = page._channel_rows['CD3']['row_widget']
+    dot = row.state_slot.property('state')
+    page._roi_strip.buttons[1].click()
+    assert page.display.state.mapping('CD3') == before
+    assert row.state_slot.property('state') == dot
+    assert wb._inspector.title() == 'Intensity — Shared'
+    wb._btn_reset.click()
+    from block01.core.display_mapping import seed_display_range
+    assert wb._sp_min.value() == pytest.approx(seed_display_range(image)[0], abs=0.05)
+    assert wb._sp_max.value() == pytest.approx(seed_display_range(image)[1], abs=0.05)
+    page._roi_strip.visibility_changed.emit(0, False)
+    page._roi_strip.visibility_changed.emit(1, False)
+    assert not wb._inspector.isEnabled()
+    assert not wb._btn_auto.isEnabled() and not wb._btn_reset.isEnabled()
+    assert wb._roi_samples_hint.text() == 'Show an ROI first.'
+
+
+def test_reopen_with_all_rois_hidden_clears_histogram(app, intensity_case):
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    wb = page._cond_workbench
+    assert wb._histogram._data_range == pytest.approx((10, 118))
+    w._display.intensity_window().hide()
+    page._roi_strip.buttons[1].click()
+    page._roi_strip.visibility_changed.emit(0, False)
+    page._roi_strip.visibility_changed.emit(1, False)
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    assert wb._raw['CD3'] is None
+    assert wb._histogram._data_range == pytest.approx((0, 1))
+    assert wb._inspector.title() == 'Intensity — Shared'
+    assert w._display.intensity_window().windowTitle() == 'Intensity — Shared'
+    assert not wb._inspector.isEnabled()
+
+
+def test_noncurrent_roi_visibility_preserves_histogram_zoom(app, intensity_case):
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    histogram = page._cond_workbench._histogram
+    view = histogram._plot.getPlotItem().getViewBox()
+    view.setXRange(30, 60, padding=0)
+    zoom = view.viewRange()[0]
+    calls.clear()
+    page._roi_strip.visibility_changed.emit(1, False)
+    page._roi_strip.visibility_changed.emit(1, True)
+    app.processEvents()
+    assert calls == []
+    assert view.viewRange()[0] == pytest.approx(zoom)
+    assert histogram._data_range == pytest.approx((10, 118))
+
+
+def test_reopen_after_deleting_last_roi_shows_whole_slide(app, intensity_case):
+    w, page, image, calls = intensity_case
+    from test_multiroi_roi_ui import _rois
+
+    rois = _rois()[:2]
+    page.overview.set_rois_and_patches(rois, [], full_wsi_mode=False)
+    page._on_rois_changed(rois)
+    w._sync_step0_roi_blocks()
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    wb = page._cond_workbench
+    assert wb._histogram._data_range == pytest.approx((10, 118))
+    w._display.intensity_window().close()
+    navigator = page._ensure_tissue_navigator()
+    navigator.show()
+    app.processEvents()
+    for index in (1, 0):
+        page._roi_list.setCurrentRow(index)
+        assert page._btn_del_roi.isEnabled()
+        page._btn_del_roi.click()
+        app.processEvents()
+    assert page.intensity_roi_key() == 'full_wsi'
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    assert wb._inspector.title() == 'Intensity'
+    assert w._display.intensity_window().windowTitle() == 'Intensity'
+    assert wb._histogram._data_range == pytest.approx((10, 900))
+    assert wb._btn_auto.isEnabled() and wb._btn_reset.isEnabled()
+
+
+def test_step0_focus_defers_step1_viewer_until_entry(app, tmp_path, monkeypatch):
+    import numpy as np
+    import tifffile
+    from test_step1_preseg_run_ui import _window
+    from test_multiroi_roi_ui import _rois
+    from test_step1_viewer_mount import _stack_factory
+    from block01.ui.step1_viewer_host import Step1ViewerHost
+    from block01.ui.step1_viewer_mount import Step1WholeSlideMount
+
+    w = _window(app, tmp_path, monkeypatch, n_patches=0)
+    try:
+        page = w._step0
+        tifffile.imwrite(page.ome_path, np.zeros((2, 128, 128), dtype=np.uint16), ome=True, metadata={'axes': 'CYX'})
+        rois = _rois()
+        page._roi_model.adopt(rois=rois, patches=[], full_wsi_mode=False)
+        w._rois, w._active_roi = rois, rois[0]
+        w._sync_step0_roi_blocks()
+        factory = _stack_factory([])
+        host = Step1ViewerHost(stack_factory=lambda path, channel, table, parent:
+                               factory(path, channel or 'DAPI', table, parent))
+        mount = Step1WholeSlideMount(w, host=host, parent=w, gpu=False)
+        w._step1_mount = mount
+        assert mount.open('DAPI')
+        calls = []
+        original = mount.sync_source
+        def record(reason='source'):
+            calls.append((reason, w._active_roi))
+            return original(reason)
+        monkeypatch.setattr(mount, 'sync_source', record)
+        w._set_step_active(0)
+        for index in (1, 0, 1, 2):
+            page._roi_strip.buttons[index].click()
+        assert calls == []
+        assert w._active_roi is rois[2]
+        w._set_step_active(1)
+        assert calls == [('handoff', rois[2])]
+        assert mount.viewer.source_moved() is False
+        w._set_step_active(0)
+        page._roi_strip.buttons[0].click()
+        w._set_step_active(1)
+        calls.clear()
+        w._set_step_active(0)
+        page._roi_strip.buttons[1].click()
+        page._roi_strip.buttons[0].click()
+        assert calls == []
+        w._set_step_active(1)
+        assert w._active_roi is rois[0]
+        assert mount.viewer.source_moved() is False
+        w._set_step_active(0)
+        calls.clear()
+        page._roi_strip.buttons[2].click()
+        page._roi_strip.visibility_changed.emit(2, False)
+        assert w._active_roi is rois[0]
+        assert calls == []
+        w._set_step_active(1)
+        assert calls == [('handoff', rois[0])]
+        assert mount.viewer.source_moved() is False
+        w._set_step_active(0)
+        page._roi_strip.visibility_changed.emit(0, False)
+        page._roi_strip.visibility_changed.emit(1, False)
+        calls.clear()
+        w._set_step_active(1)
+        assert w._active_roi is None and not calls and host.isHidden()
+        w._set_step_active(0)
+        page._roi_strip.visibility_changed.emit(1, True)
+        assert w._active_roi is rois[1] and not calls
+        w._set_step_active(1)
+        assert calls == [('handoff', rois[1])]
+        assert mount.viewer.source_moved() is False
+    finally:
+        w.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("scenario", ["roi", "colour", "dataset"])
+def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario):
+    import numpy as np
+    import test_step1_viewer_mount as tm
+    from block01.ui.main_window import MainWindow
+    from block01.ui.step0.roi_context_model import Patch
+    from block01.ui.step1_presegmentation.montage_supply import MontageSupply
+    from test_multiroi_roi_ui import _rois
+
+    w = MainWindow()
+    w._step1_session_timer.blockSignals(True)
+    page = w._step0
+    rois = _rois()
+    patches = [Patch((1, 8, 1, 8), 1), Patch((1, 8, 22, 29), 2)]
+    page.nucleus_channel = 'DAPI'
+    page.overview.full_h = page.overview.full_w = 2048
+    page.overview.set_rois_and_patches(rois, patches, full_wsi_mode=False)
+    page._roi_model.adopt(rois=rois, patches=patches, full_wsi_mode=False)
+    w._rois, w._active_roi = rois, rois[0]
+    w._roi_slide_id = 'synthetic'
+    w.step0_output = {'patches': patches}
+    w._sync_step0_roi_blocks()
+    w._on_rois_changed(rois)
+    w._on_patches(patches[:1])
+    w._step1_context_ready = True
+    original_raw = tm._RawPyramid
+    class Second(original_raw):
+        def source_identity(self):
+            from block01.viewer.tile_types import SourceIdentity
+            return SourceIdentity(dataset_path='/x/second.ome.tif', dataset_fingerprint='2:2', stage='raw')
+        def read_region(self, *args, **kwargs):
+            data, offset = super().read_region(*args, **kwargs)
+            return data * .25, offset
+    def factory(path, channel, table, parent):
+        monkeypatch.setattr(tm, '_RawPyramid', Second if 'second' in path else original_raw)
+        return tm._stack_factory([])(path, channel or 'DAPI', table, parent)
+    host = tm.Step1ViewerHost(stack_factory=factory)
+    mount = tm.Step1WholeSlideMount(w, host=host, parent=w, gpu=False)
+    w._step1_mount = mount
+    mount.install(w.viewer_tab.layout(), w.prev_gv)
+    w.loader = SimpleNamespace(ch_map={'DAPI': 0}, read_region=lambda ch, y0, y1, x0, x1, **kw:
+                               np.zeros((y1-y0, x1-x0), np.uint16), filepath='/x/c4.ome.tif',
+                               shape=(2048, 2048), channel_names=lambda: list(tm.CHANNELS))
+    state, domain = w._display.state, w._display.fusion
+    def configure(identity):
+        state.bind(identity, install={'order': tm.CHANNELS})
+        domain.prepare_restore(identity, {'groups': {}, 'nucleus': {'channel': 'DAPI', 'weight': 1.0}, 'enabled': ['DAPI']})
+        domain.commit_restore('fixture')
+        with state.using_scope(tm.STEP1_SCOPE):
+            state.set_display_visible('DAPI', True)
+            state.set_color('DAPI', '#0000ff')
+            state.set_mapping('DAPI', 0, 500, 1)
+            state.set_selected_channel('DAPI')
+    configure(tm._identity())
+    view = w._preseg_montage
+    painted, requests = [], []
+    original_paint = pg.ImageItem.paint
+    def paint(item, *args):
+        result = original_paint(item, *args)
+        if any(item is image for image in view._images) and item.qimage is not None:
+            painted.append((view.bboxes(), item.qimage.pixelColor(3, 3).getRgb()))
+        return result
+    monkeypatch.setattr(pg.ImageItem, 'paint', paint)
+    original_request = MontageSupply.request
+    def request(supply, *args, **kwargs):
+        requests.append(w._current_step)
+        return original_request(supply, *args, **kwargs)
+    monkeypatch.setattr(MontageSupply, 'request', request)
+    def wait():
+        loop = QtCore.QEventLoop()
+        QtCore.QTimer.singleShot(150, loop.quit)
+        loop.exec()
+    try:
+        w.resize(1200, 800)
+        w.show()
+        w._step1_session_timer.stop()
+        w._go_to_step1()
+        wait()
+        w.right_tabs.setCurrentIndex(w._montage_tab_index)
+        wait()
+        assert painted and painted[-1][1][2] > 0
+        old_pixel = painted[-1][1]
+        w._go_to_step0()
+        wait()
+        requests.clear()
+        if scenario == 'dataset':
+            identity = tm.DatasetIdentity(path='/x/second.ome.tif', fingerprint='2:2')
+            loader = SimpleNamespace(**dict(vars(w.loader), filepath=identity.path))
+            state.bind(identity, install={'order': tm.CHANNELS})
+            page.dataset_committed.emit({'gen': w._dataset_gen_seen + 1, 'ome_path': identity.path})
+            configure(identity)
+            rois = [rois[1], rois[0], rois[2]]
+            page.overview.set_rois_and_patches(rois, patches, full_wsi_mode=False)
+            page._roi_model.adopt(rois=rois, patches=patches, full_wsi_mode=False)
+            def handoff(*args, **kwargs):
+                w._rois, w._active_roi = rois, rois[0]
+                w._roi_slide_id = 'second'
+                w.step0_output['patches'] = patches
+                w._on_rois_changed(rois)
+                w._on_patches(w._filter_patches_to_roi(patches, w._active_roi))
+                w._step1_sync_whole_slide_source('handoff')
+                w._step0_active_roi_id = w._roi_id(w._active_roi)
+                w._sync_step0_roi_blocks()
+                return True
+            monkeypatch.setattr(w, '_load_step0_roi_result', handoff)
+            w._on_step0_complete(dict(channel_remap_config_hash='second', opened_workspace=True,
+                                      loader=loader, ome_tiff_path=identity.path))
+            wait()
+            page._roi_strip.buttons[1].click()
+        else:
+            page._roi_strip.buttons[1].click()
+            if scenario == 'colour':
+                page._cond_workbench.channel_color_changed.emit('DAPI', '#00ff00')
+                page._roi_strip.buttons[0].click()
+        wait()
+        assert requests == []
+        painted.clear()
+        w._go_to_step1()
+        wait()
+        assert painted
+        expected_bbox = tuple(patches[1] if scenario == 'roi' else patches[0])
+        assert all(boxes == [expected_bbox] for boxes, pixel in painted)
+        if scenario == 'colour':
+            assert all(pixel[1] > 0 and pixel[2] == 0 for boxes, pixel in painted)
+        elif scenario == 'dataset':
+            assert all(pixel != old_pixel and 0 < pixel[2] < old_pixel[2] for boxes, pixel in painted)
+    finally:
+        w._close_montage_supply()
+        mount.close()
+        w.close()
+        app.processEvents()

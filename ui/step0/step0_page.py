@@ -4394,18 +4394,14 @@ class Step0Page(QWidget):
         if old != key:
             self._intensity_roi_id = key
             self._intensity_roi = roi
-            self._auto_window_cache.clear()
             wb = getattr(self, "_cond_workbench", None)
             if wb is not None:
                 for name in list(wb._raw):
-                    wb._raw[name] = self._workbench_pixels_async(name)
+                    wb._raw[name] = None
                 wb._raw_range.clear()
-                if key is not None:
-                    self._restore_editor_windows()
-            self._update_roi_sample_hint()
         else:
             self._intensity_roi_id, self._intensity_roi = key, roi
-        title = "Intensity" if roi is None else f"Intensity — Shared · R{index + 1} {roi.get('name', '')}"
+        title = "Intensity" if key == "full_wsi" else "Intensity — Shared"
         wb = getattr(self, "_cond_workbench", None)
         panel = getattr(wb, "_inspector", None)
         if panel is not None:
@@ -4416,7 +4412,13 @@ class Step0Page(QWidget):
         if win is not None:
             win.setWindowTitle(title)
         self._intensity_title = title
-        self._update_roi_sample_hint()
+        if old != key:
+            if key == "full_wsi" and wb is not None and wb.active_channel() in wb._params:
+                wb._ensure_loaded(wb.active_channel())
+                wb._load_params_into_controls(wb.active_channel())
+                self._update_roi_sample_hint()
+            else:
+                self._refresh_inspected_pixels()
         if key is not None:
             self._refresh_all_channel_states()
 
@@ -4446,6 +4448,8 @@ class Step0Page(QWidget):
         if self.intensity_roi_key() is None:
             wb._roi_samples_hint.setText("Show an ROI first.")
             wb._roi_samples_hint.show()
+            wb._btn_auto.setEnabled(False)
+            wb._btn_reset.setEnabled(False)
             return
         if self.intensity_roi_key() == "full_wsi":
             wb._roi_samples_hint.hide()
@@ -4466,6 +4470,28 @@ class Step0Page(QWidget):
         wb._btn_reset.setToolTip("")
         wb._active_lbl.setToolTip(hint)
         wb._roi_samples_hint.setVisible(not available)
+
+    def _refresh_inspected_pixels(self):
+        wb = getattr(self, "_cond_workbench", None)
+        if wb is None:
+            return
+        if self.intensity_roi_key() == "full_wsi":
+            self._update_roi_sample_hint()
+            return
+        name = wb.active_channel()
+        if name in wb._params and not wb._inspector_offscreen():
+            wb._raw[name] = None
+            wb._raw_range.pop(name, None)
+            if self.intensity_roi_key() is not None:
+                has_record = window_tables.get(self._records(SHARED_TABLE), name) is not None
+                wb._ensure_loaded(name)
+                # Installing warm pixels synchronizes an existing shared record
+                # through pixels_installed, including the histogram.
+                if wb._raw.get(name) is None or not has_record:
+                    wb._load_params_into_controls(name)
+            else:
+                wb._load_params_into_controls(name)
+        self._update_roi_sample_hint()
 
     def _workbench_pixels(self, name, blocking=True, resident_only=False):
         """The pixels the Channel Remap workbench works on for `name`.
@@ -4518,9 +4544,14 @@ class Step0Page(QWidget):
         low-res service for a BACKGROUND read (single-flight per channel,
         capped, checked against the dataset on arrival). The arrival comes
         back through `wake_intensity_pixels`, which installs it into the
-        workbench and refills the histogram. No ROI and no patch is involved
-        in any of it.
+        workbench and refills the histogram using the current ROI.
         """
+        wb = getattr(self, "_cond_workbench", None)
+        key = self.intensity_roi_key()
+        if (wb is None or key is None or
+                (key != "full_wsi" and
+                 (wb._inspector_offscreen() or name != wb.active_channel()))):
+            return None
         arr = self._slide_lowres_array(name, blocking=False,
                                        resident_only=True)
         if arr is not None:
@@ -4574,12 +4605,14 @@ class Step0Page(QWidget):
         for had come back -- so a channel selected in Step1 stayed blank
         until something else happened to activate it again.
 
-        Silent for a channel the workbench does not carry, and it draws
-        nothing for a channel the user has moved off: `deliver_pixels` files
-        late arrivals and refills the controls only for the active one.
+        Late arrivals are sampled only for the visible inspector's active
+        channel, using the ROI current at the time of arrival.
         """
         wb = getattr(self, "_cond_workbench", None)
-        if wb is None or not channel:
+        key = self.intensity_roi_key()
+        if (wb is None or not channel or key is None or
+                (key != "full_wsi" and
+                 (wb._inspector_offscreen() or channel != wb.active_channel()))):
             return False
         arr = self._slide_lowres_array(channel, blocking=False,
                                        resident_only=True)
@@ -4780,7 +4813,8 @@ class Step0Page(QWidget):
         images, meta = {}, {}
         for ch in channels:
             arr = None
-            if ch == active:
+            if ch == active and (self.intensity_roi_key() == "full_wsi" or
+                                 not self._cond_workbench._inspector_offscreen()):
                 # The ACTIVE channel is served from what is RESIDENT, and
                 # asked for in the background when it is not. Reading it here
                 # was the last whole-slide decode left on the GUI thread:
@@ -6219,12 +6253,15 @@ class Step0Page(QWidget):
         wb = getattr(self, "_cond_workbench", None)
         if wb is None:
             return None
+        if not wb.inspector_is_detached():
+            wb.inspector_shown.connect(self._refresh_inspected_pixels)
         # Feed the workbench the current dataset/patch first: opening the
         # window engages the internal remap machinery directly; there is no
         # separate tab (see `_engage_conditioning_workbench`).
         self._engage_conditioning_workbench()
         panel = wb.detach_inspector()
         if panel is not None:
+            panel.setTitle(getattr(self, "_intensity_title", "Intensity"))
             self._sync_intensity_to_channel()
         return panel
 

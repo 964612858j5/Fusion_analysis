@@ -123,7 +123,7 @@ def _use_and_save(tmp_path, method, params, **kw):
     run, rdir = _run_on_disk(step1, method, params, **kw)
     w = types.SimpleNamespace(
         _preseg_run=run, _preseg_records=preseg_run.load_records(rdir),
-        _preseg_current=lambda: ("px1", "fh1"), _check_save_unlock=lambda: None,
+        _preseg_current=lambda: ("px1", "fh1"), _preseg_current_for_run=lambda _run: ("px1", "fh1"), _check_save_unlock=lambda: None,
         _refresh_preseg_results=lambda: None, _preseg_step1_dir=lambda: step1,
         _preseg_runs_root=lambda: step1)          # block RM: runs sit in a runs root
     assert MainWindow._on_preseg_use(w, run["combos"][0]["combo_id"]) is True
@@ -399,7 +399,7 @@ def test_a_chosen_stardist_result_survives_the_method_widgets(app, tmp_path):
                                                       diameter=None, flow_threshold=0.4)}
     w = types.SimpleNamespace(
         _preseg_run=run, _preseg_records=preseg_run.load_records(rdir),
-        _preseg_current=lambda: ("px1", "fh1"), _check_save_unlock=lambda: None,
+        _preseg_current=lambda: ("px1", "fh1"), _preseg_current_for_run=lambda _run: ("px1", "fh1"), _check_save_unlock=lambda: None,
         _refresh_preseg_results=lambda: None, _preseg_runs_root=lambda: step1,
         _schedule_step1_session_save=lambda: None, _log_step1_layout=lambda *_: None,
         config=QtWidgets.QWidget(), result_grid=QtWidgets.QWidget(),
@@ -426,7 +426,7 @@ def test_a_restore_makes_the_chosen_parameters_from_the_run(app, tmp_path):
     w = types.SimpleNamespace(
         _params_source=PRESEG_SOURCE,
         _p2_params={"method": method, "params": dict(COMBOS[method], device_preference="gpu_first")},
-        _preseg_current=lambda: ("px1", "fh1"), _preseg_runs_root=lambda: step1,
+        _preseg_current=lambda: ("px1", "fh1"), _preseg_current_for_run=lambda _run: ("px1", "fh1"), _preseg_runs_root=lambda: step1,
         _preseg_methods=types.SimpleNamespace(set_methods=noop, set_progress=noop),
         _preseg_patches=types.SimpleNamespace(set_selected_ids=noop),
         _start_results_for_run=noop, _refresh_preseg_results=noop, _check_save_unlock=noop,
@@ -455,7 +455,7 @@ def test_a_result_from_older_pairing_rules_cannot_be_used(app, tmp_path, method)
     assert not ok and "older cell–nucleus pairing rules" in why
     shown = []
     w = types.SimpleNamespace(_preseg_run=run, _preseg_records=records,
-                              _preseg_current=lambda: ("px1", "fh1"))
+                              _preseg_current=lambda: ("px1", "fh1"), _preseg_current_for_run=lambda _run: ("px1", "fh1"))
     import block01.ui.main_window as mw
     orig = mw.QMessageBox.information
     mw.QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[2]))

@@ -273,12 +273,13 @@ def test_generate_filters_worker_and_refuses_all_off(app, tmp_path, monkeypatch,
         w._rois, w._active_roi, w._roi_slide_id = rois, rois[0], 'slide'
         w._disabled_region_ids = {region_id_of_roi('slide', rois[1])}
         w._save()
-        assert workers and workers[-1]['rois'] == [rois[0], rois[2]]
-        assert [r['roi_name'] for r in w._pending_dapi_input_meta['regions']] == ['A', 'C']
+        assert workers and workers[-1]['rois'] == rois
+        assert [r['roi_name'] for r in w._pending_dapi_input_meta['regions']] == ['A', 'B', 'C']
         w._disabled_region_ids = {region_id_of_roi('slide', r) for r in rois}
         w._save()
-        assert len(workers) == 1
-        assert any('Enable at least one ROI' in text for text in warnings)
+        assert len(workers) == 2
+        assert workers[-1]['rois'] == rois
+        assert not warnings
     finally:
         w.close()
 
@@ -292,12 +293,12 @@ def test_step2_refuses_all_off_before_input_or_worker(app, monkeypatch, rois):
     page.enabled_rois = lambda rois: []
     page._run()
     assert page._worker is None
-    assert any('Enable at least one ROI' in text for text in warnings)
+    assert any('Please load a fused.zarr first.' in text for text in warnings)
     page.set_rois([])  # an empty input list must not become a whole-slide run
     page.enabled_rois = lambda rois: None
     warnings.clear()
     page._run()
-    assert any('Enable at least one ROI' in text for text in warnings)
+    assert any('Please load a fused.zarr first.' in text for text in warnings)
     page.deleteLater()
 
 
@@ -323,8 +324,8 @@ def test_step2_passes_only_enabled_input_rois(app, tmp_path, monkeypatch, rois):
     try:
         with pytest.raises(Captured):
             page._run()
-        assert captured[0]['rois'] == [rois[0], rois[2]]
-        assert regions == [[rois[0], rois[2]]]
+        assert captured[0]['rois'] == rois
+        assert regions == [rois]
     finally:
         page.deleteLater()
 
@@ -333,9 +334,9 @@ def test_step2_filters_its_input_list_by_geometry(rois):
     w = SimpleNamespace(_rois=rois, _enabled_rois=lambda: [rois[0], rois[2]],
                         _roi_id=lambda roi: region_id_of_roi('slide', roi))
     source = [dict(name='renamed', bbox_fullres=rois[0]['bbox_fullres']), rois[1]]
-    assert MainWindow._enabled_step2_rois(w, source) == source[:1]
+    assert MainWindow._enabled_step2_rois(w, source) == source
     w._enabled_rois = lambda: []
-    assert MainWindow._enabled_step2_rois(w, []) is None
+    assert MainWindow._enabled_step2_rois(w, []) == []
 
 
 def test_step2_inputs_match_enabled_geometry(app, tmp_path, monkeypatch, rois):
@@ -350,7 +351,7 @@ def test_step2_inputs_match_enabled_geometry(app, tmp_path, monkeypatch, rois):
         w._rois, w._roi_slide_id = rois, 'slide'
         w._disabled_region_ids = {region_id_of_roi('slide', rois[1])}
         records = [dict(roi_name=r['name'], type='roi', bbox_fullres=r['bbox_fullres'],
-                        polygon_fullres=r.get('polygon_fullres')) for r in (rois[2], rois[0])]
+                        polygon_fullres=r.get('polygon_fullres')) for r in (rois[2], rois[0], rois[1])]
         records[1]['polygon_fullres'] = list(reversed(rois[0]['polygon_fullres']))
         rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records}))
         notices = []
@@ -367,7 +368,7 @@ def test_step2_inputs_match_enabled_geometry(app, tmp_path, monkeypatch, rois):
         rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records}))
         w._disabled_region_ids.clear()
         w._rm_bind_step2()
-        assert not w._step2._fuse_items and notices
+        assert [i["run"] for i in w._step2._fuse_items] == [run] and notices
         w._disabled_region_ids.add(region_id_of_roi('slide', rois[1]))
         records[0]['bbox_fullres'] = [40, 51, 0, 10]
         rs.write_params(run, dict(rs.read_params(run), geometry={'regions': records}))

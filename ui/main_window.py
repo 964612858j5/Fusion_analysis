@@ -5674,7 +5674,7 @@ class MainWindow(QMainWindow):
             # Block A9-O3-6 (P3'): the pixel identity is worked out ONCE for
             # this restore -- it opens the corrected arrays on disk, and the
             # restore asked for it twice (~65 ms each on the A5 slide).
-            current = self._preseg_current()
+            current = self._preseg_current_for_run(run)
             if used and self._params_source == PRESEG_SOURCE:
                 key, fhash, ident, comps = _preseg_parts(current)
                 ok, _why = preseg_run.selectable(run, self._preseg_records, used, key, fhash,
@@ -5977,10 +5977,8 @@ class MainWindow(QMainWindow):
         # rewrites the correct run in place) is not an input any more.
         current = self._rm_region_key(
             (run_store.read_params(upstream).get("geometry") or {}).get("rois")) if upstream else None
-        if self._rois and not self._enabled_rois():
-            stale = list(runs)
-        elif len(self._rois) > 1:
-            expected = sorted(self._roi_id(r) for r in self._enabled_rois())
+        if len(self._rois) > 1:
+            expected = sorted(self._roi_id(r) for r in self._rois)
             def matches(run):
                 if not self._roi_slide_id:
                     return False
@@ -6002,7 +6000,7 @@ class MainWindow(QMainWindow):
         items = [self._rm_fuse_item(r) for r in runs]
         items = [i for i in items if i is not None]
         if stale and self._rois and not items:
-            QMessageBox.information(self, "Step2 input", "Some Generate results do not match the enabled ROIs or their geometry. Generate again to use the current selection.")
+            QMessageBox.information(self, "Step2 input", "Some Generate results do not match the current ROI geometry. Generate again to use the current ROIs.")
         chosen = next((r for r in chain if run_store.kind_of(r) == "fuse"), "")
         if hasattr(step2, "set_fuse_runs"):
             step2.set_fuse_runs(items, chosen if chosen in runs else (runs[0] if runs else ""))
@@ -7035,10 +7033,10 @@ class MainWindow(QMainWindow):
         return ""
 
     # ── the pre-segmentation run (plan block C, step 4) ─────────────────
-    def _preseg_region(self, manifest):
+    def _preseg_region(self, manifest, roi=None):
         """(roi record or None, bounds): the analysis ROI and the region a
         read window is cut to -- the ROI's bbox, or the whole slide."""
-        roi = self._active_roi
+        roi = self._active_roi if roi is None else roi
         whole = (manifest or {}).get("analysis_region_type") == "full_wsi" or not roi
         if whole:
             h, w = getattr(self.loader, "shape", (0, 0))
@@ -7046,10 +7044,10 @@ class MainWindow(QMainWindow):
         bbox = [int(v) for v in roi.get("bbox_fullres") or []]
         return ({"bbox_fullres": bbox, "polygon_fullres": roi.get("polygon_fullres")}, bbox)
 
-    def _preseg_source(self):
+    def _preseg_source(self, roi=None):
         """(pixel_key, source dict, manifest) for what Step1 holds now, or
         (None, None, None) when there is no handoff to be bound to."""
-        if self._rois and self._active_roi is None:
+        if self._rois and roi is None and self._active_roi is None:
             return None, None, None
         ident = self._settings_binding()
         if not ident:
@@ -7059,10 +7057,11 @@ class MainWindow(QMainWindow):
                 manifest = json.load(f) or {}
         except (OSError, ValueError):
             return None, None, None
-        roi, _ = self._preseg_region(manifest)
+        target = roi if roi is not None else self._active_roi
+        roi, _ = self._preseg_region(manifest, target)
         zpath = self._corrected_zarr_path or manifest.get("corrected_zarr_path") or ""
         target = ({} if manifest.get("analysis_region_type") == "full_wsi" else
-                  self._active_roi or {})
+                  target or {})
         roi_name = target.get("name") or manifest.get("active_roi") or None
         products = {ch: preseg_run.product_meta(open_corrected_channel_array(zpath, ch, roi_name))
                     for ch in (manifest.get("corrected_decisions") or {})}
@@ -7439,12 +7438,39 @@ class MainWindow(QMainWindow):
     def _montage_supply(self):
         """The montage's supply, made when there is a provider to read from."""
         provider = self._montage_provider()
+        run = self._preseg_run
+        if provider is not None and run is not None:
+            from .step1_viewer_host import Step1TileProvider
+            from ..viewer.step1_source import Step1SourceTable
+            geometry = ((run.get("source") or {}).get("pixel_identity") or {}).get("roi") or run.get("roi") or {}
+            bbox = geometry.get("bbox_fullres") or None
+            roi = next((r for r in self._rois if list(r.get("bbox_fullres") or []) == list(bbox or [])
+                          and [[float(v) for v in p] for p in (r.get("polygon_fullres") or [])]
+                          == [[float(v) for v in p] for p in (geometry.get("polygon_fullres") or [])]), None)
+            if bbox and roi is None:
+                self._close_montage_supply()
+                return None
+            raw = getattr(provider, "_raw", provider)
+            supply = self._preseg_montage_supply
+            old = getattr(supply, "provider", None)
+            table = getattr(old, "source_table", None)
+            name = (roi or {}).get("name") or ""
+            if (getattr(old, "_raw", None) is raw and table is not None
+                    and table._roi_name == name and table._roi_bbox == (tuple(bbox) if bbox else None)
+                    and table._path == str(self._corrected_zarr_path or "")
+                    and table._decisions == {str(k): str(v or "").strip().lower() for k, v in (self._corrected_decisions or {}).items()}):
+                provider = old
+            else:
+                table = Step1SourceTable(decisions=self._corrected_decisions,
+                                         corrected_zarr_path=self._corrected_zarr_path,
+                                         roi_name=name, roi_bbox=bbox)
+                provider = Step1TileProvider(raw, table)
         supply = self._preseg_montage_supply
         if supply is not None and supply.provider is not provider:
             self._close_montage_supply()
             supply = None
         if supply is None and provider is not None:
-            key = self._preseg_current()[0]
+            key = (self._preseg_current_for_run(run) if run is not None else self._preseg_current())[0]
             supply = MontageSupply(provider, key or "", parent=self)
             supply.composed.connect(self._on_montage_composed)
             supply.missing.connect(self._on_montage_missing)
@@ -7761,18 +7787,49 @@ class MainWindow(QMainWindow):
         return (key, snapshot.get("hash"), (source or {}).get("pixel_identity"),
                 (snapshot.get("bound_to") or {}).get("components"))
 
+    def _preseg_current_for_run(self, run):
+        frozen = (run.get("source") or {}).get("pixel_identity") or {}
+        geometry = frozen.get("roi") or run.get("roi") or {}
+        bbox = geometry.get("bbox_fullres") or None
+        polygon = [[float(v) for v in p] for p in (geometry.get("polygon_fullres") or [])]
+        if bbox:
+            roi = next((r for r in self._rois
+                        if list(r.get("bbox_fullres") or []) == list(bbox)
+                        and [[float(v) for v in p] for p in (r.get("polygon_fullres") or [])] == polygon), None)
+            if roi is None:
+                snapshot = self._committed_fusion_settings() or {}
+                return (None, snapshot.get("hash"), None,
+                        (snapshot.get("bound_to") or {}).get("components"))
+            key, source, _ = self._preseg_source(roi)
+        else:
+            return self._preseg_current()
+        snapshot = self._committed_fusion_settings() or {}
+        identity = (source or {}).get("pixel_identity")
+        if identity and frozen and any(
+                entry.get("product") != (identity.get("channels", {}).get(ch) or {}).get("product")
+                for ch, entry in (frozen.get("channels") or {}).items()):
+            return (None, snapshot.get("hash"), None,
+                    (snapshot.get("bound_to") or {}).get("components"))
+        return (key, snapshot.get("hash"), identity,
+                (snapshot.get("bound_to") or {}).get("components"))
+
     def _refresh_preseg_results(self, current=None):
         """Each row's state, and whether the chosen result is still valid.
         `current`: `_preseg_current()` already worked out by the caller in
         the same handler (A9-O3-6, P3')."""
         run = self._preseg_run
-        key, fhash, ident, comps = _preseg_parts(current if current is not None
-                                                  else self._preseg_current())
+        key, fhash, ident, comps = _preseg_parts(
+            self._preseg_current_for_run(run) if run is not None and
+            (((run.get("source") or {}).get("pixel_identity") or {}).get("roi") or run.get("roi")) else
+            (current if current is not None else self._preseg_current()))
         supply = self.__dict__.get("_preseg_montage_supply")
         if supply is not None and key is not None:
             supply.set_pixel_key(key)             # other pixels: its caches go
         sel = self._preseg_selected
-        if sel is not None and preseg_run.is_stale(sel["run"], key, fhash, ident, comps):
+        selected_current = (self._preseg_current_for_run(sel["run"])
+                            if sel is not None and sel["run"] is not run
+                            else (key, fhash, ident, comps))
+        if sel is not None and preseg_run.is_stale(sel["run"], *_preseg_parts(selected_current)):
             self._drop_preseg_selection()
             sel = None
         panel = self._preseg_results
@@ -7827,7 +7884,7 @@ class MainWindow(QMainWindow):
         run = sel["run"]
         records = preseg_run.load_records(preseg_run.run_dir(self._preseg_runs_root(),
                                                             run["run_id"]))
-        key, fhash, ident, comps = _preseg_parts(self._preseg_current())
+        key, fhash, ident, comps = _preseg_parts(self._preseg_current_for_run(run))
         ok, why = preseg_run.selectable(run, records, sel["combo_id"], key, fhash, ident,
                                         comps)
         return ok, why
@@ -7868,7 +7925,7 @@ class MainWindow(QMainWindow):
         run = self._preseg_run
         if run is None:
             return False
-        key, fhash, ident, comps = _preseg_parts(self._preseg_current())
+        key, fhash, ident, comps = _preseg_parts(self._preseg_current_for_run(run))
         ok, why = preseg_run.selectable(run, self._preseg_records, combo_id, key, fhash,
                                         ident, comps)
         if not ok:
@@ -8402,10 +8459,7 @@ class MainWindow(QMainWindow):
         return [r for r in self._rois if self._roi_id(r) not in self._disabled_region_ids]
 
     def _enabled_step2_rois(self, rois):
-        enabled = {self._roi_id(roi) for roi in self._enabled_rois()}
-        if self._rois and not enabled:
-            return None
-        return [roi for roi in rois if self._roi_id(roi) in enabled]
+        return list(rois)
 
     def _draw_roi_outline(self, owner, graphics, vb, roi, scale=1.0):
         from .regions.overlay import RegionsOverlay
@@ -10755,43 +10809,49 @@ class MainWindow(QMainWindow):
         return out
 
     def _fusion_component_identity(self, fusion_config):
-        """{channel: [correction decision, write token]} of the fusion's
-        component channels, as the current Step0 result holds them (the
-        token changes with every rewrite of a channel's pixels)."""
-        _key, source, _manifest = self._preseg_source()
-        chans = ((source or {}).get("pixel_identity") or {}).get("channels") or {}
+        """Correction decisions and saved product identities in ROI order."""
+        if not self._rois:
+            _key, source, _manifest = self._preseg_source()
+            chans = ((source or {}).get("pixel_identity") or {}).get("channels") or {}
+            return {ch: [str((chans.get(ch) or {}).get("decision") or "original"),
+                         str(((chans.get(ch) or {}).get("product") or {}).get("source_identity") or "")]
+                    for ch in sorted(self._fusion_components(fusion_config))}
+        ident = self._settings_binding()
+        try:
+            with open(ident["manifest_path"], encoding="utf-8") as f:
+                manifest = json.load(f) or {}
+        except (TypeError, KeyError, OSError, ValueError):
+            manifest = {}
+        decisions = manifest.get("corrected_decisions") or {}
+        zpath = self._corrected_zarr_path or manifest.get("corrected_zarr_path") or ""
+        targets = self._rois if self._rois and manifest.get("analysis_region_type") != "full_wsi" else [None]
         out = {}
         for ch in sorted(self._fusion_components(fusion_config)):
-            entry = chans.get(ch) or {}
-            out[ch] = [str(entry.get("decision") or "original"),
-                       str((entry.get("product") or {}).get("source_identity") or "")]
+            decision = str(decisions.get(ch) or "original").strip().lower()
+            tokens = [str((preseg_run.product_meta(open_corrected_channel_array(
+                zpath, ch, (roi or {}).get("name") or manifest.get("active_roi") or None))
+                or {}).get("source_identity") or "") if ch in decisions else ""
+                for roi in targets]
+            out[ch] = [decision, tokens[0] if len(tokens) == 1 else tokens]
         return out
 
     def _changed_fusion_components(self, snapshot):
-        """The component channels whose correction changed since `snapshot`
-        was saved (user ruling 2026-11-02: as if their weight had changed).
-        [] for a snapshot that recorded none."""
         saved = ((snapshot or {}).get("bound_to") or {}).get("components")
         if not isinstance(saved, dict):
             return []
         now = self._fusion_component_identity(snapshot.get("fusion_config"))
-        _key, _source, manifest = self._preseg_source()
-        zpath = self._corrected_zarr_path or (manifest or {}).get("corrected_zarr_path") or ""
         changed = []
         for ch in set(saved) | set(now):
-            previous = list(saved.get(ch) or [])
-            current = list(now.get(ch) or [])
+            previous, current = saved.get(ch), now.get(ch)
             if previous == current:
                 continue
-            if (len(previous) == 2 and len(current) == 2
-                    and previous[0] == current[0] and previous[1]):
-                identities = {
-                    str((preseg_run.product_meta(open_corrected_channel_array(
-                        zpath, ch, roi.get("name"))) or {}).get("source_identity") or "")
-                    for roi in (self._rois or []) if roi.get("name")
-                }
-                if previous[1] in identities:
-                    continue
+            if (isinstance(previous, list) and len(previous) == 2
+                    and isinstance(current, list) and len(current) == 2
+                    and previous[0] == current[0] and isinstance(previous[1], str)
+                    and isinstance(current[1], list)
+                    and ((previous[1] and previous[1] in current[1])
+                         or (not previous[1] and not any(current[1])))):
+                continue
             changed.append(ch)
         return sorted(changed)
 
@@ -11377,7 +11437,7 @@ class MainWindow(QMainWindow):
     def _expected_dapi_input_meta(self, worker_fcfg, _method=None):
         # `_method` is ignored: one image for every method (user ruling
         # 2026-11-10); kept so older callers still work.
-        active_roi = self._active_roi or (self._rois[0] if self._rois else None)
+        active_roi = self._rois[0] if self._rois else None
         regions = []
         if self._rois:
             for roi in self._rois:
@@ -11949,10 +12009,7 @@ class MainWindow(QMainWindow):
         pre-segmentation needed. With a result chosen (Use) its parameters
         are saved too, as Step2's; without one only the image is written and
         Step2 starts from its manual default."""
-        enabled_rois = self._enabled_rois()
-        if self._rois and not enabled_rois:
-            QMessageBox.warning(self, "Generate", "Enable at least one ROI before running.")
-            return
+        enabled_rois = list(self._rois)
         preseg_cfg = None
         if self._params_source == PRESEG_SOURCE:     # a result chosen with Use
             ok, why = self._preseg_selection_valid()
@@ -12067,13 +12124,6 @@ class MainWindow(QMainWindow):
         worker_fcfg = dict(fcfg)
         worker_fcfg["nucleus"] = {"channel": nuc_ch, "weight": 1.0}
         self._pending_dapi_input_meta = self._expected_dapi_input_meta(worker_fcfg)
-        if self._rois and len(enabled_rois) != len(self._rois):
-            meta = self._pending_dapi_input_meta
-            names = {str(r.get("name") or r.get("display_name") or "") for r in enabled_rois}
-            meta["regions"] = [r for r in meta["regions"] if r["roi_name"] in names]
-            shapes = [r["shape"] for r in meta["regions"]]
-            meta["shape"] = shapes[0] if len(shapes) == 1 else shapes
-            meta["config_hash"] = self._step1_config_hash(meta)
         # Block DV (§3.3, §3.12): inside a workspace, a Generate either
         # returns to an existing version with the same content (its fused
         # products are reused) or makes a new one in its own folder.
@@ -12168,12 +12218,12 @@ class MainWindow(QMainWindow):
         # longer says which pixels a fused product was made of: the
         # component channels' correction identities (as the committed
         # settings recorded them) do. Absent in settings saved before.
-        components = ((self._committed_fusion_settings() or {}).get("bound_to")
-                      or {}).get("components")
+        components = self._fusion_component_identity(
+            (self._committed_fusion_settings() or {}).get("fusion_config"))
         if components:
             key["components"] = components
         from ..core.project_identity import region_id_of_roi
-        key["region_geometry"] = sorted(region_id_of_roi("geometry", r) for r in self._enabled_rois())
+        key["region_geometry"] = sorted(region_id_of_roi("geometry", r) for r in self._rois)
         return key
 
     def _rm_regions(self):
@@ -12183,7 +12233,7 @@ class MainWindow(QMainWindow):
                      "type": r.get("type") or r.get("analysis_region_type") or "roi",
                      "bbox_fullres": [int(v) for v in r.get("bbox_fullres") or []],
                      "polygon_fullres": r.get("polygon_fullres") or None}
-                    for r in (self._enabled_rois() if hasattr(self, "_enabled_rois") else self._rois)]
+                    for r in self._rois]
         h, w = (int(v) for v in self.loader.shape[:2])
         return [{"roi_name": "full", "bbox_fullres": [0, h, 0, w], "polygon_fullres": None}]
 
@@ -12226,7 +12276,10 @@ class MainWindow(QMainWindow):
         params = run_store.read_params(run_dir)
         fused = [os.path.join(run_dir, r["zarr_name"]) for r in params.get("regions") or []
                  if r.get("zarr_name")]
-        if not fused or not all(os.path.isdir(p) for p in fused):
+        expected = self._rm_regions()
+        products = params.get("regions") or []
+        if ((self._rois and [r.get("roi_name") for r in products] != [r.get("roi_name") for r in expected])
+                or len(fused) != len(expected) or not all(os.path.isdir(p) for p in fused)):
             return False
         print(f"[Step1] nothing changed since {os.path.basename(run_dir)}: its products "
               f"are reused")

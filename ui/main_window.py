@@ -4200,7 +4200,8 @@ class MainWindow(QMainWindow):
         else:
             self.step0_done = False
             self._step1_context_ready = False
-            self.prev_status.setText("Step0 saved, but its handoff could not be loaded. Step1 is not ready.")
+            if accepted is not None:
+                self.prev_status.setText("Step0 saved, but its handoff could not be loaded. Step1 is not ready.")
 
         self.step1_done = False
         self._step2._out_edit.setText(self.step0_output.get("step2_dir") or OUTPUT_DIR)
@@ -4209,12 +4210,12 @@ class MainWindow(QMainWindow):
         # §16.4).
         # (still pending after a later Step0 Save: the draft is restored, or
         # kept, only when Step1 is entered -- codex RM-1 review 2)
-        self._rm_auto_step1 = bool(accepted is True and (
+        self._rm_auto_step1 = bool(accepted in (True, None) and (
             self.step0_output.get("opened_workspace")
             or self.__dict__.get("_rm_auto_step1")))
         if accepted is not True and self.step0_output.get("opened_workspace"):
             self._step0._windows_workspace = None
-        if accepted is True and self.step0_output.get("opened_workspace"):
+        if accepted in (True, None) and self.step0_output.get("opened_workspace"):
             self._rm_step2_draft_pending = True
             self._rm_step4_draft_pending = True
         if accepted is True:
@@ -4222,6 +4223,41 @@ class MainWindow(QMainWindow):
         # SAVE-ONLY: stay in Step0; the user enters Step1 explicitly.
         self._update_next_button()
         self._log_step1_layout("Step0 complete (save-only, no auto-jump)")
+
+    def _check_correction_results(self, manifest=None):
+        from .step0.search_ctrl import correction_product_problem
+
+        if manifest is None:
+            manifest = step0_handoff.read_manifest(
+                (self.step0_output or {}).get("step0_manifest_path") or "")
+        if not manifest:
+            return False
+        try:
+            with open(manifest.get("correction_config_path"), encoding="utf-8") as f:
+                config = json.load(f)
+            with open(manifest.get("roi_config_path"), encoding="utf-8") as f:
+                rois = json.load(f)
+            decisions = {str(ch): str(method).strip().lower()
+                         for ch, method in (config.get("channel_decisions") or {}).items()
+                         if str(method).strip().lower() in {"tophat", "cucim"}}
+            decisions.update(manifest.get("corrected_decisions") or {})
+        except (OSError, TypeError, ValueError, AttributeError):
+            return False
+        try:
+            root = zarr.open(manifest.get("corrected_zarr_path"), mode="r")
+            dict(root.attrs)
+        except Exception:
+            root = None
+        problem = correction_product_problem(root, rois, decisions)
+        if problem:
+            print(f"[Step0] Correction results incomplete: {problem}")
+            self.step0_done = False
+            self._step1_context_ready = False
+            self._go_to_step0()
+            QMessageBox.warning(self, "Correction results",
+                                "Correction results are incomplete. Save again in Step0.")
+            return None
+        return True
 
     @_perf("restore.load_step0_handoff")
     def _load_step0_roi_result(self, _checked=False, auto=False, roi_view_override=None):
@@ -4372,10 +4408,13 @@ class MainWindow(QMainWindow):
         cfg_path = _path(manifest.get("correction_config_path"), manifest_base)
         roi_path = _path(manifest.get("roi_config_path"), manifest_base)
         patch_path = _path(manifest.get("patch_config_path"), manifest_base)
-        required_paths = (cfg_path, roi_path, patch_path, corr_path)
+        required_paths = (cfg_path, roi_path, patch_path)
         if any(not path or not os.path.exists(path) for path in required_paths):
             print("[Step1] authoritative handoff artifact is missing")
             return False
+        correction_check = self._check_correction_results(manifest)
+        if correction_check is not True:
+            return correction_check
         # Remap is optional, but when the manifest declares one both its
         # path and semantic hash are authoritative.  Never substitute a
         # Step0 widget/legacy Step1.5 path when this check fails.
@@ -4446,7 +4485,9 @@ class MainWindow(QMainWindow):
                         })
             except Exception as e:
                 print(f"[Step1] failed to inspect corrected zarr: {e}")
-                return False
+                if corrected_mode == "roi_only":
+                    rois = []
+                corr_path, corrected_mode = "", ""
         self._corrected_zarr_path = corr_path if corr_path and os.path.exists(corr_path) else ""
         self._corrected_zarr_mode = corrected_mode
         print(f"[Step1] corrected_zarr_mode={corrected_mode or 'none'}")
@@ -5585,9 +5626,13 @@ class MainWindow(QMainWindow):
             "step0_manifest_path": manifest_path,
             "handoff_schema_version": 2,
         }
-        if self._load_step0_roi_result(auto=True) is not True:
-            self._refuse_session("The Step0 result this session names could not be read "
-                                 "(see the terminal).")
+        accepted = self._load_step0_roi_result(auto=True)
+        if accepted is not True:
+            if accepted is None and current_handoff:
+                self.step0_output = current_handoff
+            if accepted is not None:
+                self._refuse_session("The Step0 result this session names could not be read "
+                                     "(see the terminal).")
             return False
 
         # The authoritative reader marks the handoff ready on success.  The
@@ -6153,11 +6198,19 @@ class MainWindow(QMainWindow):
             )
             if has_bound_handoff:
                 with perf_trace.span("step1.entry.load_handoff"):
-                    accepted = self._load_step0_roi_result(auto=True) is True
-            if not accepted:
+                    accepted = self._load_step0_roi_result(auto=True)
+            if accepted is not True:
+                if accepted is None:
+                    return "refused"
                 say("Step1 is not ready: load a valid Step0 handoff or use Load Previous Step1 Session.")
                 return "refused"
             self._step1_context_ready = True
+        else:
+            accepted = self._check_correction_results()
+            if accepted is not True:
+                if accepted is False:
+                    say("Step1 is not ready: load a valid Step0 handoff or use Load Previous Step1 Session.")
+                return "refused"
         return "ready"
 
     @_perf("switch.go_step1")
@@ -6366,14 +6419,24 @@ class MainWindow(QMainWindow):
                 str(handoff.get("step0_manifest_path") or "").strip()
                 and str(handoff.get("step0_dir") or "").strip()
                 and str(handoff.get("step1_dir") or "").strip())
-            accepted = bool(has_bound_handoff
-                            and self._load_step0_roi_result(auto=True) is True)
-            if not accepted:
+            accepted = (self._load_step0_roi_result(auto=True)
+                        if has_bound_handoff else False)
+            if accepted is not True:
+                if accepted is None:
+                    return False
                 self._say_step3_refusal(
                     "Step3 is not ready: load a valid Step0 handoff or use "
                     "Load Previous Step1 Session.")
                 return False
             self._step1_context_ready = True
+        else:
+            accepted = self._check_correction_results()
+            if accepted is not True:
+                if accepted is False:
+                    self._say_step3_refusal(
+                        "Step3 is not ready: load a valid Step0 handoff or use "
+                        "Load Previous Step1 Session.")
+                return False
         return True
 
     def _say_step3_refusal(self, text):

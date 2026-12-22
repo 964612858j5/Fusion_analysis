@@ -67,7 +67,8 @@ def choose(page, monkeypatch, workspace_id):
 def gate(page):
     win = SimpleNamespace(_step0=page, _step1_entry_waits=40,
                           prev_status=SimpleNamespace(setText=lambda _: None),
-                          _step1_context_ready=True, step0_output={})
+                          _step1_context_ready=True, step0_output={"step0_manifest_path": os.path.join(page._roi_context["step_dirs"]["step0"], "step0_roi_result.json")})
+    win._check_correction_results = lambda: MainWindow._check_correction_results(win)
     return MainWindow._handoff_ready(win, lambda: None, lambda _: None)
 
 
@@ -79,12 +80,13 @@ def assert_entries_open(page):
     win = SimpleNamespace(
         _step0=page, _step1_entry_waits=40,
         prev_status=SimpleNamespace(setText=lambda _: None),
-        _step1_context_ready=True, step0_output={}, _current_step=0,
+        _step1_context_ready=True, step0_output={"step0_manifest_path": os.path.join(page._roi_context["step_dirs"]["step0"], "step0_roi_result.json")}, _current_step=0,
         REGIONS_STEP=MainWindow.REGIONS_STEP, _rois=[], _active_roi=None,
         _regions=regions, _stack=stack, _set_step_active=lambda _: None,
         _regions_context=lambda: {"workspace_dir": "workspace", "handoff_path": "manifest", "handoff_sha256": "hash"},
         _regions_refused=lambda text: pytest.fail(text),
         _log_step1_layout=lambda _: None)
+    win._check_correction_results = lambda: MainWindow._check_correction_results(win)
     win._handoff_ready = lambda retry, say: MainWindow._handoff_ready(win, retry, say)
     win._go_to_regions = lambda: MainWindow._go_to_regions(win)
     win._go_to_step1 = lambda: MainWindow._go_to_step1(win)

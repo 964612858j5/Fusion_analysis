@@ -34,10 +34,26 @@ class Loader:
 
 
 class Root:
-    attrs = {"mode": "roi_only"}
+    def __init__(self):
+        import zarr
+        self.root = zarr.group()
+        self.root.attrs["mode"] = "roi_only"
+        group = self.root.create_group("R1")
+        group.attrs["bbox_fullres"] = [0, 10, 0, 10]
+        group.create_dataset("CD68", shape=(10, 10))
+
+    @property
+    def attrs(self):
+        return self.root.attrs
 
     def group_keys(self):
-        return []
+        return self.root.group_keys()
+
+    def __contains__(self, key):
+        return key in self.root
+
+    def __getitem__(self, key):
+        return self.root[key]
 
 
 class Combo:

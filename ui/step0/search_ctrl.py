@@ -924,6 +924,55 @@ class BackgroundPreviewWorker(QThread):
                 self.error.emit(self.request_id, traceback.format_exc())
 
 
+def correction_product_problem(root, rois, decisions):
+    """Check saved correction coverage using metadata only."""
+    from ...utils.calibration_source import corrected_ownership_matches
+
+    where = ""
+    try:
+        if not isinstance(decisions, dict) or any(not isinstance(m, str) for m in decisions.values()):
+            return "reason=malformed decisions"
+        channels = [str(ch) for ch, method in decisions.items()
+                    if isinstance(method, str) and method.strip().lower() in ("tophat", "cucim")]
+        if not channels:
+            return None
+        if root is None:
+            return "reason=missing corrected store"
+        if not isinstance(rois, (list, tuple)) or not rois:
+            return "reason=missing ROI records"
+        used = set()
+        for idx, roi in enumerate(rois, 1):
+            name = roi.get("name") or f"ROI_{idx}"
+            base = WsiCorrectionWorker._safe_group_name(name, idx)
+            group_name = base
+            suffix = 2
+            while group_name in used:
+                group_name = f"{base}_{suffix}"
+                suffix += 1
+            used.add(group_name)
+            where = f"ROI={str(name)!r} group={group_name!r}"
+            bbox = tuple(roi["bbox_fullres"])
+            if len(bbox) != 4 or bbox[1] <= bbox[0] or bbox[3] <= bbox[2]:
+                return f"{where} reason=invalid bbox"
+            if group_name not in root or not isinstance(root[group_name], zarr.Group):
+                return f"{where} reason=missing group"
+            group = root[group_name]
+            if tuple(group.attrs.get("bbox_fullres", ())) != bbox:
+                return f"{where} reason=group bbox mismatch"
+            group_location = where
+            for ch in channels:
+                location = f"{group_location} channel={ch!r}"
+                where = location
+                if ch not in group or not isinstance(group[ch], zarr.Array):
+                    return f"{location} reason=missing array"
+                recorded = group[ch].attrs.get("roi_bbox_fullres")
+                if (recorded is not None and tuple(recorded) != bbox) or not corrected_ownership_matches(group, group[ch], name, bbox):
+                    return f"{location} reason=array ownership or shape mismatch"
+    except Exception:
+        return f"{where} reason=malformed or unreadable correction metadata".strip()
+    return None
+
+
 def read_corrected_zarr_state(zarr_path, *, include_polygons=False):
     """Inspect an existing corrected_channels.zarr for incremental save.
 
@@ -956,45 +1005,87 @@ def read_corrected_zarr_state(zarr_path, *, include_polygons=False):
         root = zarr.open_group(zarr_path, mode="r")
     except Exception:
         return {}, []
-    groups = list(root.group_keys())
+    try:
+        groups = list(root.group_keys())
+    except Exception:
+        return {}, []
     if not groups:
         return {}, []
+    if include_polygons:
+        try:
+            if any(list(root[g].array_keys()) for g in groups):
+                names = root.attrs.get("roi_names")
+                if not isinstance(names, (list, tuple)) or len(names) != len(groups):
+                    names = [root[g].attrs.get("roi_name") or g for g in groups]
+                used = set()
+                for idx, name in enumerate(names, 1):
+                    base = WsiCorrectionWorker._safe_group_name(name, idx)
+                    key = base
+                    suffix = 2
+                    while key in used:
+                        key = f"{base}_{suffix}"
+                        suffix += 1
+                    used.add(key)
+                    if key not in groups or (root[key].attrs.get("roi_name") or key) != name:
+                        return {}, []
+        except Exception:
+            return {}, []
     roi_bboxes = []
     roi_geometry = []
     from ...core.project_identity import normalize_polygon
     per_group = []
     for g in groups:
-        grp = root[g]
-        bbox = list(grp.attrs.get("bbox_fullres") or [])
-        if len(bbox) == 4:
-            roi_bboxes.append(tuple(int(v) for v in bbox))
-            poly = grp.attrs.get("polygon_fullres")
-            roi_geometry.append((str(grp.attrs.get("roi_name") or g),
-                                 tuple(int(v) for v in bbox),
-                                 tuple(tuple(p) for p in (normalize_polygon(poly) or []))))
+        try:
+            grp = root[g]
+            bbox = list(grp.attrs.get("bbox_fullres") or [])
+            if len(bbox) == 4:
+                roi_bboxes.append(tuple(int(v) for v in bbox))
+                poly = grp.attrs.get("polygon_fullres")
+                roi_geometry.append((str(grp.attrs.get("roi_name") or g),
+                                     tuple(bbox) if include_polygons else tuple(int(v) for v in bbox),
+                                     tuple(tuple(p) for p in (normalize_polygon(poly) or []))))
+            channels = list(grp.array_keys())
+        except Exception:
+            return {}, []
         gm = {}
-        for ch in grp.array_keys():
-            a = grp[ch].attrs
-            m = a.get("correction_method")
-            if not m:
+        for ch in channels:
+            if include_polygons:
+                from ...utils.calibration_source import corrected_ownership_matches
+                try:
+                    recorded = grp[ch].attrs.get("roi_bbox_fullres")
+                    valid = (len(bbox) == 4 and
+                             (recorded is None or tuple(recorded) == tuple(bbox)) and
+                             corrected_ownership_matches(grp, grp[ch],
+                                 str(grp.attrs.get("roi_name") or g),
+                                 tuple(bbox)))
+                except Exception:
+                    valid = False
+                if not valid:
+                    continue
+            try:
+                a = grp[ch].attrs
+                m = a.get("correction_method")
+                if not m:
+                    continue
+                pv = a.get("correction_param_value")
+                # Legacy zarrs without the stamp were produced by version "1"
+                # (2*sigma gaussian halo) — their signature never matches the
+                # current version, so they are reprocessed on the next Save.
+                ver = str(a.get("bg_correction_algo_version") or "1")
+                path = a.get("bg_compute_path")
+                foot = a.get("tophat_footprint")
+                if path is None:
+                    foot = "<unrecorded>"     # a pre-S0P product: never equal
+                # Block CG: the implementation; a product made before it used
+                # the scipy / cupyx Gaussian (TopHat: None).
+                impl = (a.get("bg_compute_impl") if "bg_compute_impl" in a
+                        else legacy_compute_impl(m, path))
+                gm[str(ch)] = (str(m), None if pv is None else int(pv), ver,
+                               None if path is None else str(path),
+                               None if foot is None else str(foot),
+                               None if impl is None else str(impl))
+            except Exception:
                 continue
-            pv = a.get("correction_param_value")
-            # Legacy zarrs without the stamp were produced by version "1"
-            # (2*sigma gaussian halo) — their signature never matches the
-            # current version, so they are reprocessed on the next Save.
-            ver = str(a.get("bg_correction_algo_version") or "1")
-            path = a.get("bg_compute_path")
-            foot = a.get("tophat_footprint")
-            if path is None:
-                foot = "<unrecorded>"     # a pre-S0P product: never equal
-            # Block CG: the implementation; a product made before it used
-            # the scipy / cupyx Gaussian (TopHat: None).
-            impl = (a.get("bg_compute_impl") if "bg_compute_impl" in a
-                    else legacy_compute_impl(m, path))
-            gm[str(ch)] = (str(m), None if pv is None else int(pv), ver,
-                           None if path is None else str(path),
-                           None if foot is None else str(foot),
-                           None if impl is None else str(impl))
         per_group.append(gm)
     common = set(per_group[0])
     for gm in per_group[1:]:

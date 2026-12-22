@@ -744,7 +744,7 @@ def test_step0_focus_defers_step1_viewer_until_entry(app, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("scenario", ["roi", "colour", "dataset"])
-def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario):
+def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario, tmp_path):
     import numpy as np
     import test_step1_viewer_mount as tm
     from block01.ui.main_window import MainWindow
@@ -763,7 +763,14 @@ def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario):
     page._roi_model.adopt(rois=rois, patches=patches, full_wsi_mode=False)
     w._rois, w._active_roi = rois, rois[0]
     w._roi_slide_id = 'synthetic'
-    w.step0_output = {'patches': patches}
+    import json
+    config = tmp_path / 'correction_config.json'
+    rois_file = tmp_path / 'roi_config.json'
+    manifest = tmp_path / 'step0_roi_result.json'
+    config.write_text(json.dumps({'channel_decisions': {}}))
+    rois_file.write_text(json.dumps([]))
+    manifest.write_text(json.dumps({'correction_config_path': str(config), 'roi_config_path': str(rois_file)}))
+    w.step0_output = {'patches': patches, 'step0_manifest_path': str(manifest)}
     w._sync_step0_roi_blocks()
     w._on_rois_changed(rois)
     w._on_patches(patches[:1])
@@ -849,6 +856,7 @@ def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario):
                 return True
             monkeypatch.setattr(w, '_load_step0_roi_result', handoff)
             w._on_step0_complete(dict(channel_remap_config_hash='second', opened_workspace=True,
+                                      step0_manifest_path=str(manifest),
                                       loader=loader, ome_tiff_path=identity.path))
             wait()
             page._roi_strip.buttons[1].click()

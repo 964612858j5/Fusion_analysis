@@ -246,6 +246,14 @@ def test_entry_refuses_roi_switch_until_draft_is_written(app, workspaces, tmp_pa
     w = rig.w
     save = K.save_draft
     try:
+        import json
+        config = tmp_path / 'correction_config.json'
+        rois_file = tmp_path / 'roi_config.json'
+        manifest = tmp_path / 'step0_roi_result.json'
+        config.write_text(json.dumps({'channel_decisions': {}}))
+        rois_file.write_text(json.dumps([]))
+        manifest.write_text(json.dumps({'correction_config_path': str(config), 'roi_config_path': str(rois_file)}))
+        w.step0_output = dict(w.step0_output or {}, step0_manifest_path=str(manifest))
         w._step1_context_ready = True
         w._rois = [dict(name=n, bbox_fullres=bb) for n, bb in
                    zip('AB', ([0, 200, 0, 200], [200, 400, 200, 400]))]

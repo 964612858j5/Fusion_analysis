@@ -313,6 +313,28 @@ def _close(host):
     QtWidgets.QApplication.processEvents()
 
 
+def test_show_does_not_accumulate_widget_item_wrappers(app):
+    import shiboken6
+
+    host = Step1ViewerHost()
+    widgets = (QtWidgets.QWidget(), QtWidgets.QWidget())
+    try:
+        def count_items():
+            return sum(isinstance(wrapper, QtWidgets.QWidgetItem)
+                       for wrapper in shiboken6.getAllValidWrappers())
+
+        before = count_items()
+        for index in range(200):
+            host._show(widgets[index % 2])
+
+        assert count_items() == before
+        layout = host.layout()
+        assert layout.count() == 1
+        assert layout.itemAt(0).widget() is widgets[-1]
+    finally:
+        _close(host)
+
+
 def test_the_host_builds_one_view_and_one_controller(app):
     host, _raw, _table_ = _host(app)
     try:

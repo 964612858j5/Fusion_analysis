@@ -1588,7 +1588,7 @@ class Step2Page(QWidget):
         """(h, w) of every input the run will segment with this ONE grid: each
         region's fused product (multi-ROI), else the shown input."""
         shapes = []
-        for path in (getattr(self, "_region_fused_paths", None) or {}).values():
+        for path in self.__dict__.get("_joint_grid_inputs", (getattr(self, "_region_fused_paths", None) or {}).values()):
             try:
                 shapes.append(tuple(int(v) for v in zarr.open(path, mode="r").shape[:2]))
             except Exception:                               # noqa: BLE001 -- the worker reports it
@@ -1643,37 +1643,43 @@ class Step2Page(QWidget):
             self._cols_spin.blockSignals(False)
         self._update_tile_info()
 
-    def _stardist_grid_ok_for_run(self):
+    def _stardist_grid_ok_for_run(self, grid_inputs=None):
         """The last grid check before the run's configuration is taken (so the
         skip plan follows a changed grid) and before anything is created:
         StarDist's tiles must fit (2026-10-25). Asks; False = do not run."""
-        if not self._is_stardist() or self.__dict__.get("_cores_preview"):
-            return True                              # a cores run splits a too-large core itself
-        # (no Auto re-application here: it would reset the skip choices even
-        # when nothing changes; the grid on screen is the one checked)
-        nr0, nc0 = self._rows_spin.value(), self._cols_spin.value()
-        safe = self._stardist_safe_grid(nr0, nc0)
-        if safe is None:
-            QMessageBox.warning(self, "Tile grid", self._no_grid_fits_text())
-            return False
-        if safe != (nr0, nc0):
-            big = self._largest_tile_px(nr0, nc0) / 1e6
-            answer = QMessageBox.question(
-                self, "Tile grid",
-                f"The tile grid {nr0}×{nc0} makes tiles of up to {big:.0f} MP. StarDist runs a whole "
-                f"tile at once and crashes on tiles this big.\n\nUse {safe[0]}×{safe[1]} instead "
-                f"({self._cap_text()})?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-            if answer != QMessageBox.Yes:
+        if grid_inputs is not None:
+            self._joint_grid_inputs = grid_inputs
+        try:
+            if not self._is_stardist() or self.__dict__.get("_cores_preview"):
+                return True                              # a cores run splits a too-large core itself
+            # (no Auto re-application here: it would reset the skip choices even
+            # when nothing changes; the grid on screen is the one checked)
+            nr0, nc0 = self._rows_spin.value(), self._cols_spin.value()
+            safe = self._stardist_safe_grid(nr0, nc0)
+            if safe is None:
+                QMessageBox.warning(self, "Tile grid", self._no_grid_fits_text())
                 return False
-            self._set_grid(*safe)
-        applied = (self._rows_spin.value(), self._cols_spin.value())
-        if self._largest_tile_px(*applied) > self._stardist_cap_px():   # never run it anyway
-            QMessageBox.warning(self, "Tile grid",
-                                f"The tile grid {applied[0]}×{applied[1]} still makes tiles too big for "
-                                "StarDist; the run is not started.")
-            return False
-        return True
+            if safe != (nr0, nc0):
+                big = self._largest_tile_px(nr0, nc0) / 1e6
+                answer = QMessageBox.question(
+                    self, "Tile grid",
+                    f"The tile grid {nr0}×{nc0} makes tiles of up to {big:.0f} MP. StarDist runs a whole "
+                    f"tile at once and crashes on tiles this big.\n\nUse {safe[0]}×{safe[1]} instead "
+                    f"({self._cap_text()})?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                if answer != QMessageBox.Yes:
+                    return False
+                self._set_grid(*safe)
+            applied = (self._rows_spin.value(), self._cols_spin.value())
+            if self._largest_tile_px(*applied) > self._stardist_cap_px():   # never run it anyway
+                QMessageBox.warning(self, "Tile grid",
+                                    f"The tile grid {applied[0]}×{applied[1]} still makes tiles too big for "
+                                    "StarDist; the run is not started.")
+                return False
+            return True
+        finally:
+            if grid_inputs is not None:
+                del self._joint_grid_inputs
 
     def _keep_stardist_tiles_safe(self):
         """With StarDist, a grid whose tiles are too big is split further at
@@ -3213,6 +3219,14 @@ class Step2Page(QWidget):
                                 'runs on the result chosen there (one Step1 published in '
                                 'this workspace).')
             return
+        if len(run_rois) > 1:
+            if self._rec_box.isChecked() and self._rec_edit.text().strip():
+                QMessageBox.warning(self, 'Recovery Mode', 'Recovery from .npy is unavailable for multiple ROIs. Untick Recovery to run all ROIs.')
+                return
+            if self.skip_tiles_config() is not None:
+                self._skip_empty_cb.setEnabled(True)
+                QMessageBox.warning(self, 'Tile grid', 'Tile skipping is unavailable for multiple ROIs. Untick Skip tiles without tissue to run all ROIs.')
+                return
         source = self._param_source_combo.currentData() or "manual"
         if source == "index":
             if not self._seg_params_index:
@@ -3261,8 +3275,20 @@ class Step2Page(QWidget):
         lap("TMA cores frozen (with any question answered)")
         from ..core.regions import analysis as RA
         frozen = (regions_request or {}).get("snapshot") if regions_request else None
-        self._apply_cores_layout(count=len(frozen.get("cores") or []) if frozen and RA.has_cores(frozen) else 0)
-        if not self._stardist_grid_ok_for_run():
+        joint = bool(regions_request and regions_request.get("joint"))
+        grid_inputs = None
+        if joint:
+            running = [e for e in regions_request.get("entries", []) if not e.get("skip")]
+            cored = [e for e in running if RA.has_cores(((e.get("request") or {}).get("snapshot") or {}))]
+            grid = [e for e in running if e not in cored]
+            count = sum(len(e["request"]["snapshot"].get("cores") or []) for e in cored) if running and not grid else 0
+            grid_inputs = [self._region_fused_paths[e["roi_name"]] for e in grid if e.get("roi_name") in self._region_fused_paths]
+        else:
+            count = len(frozen.get("cores") or []) if frozen and RA.has_cores(frozen) else 0
+        self._apply_cores_layout(count=count)
+        if len(run_rois) > 1 and self._auto_tile_strategy.isChecked() and not self._is_stardist():
+            self._refresh_tile_suggestion(apply=True)
+        if not (self._stardist_grid_ok_for_run(grid_inputs) if joint else self._stardist_grid_ok_for_run()):
             return
         if self._is_stardist():
             # decided now, on this machine -- never a loaded configuration's
@@ -3272,6 +3298,8 @@ class Step2Page(QWidget):
                 seg_config.pop(key, None)
         identity_confirmation = None
         if source == "index":
+            if len(run_rois) > 1:
+                self._apply_cores_layout(count=count)
             if not self._check_preseg_contract(seg_config):
                 return
             if not self._confirm_ignored_settings(resolved):
@@ -3300,7 +3328,7 @@ class Step2Page(QWidget):
                                 'Untick Recovery Mode to run it.')
             return
 
-        if self._auto_tile_strategy.isChecked() and not self._is_stardist():
+        if len(run_rois) <= 1 and self._auto_tile_strategy.isChecked() and not self._is_stardist():
             # (StarDist: the grid checked by `_stardist_grid_ok_for_run` -- over
             # every region -- is the one that runs; Auto would re-size it from
             # the shown input alone)
@@ -3312,7 +3340,7 @@ class Step2Page(QWidget):
         self._n_cols = nc
         # the skip plan of the grid that runs (the StarDist check or Auto may
         # have changed the grid after the configuration was read)
-        skip = self.skip_tiles_config()
+        skip = self.skip_tiles_config() if len(run_rois) <= 1 else None
         if skip is not None:
             seg_config["skip_tiles"] = skip
         else:
@@ -3323,7 +3351,7 @@ class Step2Page(QWidget):
             param_file = self._applied_param_file
 
         # the tiles the worker will skip (its `_tile_skip_set`); none on a cores run
-        cores_run = bool(frozen and RA.has_cores(frozen))
+        cores_run = bool(count) if len(run_rois) > 1 else bool(frozen and RA.has_cores(frozen))
         skipped = set()
         if skip is not None and not cores_run and not recovery_dir:
             forced_tiles = {int(e["tile"]) for e in skip["user_forced"]}

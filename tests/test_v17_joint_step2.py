@@ -139,6 +139,7 @@ def test_additional_refusals(joint, defect, name, missing):
 def page(app, monkeypatch):
     from block01.ui import step2_page
     p = step2_page.Step2Page()
+    monkeypatch.setattr(p, '_draw_tile_grid', lambda: None)
     p.get_seg_config = lambda: {'method': 'cellpose_wholecell_fusion'}
     p._stardist_grid_ok_for_run = lambda: True
     p._is_stardist = lambda: False
@@ -695,3 +696,289 @@ def test_ineligible_tick_in_another_roi_is_not_this_rois(c2, project, monkeypatc
     else:
         assert 'R2 — no core is ticked to run' in questions[0]
         assert result['entries'][1]['skip'] == 'no core is ticked to run'
+
+
+def test_joint_recovery_is_refused_with_the_exact_text(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    messages, starts, _ = capture(monkeypatch)
+    page._rec_box.setChecked(True)
+    page._rec_edit.setText('/synthetic/recovery')
+    page._run()
+    assert messages == ['Recovery from .npy is unavailable for multiple ROIs. Untick Recovery to run all ROIs.']
+    assert not starts
+
+
+def test_joint_skip_plan_is_refused_with_the_exact_text(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    messages, starts, _ = capture(monkeypatch)
+    monkeypatch.setattr(page, 'skip_tiles_config', lambda: {'grid': [1, 1]})
+    page._run()
+    assert messages == ['Tile skipping is unavailable for multiple ROIs. Untick Skip tiles without tissue to run all ROIs.']
+    assert not starts
+
+
+def test_single_roi_recovery_and_skip_are_unchanged(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois[:1], params)
+    messages, starts, stopped = capture(monkeypatch)
+    page._rec_box.setChecked(True)
+    page._rec_edit.setText('/synthetic/recovery')
+    plan = {'grid': [1, 1], 'auto': [], 'user_kept': [], 'user_forced': []}
+    monkeypatch.setattr(page, 'skip_tiles_config', lambda: plan)
+    with pytest.raises(stopped):
+        page._run()
+    assert not messages and starts[0]['recovery_npy_dir'] == '/synthetic/recovery'
+    assert starts[0]['seg_config']['skip_tiles'] == plan
+
+
+def _c3_request(rois, modes):
+    return {'joint': True, 'entries': [{'roi_name': r['name'], 'skip': 'skip' if mode == 'skip' else '',
+            'request': {'snapshot': {'mode': 'cores', 'cores': [1, 2]}} if mode == 'cores' else None}
+            for r, mode in zip(rois, modes)]}
+
+
+def test_joint_all_cores_keeps_the_exemptions(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    req = _c3_request(rois, ['cores'] * 3)
+    page.manual_regions = lambda *a: (req, '')
+    from block01.ui.step2_page import Step2Page
+    from block01.ui.step2_page import STARDIST_NUCLEI_DAPI
+    page._method_combo.setCurrentIndex(page._method_combo.findData(STARDIST_NUCLEI_DAPI))
+    monkeypatch.setattr(page, '_is_stardist', Step2Page._is_stardist.__get__(page))
+    monkeypatch.setattr(page, 'get_seg_config', lambda: {'method': STARDIST_NUCLEI_DAPI})
+    monkeypatch.setattr(page, '_stardist_grid_ok_for_run', Step2Page._stardist_grid_ok_for_run.__get__(page))
+    monkeypatch.setattr(page, '_stardist_safe_grid', lambda *args: pytest.fail('cores should bypass grid sizing'))
+    _c3_index_halo(page, monkeypatch, method=STARDIST_NUCLEI_DAPI)
+    messages, starts, stopped = capture(monkeypatch)
+    with pytest.raises(stopped):
+        page._run()
+    assert page._cores_preview == 6 and starts[0]['regions_request'] is req and not messages
+
+
+def test_joint_skipped_entry_does_not_count(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    req = _c3_request(rois, ['cores', 'skip', 'cores'])
+    page.manual_regions = lambda *a: (req, '')
+    page._stardist_grid_ok_for_run = lambda *a: True
+    _c3_index_halo(page, monkeypatch)
+    messages, starts, stopped = capture(monkeypatch)
+    with pytest.raises(stopped):
+        page._run()
+    assert page._cores_preview == 4 and starts and not messages
+
+
+def test_joint_auto_is_applied_before_the_halo_check(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    page._auto_tile_strategy.setChecked(True)
+    order = []
+    monkeypatch.setattr(page, '_refresh_tile_suggestion', lambda **kw: order.append('auto'))
+    page._stardist_grid_ok_for_run = lambda *a: order.append('grid') or False
+    capture(monkeypatch)
+    page._run()
+    assert order == ['auto', 'grid']
+
+
+def test_joint_large_grid_roi_triggers_the_stardist_check(page, joint, monkeypatch, tmp_path):
+    from block01.ui.step2_page import Step2Page
+    run, rois, params = joint
+    import shutil
+    rois[1]['bbox_fullres'] = [0, 58320, 40, 28840]
+    params['geometry']['regions'][1]['bbox_fullres'] = rois[1]['bbox_fullres']
+    path = f'{run}/R2.zarr'
+    shutil.rmtree(path)
+    arr = zarr.open(path, mode='w', shape=(58320, 28800, 2), chunks=(4096, 4096, 2), dtype='u2')
+    arr.attrs.update(dict(params['identity'], roi_name='R2', bbox_fullres=rois[1]['bbox_fullres'], complete=True))
+    run_store.write_params(run, params)
+    select(page, run, rois, params)
+    page._is_stardist = lambda: True
+    page._set_grid(3, 4)
+    monkeypatch.setattr(page, '_stardist_grid_ok_for_run', Step2Page._stardist_grid_ok_for_run.__get__(page))
+    from block01.qt.QtWidgets import QMessageBox
+    asked = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a: asked.append(a[2]) or QMessageBox.No)
+    capture(monkeypatch)
+    for order in (rois, [rois[1], rois[0], rois[2]]):
+        modes = ['grid' if r['name'] == 'R2' else 'cores' for r in order]
+        page.manual_regions = lambda *a: (_c3_request(order, modes), '')
+        page._run()
+    assert len(asked) == 2 and all('StarDist' in x for x in asked)
+
+
+def test_nothing_of_a_joint_check_stays_on_the_page(page, tmp_path, monkeypatch):
+    from block01.ui.step2_page import Step2Page
+    page._is_stardist = lambda: True
+    monkeypatch.setattr(page, '_stardist_grid_ok_for_run', Step2Page._stardist_grid_ok_for_run.__get__(page))
+    page._cores_preview = False
+    path = str(tmp_path / 'input.zarr')
+    zarr.open(path, mode='w', shape=(10, 10, 2), dtype='u2')
+    page._stardist_grid_ok_for_run([path])
+    assert '_joint_grid_inputs' not in page.__dict__
+    from block01.qt.QtWidgets import QMessageBox
+    monkeypatch.setattr(page, '_stardist_safe_grid', lambda *a: (999, 999))
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a: QMessageBox.No)
+    assert not page._stardist_grid_ok_for_run([path])
+    assert '_joint_grid_inputs' not in page.__dict__
+    def fail(*args):
+        raise ValueError('synthetic failure')
+    monkeypatch.setattr(page, '_stardist_safe_grid', fail)
+    with pytest.raises(ValueError, match='synthetic failure'):
+        page._stardist_grid_ok_for_run([path])
+    assert '_joint_grid_inputs' not in page.__dict__
+
+
+def test_joint_mixed_halo_mismatch_refuses(page, joint, monkeypatch):
+    from block01.ui import step2_page
+    run, rois, params = joint
+    select(page, run, rois, params)
+    page.manual_regions = lambda *a: (_c3_request(rois, ['cores', 'grid', 'cores']), '')
+    page._stardist_grid_ok_for_run = lambda *a: True
+    page._param_source_combo.setCurrentIndex(page._param_source_combo.findData('index'))
+    page._seg_params_index = {'x': 1}
+    page._applied_param_file = run + '/params.json'
+    resolved_path = page._applied_param_file
+    monkeypatch.setattr(page, '_update_resolved_param_path', lambda: resolved_path)
+    monkeypatch.setattr(page, '_apply_selected_index_params', lambda: True)
+    monkeypatch.setattr(step2_page.preseg_contract, 'validate', lambda cfg: {'halo_px': 9999, 'method': 'cellpose_wholecell_fusion'})
+    monkeypatch.setattr(step2_page.preseg_contract, 'mismatches', lambda *a: [])
+    messages, starts, _ = capture(monkeypatch)
+    page._run()
+    assert any('HALO of 9999' in m for m in messages) and not starts
+
+
+def test_joint_index_parameters_keep_their_confirmations(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    page.manual_regions = lambda *a: (_c3_request(rois, ['cores', 'grid', 'cores']), '')
+    page._stardist_grid_ok_for_run = lambda *a: True
+    page._param_source_combo.setCurrentIndex(page._param_source_combo.findData('index'))
+    page._seg_params_index = {'x': 1}
+    page._applied_param_file = run + '/params.json'
+    resolved_path = page._applied_param_file
+    monkeypatch.setattr(page, '_update_resolved_param_path', lambda: resolved_path)
+    monkeypatch.setattr(page, '_apply_selected_index_params', lambda: True)
+    calls = []
+    monkeypatch.setattr(page, '_check_preseg_contract', lambda *a: calls.append('contract') or True)
+    monkeypatch.setattr(page, '_confirm_ignored_settings', lambda *a: calls.append('ignored') or True)
+    monkeypatch.setattr(page, '_confirm_engine_identity', lambda *a: (calls.append('engine') or True, None))
+    monkeypatch.setattr(page, '_confirm_fusion_settings_match', lambda *a: (calls.append('fusion') or True, None))
+    _, starts, stopped = capture(monkeypatch)
+    with pytest.raises(stopped):
+        page._run()
+    assert calls == ['contract', 'ignored', 'engine', 'fusion'] and starts
+
+
+def test_worker_joint_recovery_skip_and_halo(joint, tmp_path, monkeypatch):
+    run, rois, _ = joint
+    req = _c3_request(rois, ['cores', 'grid', 'cores'])
+    worker = SegmentMergeWorker(f'{run}/R1.zarr', rois=rois, output_dir=str(tmp_path / 'out'), regions_request=req, recovery_npy_dir='/synthetic')
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert any('Recovery from .npy is unavailable for multiple ROIs.' in e for e in errors)
+    assert not worker._requests_cores_run()
+    worker.seg_config['skip_tiles'] = {'grid': [999, 999]}
+    with pytest.raises(RuntimeError, match='Tile skipping is unavailable for multiple ROIs'):
+        worker._tile_skip_set()
+    worker.seg_config.pop('skip_tiles')
+    worker.recovery_npy_dir = None
+    from block01.workers import segment_merge_worker
+    monkeypatch.setattr(segment_merge_worker.preseg_contract, 'validate', lambda cfg: {'halo_px': 9999})
+    errors.clear()
+    worker.run()
+    assert any('HALO of 9999' in e for e in errors)
+    worker._regions_request = _c3_request(rois, ['cores', 'cores', 'skip'])
+    assert worker._requests_cores_run()
+
+
+def _c3_index_halo(page, monkeypatch, method='cellpose_wholecell_fusion'):
+    from block01.ui import step2_page
+    page._param_source_combo.setCurrentIndex(page._param_source_combo.findData('index'))
+    page._seg_params_index = {'x': 1}
+    page._applied_param_file = page.selected_fuse_run() + '/params.json'
+    resolved_path = page._applied_param_file
+    monkeypatch.setattr(page, '_update_resolved_param_path', lambda: resolved_path)
+    monkeypatch.setattr(page, '_apply_selected_index_params', lambda: True)
+    monkeypatch.setattr(step2_page.preseg_contract, 'validate', lambda cfg: {'halo_px': 200, 'method': method})
+    monkeypatch.setattr(step2_page.preseg_contract, 'mismatches', lambda *a: [])
+    monkeypatch.setattr(page, '_confirm_ignored_settings', lambda *a: True)
+    monkeypatch.setattr(page, '_confirm_engine_identity', lambda *a: (True, None))
+    monkeypatch.setattr(page, '_confirm_fusion_settings_match', lambda *a: (True, None))
+    page._overlap_spin.setValue(1000)
+
+
+def test_skip_refusal_lets_the_user_untick(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    page._skip_empty_cb.setChecked(True)
+    page._apply_cores_layout(count=1)
+    plan = {'grid': [1, 1], 'overlap': 0, 'auto': {0}, 'user_kept': set(),
+            'user_forced': {}, 'fractions': [0.0], 'mask': {}}
+    page._skip_plan = plan
+    messages, starts, _ = capture(monkeypatch)
+    page._run()
+    assert messages and not starts and page._skip_empty_cb.isEnabled()
+    assert page._skip_plan is plan and page.skip_tiles_config() is not None
+    page._skip_empty_cb.setChecked(False)
+    assert page.skip_tiles_config() is None
+
+
+def test_late_tissue_detection_adds_no_skip_plan(page, joint, monkeypatch):
+    from block01.qt.QtWidgets import QMessageBox
+    from block01.ui.step2_page import Step2Page
+    run, rois, params = joint
+    select(page, run, rois, params)
+    page._is_stardist = lambda: True
+    monkeypatch.setattr(page, '_stardist_grid_ok_for_run', Step2Page._stardist_grid_ok_for_run.__get__(page))
+    monkeypatch.setattr(page, '_stardist_safe_grid', lambda *a, **kw: (2, 2))
+    monkeypatch.setattr(page, '_largest_tile_px', lambda *a: 1)
+    page._skip_empty_cb.setChecked(True)
+    page._skip_plan = None
+    from block01.core import tile_tissue
+    key = ('synthetic-slide', 'DAPI')
+    monkeypatch.setattr(tile_tissue, 'fused_region', lambda path: ((0, 8, 0, 10), *key))
+    def tile_plan(tissue, shape, origin, rows, cols, overlap):
+        return {'grid': [rows, cols], 'overlap': overlap, 'auto': {0},
+                'fractions': [0.0] * (rows * cols), 'mask': {}}
+    monkeypatch.setattr(tile_tissue, 'tile_plan', tile_plan)
+    token = page._tissue_token = (key, object())
+    state = []
+    def answer(*args):
+        page._on_tissue_ready((token, object(), None))
+        assert page.skip_tiles_config() is not None
+        state.append(True)
+        return QMessageBox.Yes
+    monkeypatch.setattr(QMessageBox, 'question', answer)
+    _, starts, stopped = capture(monkeypatch)
+    with pytest.raises(stopped):
+        page._run()
+    assert state and page.skip_tiles_config() is not None
+    assert 'skip_tiles' not in starts[0]['seg_config']
+
+
+@pytest.mark.parametrize('joint_request', [True, False], ids=['joint', 'ordinary'])
+def test_preview_refresh_during_a_question_keeps_the_halo_check(page, joint, monkeypatch, joint_request):
+    from block01.qt.QtWidgets import QMessageBox
+    from block01.ui.step2_page import Step2Page
+    run, rois, params = joint
+    select(page, run, rois, params)
+    page.manual_regions = lambda *a: (_c3_request(rois, ['cores', 'grid', 'cores']) if joint_request else {'snapshot': {'mode': 'grid'}}, '')
+    page._is_stardist = lambda: True
+    monkeypatch.setattr(page, '_stardist_grid_ok_for_run', Step2Page._stardist_grid_ok_for_run.__get__(page))
+    monkeypatch.setattr(page, '_stardist_safe_grid', lambda *a, **kw: (2, 2))
+    monkeypatch.setattr(page, '_largest_tile_px', lambda *a: 1)
+    from block01.core.regions import display as RD
+    monkeypatch.setattr(page, '_core_source_items', lambda: [{'id': 'shown-core', 'color': RD.GREEN}])
+    _c3_index_halo(page, monkeypatch)
+    def answer(*args):
+        page.refresh_core_outlines()
+        assert page._cores_preview == 1
+        return QMessageBox.Yes
+    monkeypatch.setattr(QMessageBox, 'question', answer)
+    messages, starts, _ = capture(monkeypatch)
+    page._run()
+    assert any('HALO of 200' in m for m in messages) and not starts

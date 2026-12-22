@@ -640,6 +640,9 @@ class SegmentMergeWorker(QThread):
         from ..core.regions import analysis as RA
         reg = getattr(self, "_regions_request", None) or \
             ((self._contract or {}).get("regions") if getattr(self, "_contract", None) else None)
+        if reg and reg.get("joint"):
+            running = [e for e in reg.get("entries", []) if not e.get("skip")]
+            return bool(running) and all(RA.has_cores(((e.get("request") or {}).get("snapshot") or {})) for e in running)
         return bool(reg) and RA.has_cores(reg.get("snapshot") or {})
 
     def _cores_run(self):
@@ -1974,6 +1977,8 @@ class SegmentMergeWorker(QThread):
         wrong parts of the image). Recovery mode never skips."""
         if getattr(self, "_skip_cache", None) is not None:
             return self._skip_cache
+        if len(self.rois or []) > 1 and self.seg_config.get("skip_tiles"):
+            raise RuntimeError("Tile skipping is unavailable for multiple ROIs. Untick Skip tiles without tissue to run all ROIs.")
         if self._cores_run() or self._requests_cores_run():
             # a cores run has no grid: the cores decide what runs; a plan given
             # anyway is recorded as ignored (docs/v17_step2_core_by_core_plan.md §3.4)
@@ -1993,8 +1998,6 @@ class SegmentMergeWorker(QThread):
                 f"the tile skip plan was made for a {grid} grid with overlap "
                 f"{plan.get('overlap')}, this run is {self.n_rows}x{self.n_cols} with "
                 f"overlap {self.overlap_px}; choose the tiles again")
-        if len(self.rois or []) > 1:
-            raise RuntimeError("skipping tiles is not supported for a run of several ROIs")
         n = int(self.n_rows) * int(self.n_cols)
         auto = {int(i) for i in plan.get("auto") or []}
         kept = {int(i) for i in plan.get("user_kept") or []}
@@ -2897,6 +2900,8 @@ class SegmentMergeWorker(QThread):
             # contract raises ContractError here.
             self._contract = preseg_contract.validate(self.seg_config)
             self._engine_meta = None
+            if len(self.rois or []) > 1 and self.recovery_npy_dir is not None:
+                raise RuntimeError("Recovery from .npy is unavailable for multiple ROIs. Untick Recovery to run all ROIs.")
             if self.recovery_npy_dir is not None and self.method in self.CELLS_NEED_NUCLEUS:
                 # docs/v17_cellpose_cell_nucleus_plan.md §2: recovered tiles
                 # carry no nuclei, so the cells could not be paired

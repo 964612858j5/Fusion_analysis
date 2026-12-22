@@ -189,7 +189,7 @@ impl Render {
     /// `view`: world rect (x0, x1, y0, y1).
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn compose(&mut self, gl: &glow::Context, vt: &Vt, store: &Store, rows: usize,
-                          view: [f32; 4], smooth: bool, fusion: bool, clip: &Clip) -> Result<(), String> {
+                          view: [f32; 4], smooth: bool, fusion: bool, clip: &Clip, clear: bool) -> Result<(), String> {
         let (Some(accum), Some(fin)) = (self.accum.as_ref().map(|t| (t.fbo, t.tex)),
                                         self.fin.as_ref().map(|t| t.fbo)) else { return Ok(()) };
         let (w, h) = self.size;
@@ -245,7 +245,7 @@ impl Render {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_vertex_array(None);
             gl.use_program(None);
-            self.finalize(gl, fin, accum.1, view, fusion, clip);
+            self.finalize(gl, fin, accum.1, view, fusion, clip, clear);
         }
         Ok(())
     }

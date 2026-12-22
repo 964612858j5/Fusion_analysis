@@ -16,6 +16,8 @@ pub struct ViewerCore {
 
 #[pymethods]
 impl ViewerCore {
+    #[classattr]
+    const SUPPORTS_GROUPS: bool = true;
     /// `manifest`: as `RawReader`; `config`: see `viewer::Config`; `roi`:
     /// `(y0, y1, x0, x1)` level 0 or None; `notify_handle`: the notice
     /// socket's write end (`fileno()`) or None; `trace`: record stages.
@@ -287,7 +289,18 @@ impl ViewerCore {
     }
 
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        super::stats::stats(py, &mut self.inner.borrow_mut())
+        let mut core = self.inner.borrow_mut();
+        let stats = super::stats::stats(py, &mut core)?;
+        stats.set_item("groups_insufficient", core.planner.insufficient)?;
+        Ok(stats)
+    }
+
+    fn set_group_visible(&self, index: usize, visible: bool) -> PyResult<()> {
+        let mut core = self.inner.borrow_mut();
+        let group = core.groups.get_mut(index).ok_or_else(|| pyo3::exceptions::PyValueError::new_err("unknown group"))?;
+        group.visible = visible;
+        core.labels.dirty = true;
+        Ok(())
     }
 
     // ── Step3's masks (R3 plan §2.1; `super::labels`) ──
@@ -299,8 +312,15 @@ impl ViewerCore {
 
     /// A new mask snapshot: layers of (planes, colour, alpha, radius, fill),
     /// a plane (id, world rect, ids bytes or None when already held, rows, cols).
-    fn set_labels<'py>(&self, layers: Vec<super::labels::LayerIn<'py>>) -> PyResult<()> {
-        super::labels::set(&mut self.inner.borrow_mut(), layers)
+    fn set_labels<'py>(&self, layers: Vec<Bound<'py, PyAny>>) -> PyResult<()> {
+        let mut parsed = Vec::new();
+        for layer in layers {
+            let tuple = layer.cast::<pyo3::types::PyTuple>()?;
+            let group = if tuple.len() == 7 { tuple.get_item(6)?.extract()? } else { None };
+            let six = pyo3::types::PyTuple::new(layer.py(), (0..6).map(|i| tuple.get_item(i)).collect::<PyResult<Vec<_>>>()?)?;
+            parsed.push((six.extract::<super::labels::LayerIn<'py>>()?, group));
+        }
+        super::labels::set(&mut self.inner.borrow_mut(), parsed)
     }
 
     /// The snapshot drawn now over the picture as it stands (context
@@ -324,7 +344,8 @@ impl ViewerCore {
                 return Err(pyo3::exceptions::PyValueError::new_err(format!("label slot stamp {stamp} given twice")));
             }
             let source = super::label_source::kind(&d)?;
-            parsed.push((crate::label_source::Slot { stamp, source }, style(st)));
+            let group = d.get_item("group")?.map(|v| v.extract()).transpose()?.flatten();
+            parsed.push((crate::label_source::Slot { stamp, source, group }, style(st)));
         }
         self.inner.borrow_mut().set_label_slots(parsed);
         Ok(())

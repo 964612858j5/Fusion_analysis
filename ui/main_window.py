@@ -2484,6 +2484,20 @@ class MainWindow(QMainWindow):
             mount.camera_jump_sink = self._on_step3_jump
             mount.mask_status_changed.connect(self._step3_update_mask_hint)
             self._step3_mount = mount
+            def shown_rois():
+                from .step1_display_types import sanitize_roi_polygon
+                rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi" and self._roi_id(r) not in self._disabled_region_ids]
+                result = [{"name": r.get("name") or "", "bbox": r.get("bbox_fullres"), "polygon": r.get("polygon_fullres")} for r in rois]
+                # Rectangular fallbacks draw first so valid polygons retain their pixels.
+                def refused(r):
+                    y0, y1, x0, x1 = r["bbox"]
+                    return bool(sanitize_roi_polygon(r["polygon"], (x0, x1, y0, y1))[1])
+                result.sort(key=lambda r: not refused(r))
+                return result if len(result) >= 2 else None
+            mount.viewer.roi_sources = shown_rois
+            for strip in (self._roi_strip, self._step0._roi_strip):
+                strip.visibility_changed.connect(
+                    lambda *_: QTimer.singleShot(0, lambda: self._step3_sync_whole_slide_source("visibility")))
             # THE NAVIGATOR CLICK must not depend on Step1's viewer having
             # been built: a restart that goes straight to Step3 never builds
             # it. One connection (UniqueConnection), wired here as well.
@@ -2533,6 +2547,26 @@ class MainWindow(QMainWindow):
         if self.__dict__.get("_step3_mount_refused_for") == path:
             return False
         mount = self._step3_whole_slide()
+        rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+        notice = self._step3.viewer_notice()
+        hidden = bool(rois) and all(self._roi_id(r) in self._disabled_region_ids for r in rois)
+        if hidden:
+            if not hasattr(notice, "_step3_original_style"):
+                notice._step3_original_style = notice.styleSheet()
+                notice._step3_paused_by_black = not mount.paused
+                if notice._step3_paused_by_black:
+                    mount.pause_requests()
+            mount.host.hide()
+            notice.setText("")
+            notice.setStyleSheet("background: black;")
+            notice.show()
+            return True
+        if hasattr(notice, "_step3_original_style"):
+            notice.setStyleSheet(notice._step3_original_style)
+            del notice._step3_original_style
+            if getattr(notice, "_step3_paused_by_black", False):
+                mount.resume_requests()
+            del notice._step3_paused_by_black
         if mount.host.stack is not None:
             try:
                 mount.sync_source("handoff")
@@ -2557,6 +2591,8 @@ class MainWindow(QMainWindow):
             return self._step3_viewer_failed(mount, path, reason)
         self._step3_mount_refused_for = None
         mount.set_mode(self._step1_preview_mode)
+        if mount.paused:
+            mount.resume_requests()
         self._step3_viewer_shown(mount)
         self._wire_step1_tissue_navigation()
         self._step3_refresh_masks()
@@ -3426,6 +3462,11 @@ class MainWindow(QMainWindow):
         """The handoff moved: Step3's viewer rebinds too (block 2c-2); a
         failure falls back like a failed open, and a slide refused before
         gets another try."""
+        if self.__dict__.get("_current_step") == 3:
+            rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+            if (rois and all(self._roi_id(r) in self._disabled_region_ids for r in rois)) \
+                    or hasattr(self._step3.viewer_notice(), "_step3_original_style"):
+                return self._step3_follow_step(3)
         try:
             self._step3_mount_refused_for = None
             mount = self.__dict__.get("_step3_mount")

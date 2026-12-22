@@ -17,6 +17,7 @@ use crate::zarr_v2::U32Array;
 pub struct Slot {
     pub stamp: u64,
     pub source: KindSource,
+    pub group: Option<usize>,
 }
 
 /// One pyramid level: its number in the viewer's levels, its array and

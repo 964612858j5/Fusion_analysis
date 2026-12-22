@@ -4,7 +4,7 @@
 //! .build_corrected_manifest`.
 
 use crate::cancel::Cancel;
-use crate::corrected::{ArraySpec, Source, Step1Sources};
+use crate::corrected::{ArraySpec, Group, Source, Step1Sources};
 use crate::fileid::FileId;
 use crate::py::to_py_err;
 use crate::reader::RawSource;
@@ -47,7 +47,9 @@ type DisplayTiff = Option<(std::sync::Arc<crate::reader::RawSource>, RawKind)>;
 fn source(d: &Bound<'_, PyDict>, tiff: &DisplayTiff) -> PyResult<Source> {
     let kind: String = item(d, "source")?.extract()?;
     match kind.as_str() {
-        "raw" => Ok(Source::Raw { index: item(d, "index")?.extract()? }),
+        "raw" => Ok(Source::Raw { index: match d.get_item("raw_channel")? {
+            Some(v) => v.extract()?, None => item(d, "index")?.extract()?,
+        } }),
         "display_tiff" => {
             let (src, kind) = tiff.as_ref()
                 .ok_or_else(|| PyValueError::new_err("display_tiff channel without a display_tiff manifest"))?;
@@ -92,12 +94,26 @@ pub(crate) fn parse(raw: &Bound<'_, PyDict>, sources: &Bound<'_, PyDict>)
     let (mut channels, mut names) = (HashMap::new(), HashMap::new());
     for (name, d) in item(sources, "channels")?.cast_into::<PyDict>()?.iter() {
         let (name, d) = (name.extract::<String>()?, d.cast::<PyDict>()?.clone());
-        names.insert(item(&d, "index")?.extract::<u16>()?, name.clone());
+        if names.insert(item(&d, "index")?.extract::<u16>()?, name.clone()).is_some() {
+            return Err(PyValueError::new_err("duplicate channel index"));
+        }
         channels.insert(name, source(&d, &tiff)?);
+    }
+    let mut groups = Vec::new();
+    if let Some(value) = sources.get_item("groups")? {
+        for value in value.cast::<PyList>()?.iter() {
+            let d = value.cast::<PyDict>()?;
+            let members: Vec<u16> = item(d, "channels")?.extract()?;
+            let bbox: [i64; 4] = item(d, "bbox")?.extract()?;
+            let p = item(d, "polygon")?;
+            let polygon: Option<Vec<[f32; 2]>> = if p.is_none() { None } else { Some(p.extract()?) };
+            groups.push(Group { channels: members, bbox, polygon, visible: true });
+        }
+        crate::corrected::validate_groups(names.keys().copied(), &groups).map_err(PyValueError::new_err)?;
     }
     let roi = item(sources, "roi")?;
     Ok((raw_kind,
-        Step1Sources { channels, names, roi: if roi.is_none() { None } else { Some(roi.extract()?) },
+        Step1Sources { channels, names, groups, roi: if roi.is_none() { None } else { Some(roi.extract()?) },
                        revision: item(sources, "revision")?.extract()? },
         item(sources, "budget")?.extract()?))
 }
@@ -178,7 +194,8 @@ impl Step1Reader {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(j) = jobs.get(i) else { return };
                     let src = &self.sources.channels[&j.0];
-                    match crate::step1_tile::read(src, &self.raw, self.raw_kind, self.sources.roi, j.1,
+                    let roi = self.sources.names.iter().find(|(_, n)| *n == &j.0).and_then(|(c, _)| self.sources.roi_of(*c));
+                    match crate::step1_tile::read(src, &self.raw, self.raw_kind, roi, j.1,
                                                   [j.2, j.3, j.4, j.5], j.6, j.7, self.budget, &|| true) {
                         Ok(_) => { done.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
                         Err(e) => { failure.lock().unwrap().get_or_insert(e); }
@@ -207,7 +224,8 @@ impl Step1Reader {
         let src = self.sources.channels.get(channel)
             .ok_or_else(|| PyValueError::new_err(format!("unknown channel {channel:?}")))?;
         let token = cancel.map(|c| c.inner.clone()).unwrap_or_default();
-        let tile = py.detach(|| crate::step1_tile::read(src, &self.raw, self.raw_kind, self.sources.roi, level,
+        let roi = self.sources.names.iter().find(|(_, n)| *n == channel).and_then(|(c, _)| self.sources.roi_of(*c));
+        let tile = py.detach(|| crate::step1_tile::read(src, &self.raw, self.raw_kind, roi, level,
                                                         [y0, y1, x0, x1], stride, tile_size, self.budget,
                                                         &|| token.wanted()))
             .map_err(to_py_err)?;

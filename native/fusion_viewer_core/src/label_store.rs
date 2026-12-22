@@ -32,6 +32,7 @@ impl Plane {
 /// pixel ratio).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
+    pub group: Option<usize>,
     pub planes: Vec<(u64, [f64; 4])>,
     pub color: [f32; 3],
     pub alpha: f32,

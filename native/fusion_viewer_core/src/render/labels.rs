@@ -52,7 +52,7 @@ impl Render {
     /// `budget`: the upload time this paint may spend (None: everything
     /// now, as `set_labels` draws). Returns (passes, planes left for later).
     pub unsafe fn compose_labels(&mut self, gl: &glow::Context, labels: &mut Labels, view: [f32; 4],
-                                 clip: &Clip, budget: Option<std::time::Duration>) -> Result<(u64, usize), String> {
+                                 view64: [f64; 4], clip: &Clip, groups: &[crate::corrected::Group], budget: Option<std::time::Duration>) -> Result<(u64, usize), String> {
         if let Some(lg) = self.labels.as_mut() {
             unsafe { lg.flush_orphans(gl) };             // released without a context
         }
@@ -100,6 +100,16 @@ impl Render {
         let mut scissor_box = [0i32; 4];
         unsafe { gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut scissor_box) };
         for layer in labels.layers.clone() {
+            let group = match layer.group {
+                Some(i) => match groups.get(i) { Some(g) if g.visible => Some(g), _ => continue },
+                None => None,
+            };
+            let group_clip = group.map(|g| {
+                let [y0, y1, x0, x1] = g.bbox;
+                Clip { scissor: crate::geom::roi_scissor_box(view64, Some([x0 as f64, x1 as f64, y0 as f64, y1 as f64]), (w, h)), polygon: g.polygon.clone() }
+            });
+            let clip = group_clip.as_ref().unwrap_or(clip);
+            if clip.scissor.is_some_and(|s| s[2] <= 0 || s[3] <= 0) { continue; }
             unsafe {
                 // the id image: cleared, every plane in order, unclipped, unblended
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(ids_fbo));
@@ -129,6 +139,16 @@ impl Render {
                 // onto `shown`: inside the region, blended
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(shown_fbo));
                 gl.viewport(0, 0, w, h);
+                if !groups.is_empty() {
+                    gl.disable(glow::SCISSOR_TEST);
+                    gl.disable(glow::STENCIL_TEST);
+                    gl.stencil_mask(0xff);
+                    gl.clear_stencil(0);
+                    gl.clear(glow::STENCIL_BUFFER_BIT);
+                    if let Some(points) = &clip.polygon {
+                        crate::stencil::write_polygon(gl, self.progs.mask, self.progs.mask_vao, self.progs.mask_vbo, points, view);
+                    }
+                }
                 if clip.polygon.is_some() {
                     gl.enable(glow::STENCIL_TEST);
                     gl.stencil_mask(0x00);

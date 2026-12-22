@@ -54,6 +54,7 @@ class Step1ViewerBinding(QtCore.QObject):
         self.host = host if host is not None else Step1ViewerHost()
         self._connected = False
         self._token = None
+        self.roi_sources = None
 
     # ── what the window says ──────────────────────────────────────────
     @property
@@ -128,6 +129,8 @@ class Step1ViewerBinding(QtCore.QObject):
                       corrected_zarr_path=self.corrected_zarr_path(),
                       roi_name=self.roi_name(), roi_bbox=self.roi_bbox(),
                       handoff_revision=self.handoff_revision())
+        if self.roi_sources is not None:
+            kwargs["roi_sources"] = self.roi_sources()
 
         keep = None
         if self.host.stack is not None and self._source_moved(**kwargs):
@@ -158,15 +161,24 @@ class Step1ViewerBinding(QtCore.QObject):
             decisions=self.decisions(),
             corrected_zarr_path=self.corrected_zarr_path(),
             roi_name=self.roi_name(), roi_bbox=self.roi_bbox(),
-            handoff_revision=self.handoff_revision())
+            handoff_revision=self.handoff_revision(),
+            **({"roi_sources": self.roi_sources()} if self.roi_sources is not None else {}))
 
     def _source_moved(self, **kwargs):
         """Would a new table answer differently from the live one?"""
         from ..viewer.step1_source import Step1SourceTable
 
+        rois = kwargs.pop("roi_sources", None)
         table = Step1SourceTable(**kwargs)
         current = getattr(self._token, "corrected_artifact", None)
-        return table.identity_token() != current
+        token = table.identity_token()
+        if rois is not None and len(rois) >= 2:
+            parts = []
+            for roi in rois:
+                local = dict(kwargs, roi_name=roi["name"], roi_bbox=roi["bbox"])
+                parts.append((Step1SourceTable(**local).identity_token(), roi["bbox"], roi["polygon"]))
+            token = repr((token, parts))
+        return token != current
 
     def _viewport(self):
         """The camera's level-0 rectangle, as `jump_to` takes it."""

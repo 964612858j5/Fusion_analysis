@@ -337,6 +337,7 @@ def test_product_lost_during_the_run_cleans_up(joint, monkeypatch):
     monkeypatch.setattr(worker, '_init_segmentation_backend', lambda *args: None)
     def segment(**kwargs):
         shutil.rmtree(f'{run}/R2.zarr')
+        worker._last_region_meta = {}
         return 0
     monkeypatch.setattr(worker, '_segment_one_zarr', segment)
     finished_monitor = []
@@ -527,20 +528,6 @@ def test_missing_study_refuses_a_cored_roi(c2, project, monkeypatch):
     result, why = run()
     assert result is None and 'ROI “R1” cannot run.' in why
 
-
-def test_worker_still_refuses_a_valid_joint_request(c2, project, tmp_path, monkeypatch):
-    study, doc, rois, run = c2
-    RK.save(project, doc, study)
-    req, why = run()
-    assert why == ''
-    worker = SegmentMergeWorker('unused', rois=rois, output_dir=str(tmp_path))
-    worker.method = 'stardist_nuclei_expansion'
-    worker._regions_request = req
-    monkeypatch.setattr(worker, '_workspace_slide_id', lambda: SID)
-    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*'))
-    with pytest.raises(RuntimeError, match='covers one region'):
-        worker._regions_begin()
-    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*')) == before
 
 
 def test_unrunnable_roi_is_named_and_skipped_on_yes(c2, project):
@@ -982,3 +969,660 @@ def test_preview_refresh_during_a_question_keeps_the_halo_check(page, joint, mon
     messages, starts, _ = capture(monkeypatch)
     page._run()
     assert any('HALO of 200' in m for m in messages) and not starts
+
+
+def test_unusable_core_units_refuse_before_the_engine(c2, project, tmp_path, monkeypatch):
+    from block01.utils import step2_units
+    study, doc, rois, prepare = c2
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    worker = SegmentMergeWorker('unused', rois=rois, output_dir=str(tmp_path), regions_request=request)
+    worker.method = 'stardist_nuclei_expansion'
+    monkeypatch.setattr(worker, '_workspace_slide_id', lambda: SID)
+    original_units = step2_units.core_units
+    monkeypatch.setattr(step2_units, 'core_units', lambda *a, **kw: [] if a[4] == 'R2' else original_units(*a, **kw))
+    with pytest.raises(RuntimeError, match='ROI “R2”.*No ROI was started'):
+        worker._regions_begin()
+    assert not list(__import__('pathlib').Path(worker.output_dir).glob('regions_snapshot*.json'))
+    from block01.workers import segment_merge_worker as module
+    monkeypatch.setattr(module, 'validate_joint_inputs', lambda *args: None)
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert errors == ['ROI “R2” cannot run. none of the selected cores lies in this region. No ROI was started.']
+
+
+def test_refused_entry_is_named_without_a_traceback(c2, project, tmp_path, monkeypatch):
+    from block01.workers import segment_merge_worker as module
+    study, doc, rois, prepare = c2
+    RD.add_exclusion(doc, [[120, 120], [120, 130], [130, 130], [130, 120]], ['fold'], ['CD8'], '')
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    worker = SegmentMergeWorker('unused', rois=rois, output_dir=str(tmp_path / 'out'), regions_request=request)
+    worker.method = 'stardist_nuclei_expansion'
+    monkeypatch.setattr(worker, '_workspace_slide_id', lambda: SID)
+    monkeypatch.setattr(worker, 'REGIONS_MAX_MEASUREMENT_EXCLUSIONS', 0)
+    monkeypatch.setattr(module, 'validate_joint_inputs', lambda *args: None)
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert errors == ['ROI “R1” cannot run. 1 measurement-only exclusions: at most 0 are supported. No ROI was started.']
+
+
+def test_joint_records_follow_the_format(c2, project, tmp_path, monkeypatch):
+    from pathlib import Path
+    study, doc, rois, prepare = c2
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    worker = SegmentMergeWorker('unused', rois=rois, output_dir=str(tmp_path), regions_request=request)
+    worker.method = 'stardist_nuclei_expansion'
+    monkeypatch.setattr(worker, '_workspace_slide_id', lambda: SID)
+    assert worker._regions_begin() is None
+    for i, entry in enumerate(request['entries']):
+        active = worker._regions_begin(activate=i)
+        if entry.get('request') and not entry.get('skip'):
+            assert active['snapshot_file'] == f"regions_snapshot_{entry['region_id']}.json"
+            assert Path(worker.output_dir, active['snapshot_file']).is_file()
+            worker._regions = active
+            assert worker._regions_run_meta()['snapshot'].endswith(active['snapshot_file'])
+        else:
+            assert active is None
+
+
+def test_error_in_the_second_roi_is_named(joint, tmp_path, monkeypatch):
+    run, rois, _ = joint
+    worker = SegmentMergeWorker(f'{run}/R1.zarr', rois=rois, output_dir=str(tmp_path / 'out'))
+    worker.seg_config['region_fused_paths'] = {r['name']: f"{run}/{r['name']}.zarr" for r in rois}
+    monkeypatch.setattr(worker, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(worker, '_init_segmentation_backend', lambda *args: None)
+    def segment(**kwargs):
+        if kwargs['out_prefix'] == 'R2':
+            raise ValueError('synthetic engine failure')
+        worker._last_region_meta = {}
+        return 0
+    monkeypatch.setattr(worker, '_segment_one_zarr', segment)
+    errors, finished = [], []
+    worker.error.connect(errors.append)
+    worker.job_finished.connect(lambda *a: finished.append(a))
+    worker.run()
+    assert errors == ['Segmentation failed in ROI “R2”. No result was published.']
+    assert not finished
+    assert not __import__('pathlib').Path(worker.output_dir, 'segmentation_meta.json').exists()
+
+
+@pytest.mark.parametrize('point', ['inside', 'between', 'engine_cancelled', 'engine_error_after_stop'])
+def test_stop_between_and_inside_rois_records_nothing(joint, tmp_path, monkeypatch, point):
+    from pathlib import Path
+    run, rois, _ = joint
+    worker = SegmentMergeWorker(f'{run}/R1.zarr', rois=rois, output_dir=str(tmp_path / 'out'))
+    worker.seg_config['region_fused_paths'] = {r['name']: f"{run}/{r['name']}.zarr" for r in rois}
+    monkeypatch.setattr(worker, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(worker, '_init_segmentation_backend', lambda *args: None)
+    calls = []
+    def segment(**kwargs):
+        calls.append(kwargs['out_prefix'])
+        worker._last_region_meta = {}
+        if point in ('inside', 'engine_cancelled', 'engine_error_after_stop'):
+            worker._stop = True
+        if point == 'engine_cancelled':
+            from block01.workers.segment_merge_worker import _ContractStopped
+            raise _ContractStopped()
+        if point == 'engine_error_after_stop':
+            raise RuntimeError('engine stopped during request')
+        return 0
+    monkeypatch.setattr(worker, '_segment_one_zarr', segment)
+    if point == 'between':
+        worker.progress.connect(lambda a, b, text: setattr(worker, '_stop', True) if text.startswith('✓ ROI') else None)
+    errors, finished = [], []
+    worker.error.connect(errors.append)
+    worker.job_finished.connect(lambda *a: finished.append(a))
+    worker.run()
+    assert calls == ['R1'] and errors == ['Stopped by user.'] and not finished
+    assert not Path(worker.output_dir, 'segmentation_meta.json').exists()
+
+
+def test_zero_cell_roi_is_a_valid_result(joint, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from test_step2_ownership_move import _fake_result
+    run, rois, _ = joint
+    for roi in rois:
+        zarr.open(f"{run}/{roi['name']}.zarr", mode='r+')[..., 0] = 0
+    worker = SegmentMergeWorker(f'{run}/R1.zarr', rois=rois, output_dir=str(tmp_path / 'out'),
+                                seg_config={'method': 'cellpose_wholecell_fusion'}, overlap_px=0)
+    worker.seg_config['region_fused_paths'] = {r['name']: f"{run}/{r['name']}.zarr" for r in rois}
+    monkeypatch.setattr(worker, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(worker, '_init_segmentation_backend', lambda *args: None)
+    monkeypatch.setattr(worker, '_segment_tile', lambda data, *a, **k: _fake_result(worker.method, data))
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert not errors, errors
+    summary = json.loads(Path(worker.output_dir, 'segmentation_meta.json').read_text())
+    assert len(summary['rois']) == 3 and all(r['total_cells'] == 0 for r in summary['rois'])
+
+
+def test_skipped_roi_is_recorded_and_not_computed(c2, project, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from block01.workers import segment_merge_worker as module
+    from test_regions_r1 import _key
+    study, doc, rois, prepare = c2
+    RD.set_run(doc, _key(1, 1), True)
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why and request['entries'][1]['skip']
+    for roi in rois:
+        Path(tmp_path, roi['name'] + '.zarr').mkdir()
+    worker = SegmentMergeWorker(str(tmp_path / 'R1.zarr'), rois=rois, output_dir=str(tmp_path / 'out'),
+                                seg_config={'method': 'stardist_nuclei_expansion'}, regions_request=request)
+    worker.seg_config['region_fused_paths'] = {r['name']: str(tmp_path / (r['name'] + '.zarr')) for r in rois}
+    monkeypatch.setattr(module, 'validate_joint_inputs', lambda *args: None)
+    monkeypatch.setattr(worker, '_workspace_slide_id', lambda: SID)
+    monkeypatch.setattr(worker, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(worker, '_init_segmentation_backend', lambda *args: None)
+    calls = []
+    def segment(**kwargs):
+        calls.append(kwargs['out_prefix'])
+        worker._last_region_meta = {}
+        return 0
+    monkeypatch.setattr(worker, '_segment_one_zarr', segment)
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert not errors, errors
+    summary = json.loads(Path(worker.output_dir, 'segmentation_meta.json').read_text())
+    assert calls == ['R1', 'R3']
+    assert [r['roi_name'] for r in summary['rois']] == calls
+    assert summary['skipped_rois'][0]['roi_name'] == 'R2'
+    assert summary['skipped_rois'][0]['reason'] == request['entries'][1]['skip']
+    assert not list(Path(worker.output_dir).glob('*R2*'))
+
+
+def test_every_roi_names_its_own_files(joint, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    from test_step2_ownership_move import _fake_result
+    run, rois, _ = joint
+    worker = SegmentMergeWorker(f'{run}/R1.zarr', rois=rois, output_dir=str(tmp_path / 'out'),
+                                seg_config={'method': 'cellpose_wholecell_fusion'}, overlap_px=0)
+    worker.roi_id = 'workspace'
+    worker.seg_config['region_fused_paths'] = {r['name']: f"{run}/{r['name']}.zarr" for r in rois}
+    monkeypatch.setattr(worker, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(worker, '_init_segmentation_backend', lambda *args: None)
+    monkeypatch.setattr(worker, '_segment_tile', lambda data, *a, **k: _fake_result(worker.method, data))
+    errors = []
+    worker.error.connect(errors.append)
+    worker.run()
+    assert not errors, errors
+    summary = json.loads(Path(worker.output_dir, 'segmentation_meta.json').read_text())
+    for record in summary['rois']:
+        name = record['roi_name']
+        assert Path(record['paths']['mask_ome']).name == f'global_mask_{name}.ome.tiff'
+        assert Path(record['paths']['dapi_ome']).name == f'global_dapi_{name}.ome.tiff'
+        assert Path(record['paths']['mask_ome']).is_file()
+    alias = Path(worker.output_dir, 'global_mask_workspace.ome.tiff')
+    assert alias.is_file()
+    import tifffile
+    np.testing.assert_array_equal(tifffile.imread(alias), tifffile.imread(summary['rois'][0]['paths']['mask_ome']))
+
+
+
+
+def test_core_crossing_two_rois_is_segmented_in_both(c2, project, tmp_path, monkeypatch):
+    import logging
+    from pathlib import Path
+    from test_step2_ownership_move import _fake_result
+    study, doc, rois, prepare = c2
+    rois[0]['bbox_fullres'] = [100, 400, 100, 250]
+    rois[1]['bbox_fullres'] = [100, 400, 250, 400]
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    from block01.core import preseg_input
+    for entry in request['entries']:
+        if entry.get('request'):
+            entry['request']['input_kind'] = preseg_input.INPUT_KIND['cellpose_wholecell_fusion']
+    worker = SegmentMergeWorker('unused', rois=rois, output_dir=str(tmp_path), regions_request=request,
+                                seg_config={'method': 'cellpose_wholecell_fusion'})
+    monkeypatch.setattr(worker, '_workspace_slide_id', lambda: SID)
+    assert worker._regions_begin() is None
+    uids = []
+    for i, roi in enumerate(rois[:2]):
+        worker._regions = worker._regions_begin(activate=i)
+        worker._units_meta = {}
+        scheduler = worker._make_scheduler(300, 150, roi['name'], roi['bbox_fullres'])
+        uids.append({u['core_uid'] for u in worker._units_meta[roi['name']]})
+        scheduler.close()
+        path = str(tmp_path / (roi['name'] + '.zarr'))
+        data = zarr.open(path, mode='w', shape=(300, 150, 2), chunks=(64, 64, 2), dtype='uint16')
+        data[:, :, 1] = 100
+        data[140:160, 120:140, 0] = 1 if i == 0 else 0
+        if i:
+            data[140:160, 10:30, 0] = 1
+        monkeypatch.setattr(worker, '_segment_tile', lambda tile, *args, **kw: _fake_result(worker.method, tile))
+        cells = worker._segment_one_zarr(path, roi['name'], None, False, logging.getLogger('crossing'),
+                                         bbox=roi['bbox_fullres'])
+        assert cells > 0
+        assert np.asarray(zarr.open(str(Path(worker.output_dir, f"global_mask_{roi['name']}.zarr")), mode='r')).any()
+    assert uids[0] & uids[1]
+
+
+def _compare_joint_and_singles(c2, project, tmp_path, monkeypatch, mapless, reverse):
+    import logging
+    from pathlib import Path
+    from block01.core import preseg_input
+    from block01.core.tma import study as study_module
+    from test_step2_ownership_move import _fake_result
+    study, doc, rois, prepare = c2
+    if mapless:
+        from test_cores_mode_step2_step4 import _map_less_save
+        _map_less_save(project)
+        monkeypatch.setattr(study_module, 'load_study', lambda _: None)
+    else:
+        RD.add_exclusion(doc, [[10, 10], [10, 30], [30, 30], [30, 10]], ['fold'], 'all', '')
+        RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    for entry in request['entries']:
+        if entry.get('request'):
+            entry['request']['input_kind'] = preseg_input.INPUT_KIND['cellpose_wholecell_fusion']
+    if reverse:
+        rois.reverse()
+        request['entries'].reverse()
+    for roi in rois:
+        y0, y1, x0, x1 = roi['bbox_fullres']
+        data = zarr.open(str(tmp_path / (roi['name'] + '.zarr')), mode='w',
+                         shape=(y1-y0, x1-x0, 2), chunks=(64, 64, 2), dtype='uint16')
+        data[..., 1] = 100
+        for y in range(10, y1-y0-10, 40):
+            for x in range(10, x1-x0-10, 40):
+                data[y:y+8, x:x+8, 0] = 1 + (y//40)*10 + x//40
+    def make_worker(rois_arg, req, suffix):
+        w = SegmentMergeWorker('unused', rois=rois_arg, output_dir=str(tmp_path / suffix),
+                               regions_request=req, seg_config={'method': 'cellpose_wholecell_fusion'}, overlap_px=0)
+        monkeypatch.setattr(w, '_workspace_slide_id', lambda: SID)
+        monkeypatch.setattr(w, '_segment_tile', lambda tile, *a, **k: _fake_result(w.method, tile))
+        return w
+    joint_worker = make_worker(rois, request, 'joint')
+    assert joint_worker._regions_begin() is None
+    for i, (roi, entry) in enumerate(zip(rois, request['entries'])):
+        if entry.get('skip'):
+            continue
+        single = make_worker([roi], entry.get('request'), 'single_' + roi['name'])
+        single._regions = single._regions_begin()
+        joint_worker._regions = joint_worker._regions_begin(activate=i)
+        joint_worker._units_meta = {}
+        path = str(tmp_path / (roi['name'] + '.zarr'))
+        results = []
+        for w in (single, joint_worker):
+            n = w._segment_one_zarr(path, roi['name'], None, False, logging.getLogger('compare'), bbox=roi['bbox_fullres'])
+            mask = np.asarray(zarr.open(str(Path(w.output_dir, f"global_mask_{roi['name']}.zarr")), mode='r'))
+            facts_path = Path(w.output_dir, f"global_cell_regions_{roi['name']}.npz")
+            facts = {k: v.copy() for k, v in np.load(facts_path).items()} if facts_path.exists() else None
+            results.append((n, mask, facts, w._last_region_meta['label_store']))
+        assert results[0][0] == results[1][0]
+        np.testing.assert_array_equal(results[0][1], results[1][1])
+        assert (results[0][2] is None) == (results[1][2] is None)
+        if results[0][2] is not None:
+            assert results[0][2].keys() == results[1][2].keys()
+            for key in results[0][2]:
+                np.testing.assert_array_equal(results[0][2][key], results[1][2][key])
+            a, b = [v[3]['regions'] for v in results]
+            assert a['identity'] == b['identity'] and a['cells']['rows'] == b['cells']['rows']
+
+
+def test_joint_mapless_cores_equal_single(c2, project, tmp_path, monkeypatch):
+    _compare_joint_and_singles(c2, project, tmp_path, monkeypatch, True, False)
+
+
+def test_single_run_files_are_unchanged(c2, project, tmp_path, monkeypatch):
+    import importlib.util
+    import json
+    import logging
+    import subprocess
+    from pathlib import Path
+    from block01.core import preseg_input
+    from test_step2_ownership_move import _fake_result
+    source = subprocess.check_output(['git', 'show', '67d73c4:workers/segment_merge_worker.py'])
+    baseline_path = tmp_path / 'baseline_worker.py'
+    baseline_path.write_bytes(source)
+    spec = importlib.util.spec_from_file_location('block01.workers._baseline_c4', baseline_path)
+    baseline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(baseline)
+    study, doc, rois, prepare = c2
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    for entry in request['entries']:
+        if entry.get('request'):
+            entry['request']['input_kind'] = preseg_input.INPUT_KIND['cellpose_wholecell_fusion']
+    for i in (0, 2):
+        roi = rois[i]
+        bbox = roi['bbox_fullres']
+        path = str(tmp_path / (roi['name'] + '.zarr'))
+        data = zarr.open(path, mode='w', shape=(bbox[1]-bbox[0], bbox[3]-bbox[2], 2),
+                         chunks=(64, 64, 2), dtype='uint16')
+        data[..., 1] = 100
+        data[30:40, 30:40, 0] = 1
+        results = []
+        for cls, suffix in ((baseline.SegmentMergeWorker, 'baseline'), (SegmentMergeWorker, 'current')):
+            w = cls(path, rois=[roi], regions_request=request['entries'][i].get('request'),
+                    output_dir=str(tmp_path / (suffix + roi['name'])),
+                    seg_config={'method': 'cellpose_wholecell_fusion'}, overlap_px=0)
+            monkeypatch.setattr(w, '_workspace_slide_id', lambda: SID)
+            monkeypatch.setattr(w, '_segment_tile', lambda tile, *a, **k: _fake_result(w.method, tile))
+            w._regions = w._regions_begin()
+            w._segment_one_zarr(path, roi['name'], None, False, logging.getLogger('baseline'), bbox=bbox)
+            files = sorted(str(p.relative_to(w.output_dir)) for p in Path(w.output_dir).rglob('*') if p.is_file())
+            meta = json.loads(Path(w.output_dir, f"segmentation_meta_{roi['name']}.json").read_text())
+            def normalize(value):
+                if isinstance(value, dict):
+                    return {k: normalize(v) for k, v in value.items() if k not in ('created_at', 'run_id')}
+                if isinstance(value, list):
+                    return [normalize(v) for v in value]
+                if isinstance(value, str):
+                    return value.replace(w.output_dir, '<run>')
+                return value
+            results.append((files, normalize(meta)))
+        assert results[0] == results[1]
+
+
+def test_no_state_leaks_between_rois(c2, project, tmp_path, monkeypatch):
+    from pathlib import Path
+    from block01.core import preseg_input
+    from block01.workers import segment_merge_worker as module
+    from test_step2_ownership_move import _fake_result
+    study, doc, rois, prepare = c2
+    target = RD.add_exclusion(doc, [[8, 8], [8, 25], [25, 25], [25, 8]], ['fold'], ['CD8'], '')
+    RD.add_exclusion(doc, [[120, 120], [120, 130], [130, 130], [130, 120]], ['fold'], ['CD8'], '')
+    RD.add_exclusion(doc, [[140, 140], [140, 145], [145, 145], [145, 140]], ['blur'], ['CD8'], '')
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    from block01.core.regions import analysis as RA
+    for entry in request['entries']:
+        if entry.get('request'):
+            req = entry['request']
+            req['input_kind'] = preseg_input.INPUT_KIND['cellpose_wholecell_fusion']
+            snap = req['snapshot']
+            exclusions = snap['exclusions']
+            snap['exclusions'] = [e for e in exclusions if (e['uid'] != target if entry['roi_name'] == 'R1' else e['uid'] == target if entry['roi_name'] == 'R3' else False)]
+            req['identity'] = snap['identity'] = RA.identity(snap)
+    for roi in rois:
+        y0, y1, x0, x1 = roi['bbox_fullres']
+        data = zarr.open(str(tmp_path / (roi['name'] + '.zarr')), mode='w',
+                         shape=(y1-y0, x1-x0, 2), chunks=(64, 64, 2), dtype='uint16')
+        data[..., 1] = 100
+        for y in range(10, y1-y0-10, 40):
+            for x in range(10, x1-x0-10, 40):
+                data[y:y+8, x:x+8, 0] = 1 + y//40*10 + x//40
+    w = SegmentMergeWorker(str(tmp_path / 'R1.zarr'), rois=rois, regions_request=request,
+                           output_dir=str(tmp_path / 'out'),
+                           seg_config={'method': 'cellpose_wholecell_fusion'}, overlap_px=0)
+    w.seg_config['region_fused_paths'] = {r['name']: str(tmp_path / (r['name'] + '.zarr')) for r in rois}
+    monkeypatch.setattr(module, 'validate_joint_inputs', lambda *args: None)
+    monkeypatch.setattr(w, '_workspace_slide_id', lambda: SID)
+    monkeypatch.setattr(w, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(w, '_init_segmentation_backend', lambda *args: None)
+    monkeypatch.setattr(w, '_segment_tile', lambda tile, *a, **k: _fake_result(w.method, tile))
+    original = w._segment_one_zarr
+    seen = []
+    def segment(**kwargs):
+        name = kwargs['out_prefix']
+        assert w._units_meta == {} and w._regions_skipped == {}
+        active = w._regions
+        if active:
+            exclusions = [e['uid'] for e in active['snapshot']['exclusions'] if not e['seg_invalid']]
+            assert active['measurement_exclusions'] == exclusions
+            assert list(active['bit'].values()) == list(range(len(exclusions)))
+        n = original(**kwargs)
+        strategy = w._last_region_meta['tile_strategy']
+        assert set(strategy.get('units', {})) <= {name}
+        regions = strategy.get('regions', {})
+        assert set(regions.get('skipped_tiles_without_selected_cores', {})) <= {name}
+        seen.append(name)
+        return n
+    monkeypatch.setattr(w, '_segment_one_zarr', segment)
+    errors = []
+    w.error.connect(errors.append)
+    w.run()
+    assert not errors, errors
+    assert seen == [r['name'] for r in rois]
+    bit_counts = {}
+    for name in seen:
+        facts = Path(w.output_dir, f'global_cell_regions_{name}.npz')
+        if facts.exists():
+            with np.load(facts) as f:
+                assert np.all(f['meas_bits'] < (1 << len(f['measurement_exclusions'])))
+                bit_counts[name] = (len(f['measurement_exclusions']), np.any(f['meas_bits']))
+    assert bit_counts['R3'] == (1, True)
+    assert bit_counts['R1'][0] == 2
+    assert not bit_counts.get('R2', (0, False))[1]
+
+
+@pytest.mark.parametrize('method', ['cellpose_wholecell_fusion', 'cellpose_wholecell_nuclei'])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_joint_results_equal_each_single_run(c2, project, tmp_path, monkeypatch, reverse, method):
+    import json
+    from pathlib import Path
+    from block01.core import preseg_input
+    from block01.workers import segment_merge_worker as module
+    from test_step2_ownership_move import _fake_result
+    study, doc, rois, prepare = c2
+    rois[1]['bbox_fullres'] = [0, 100, 0, 100]
+    rois[2]['bbox_fullres'] = [0, 100, 500, 600]
+    RD.add_exclusion(doc, [[10, 10], [10, 30], [30, 30], [30, 10]], ['fold'], 'all', '')
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    assert request['entries'][0]['request']['snapshot']['cores']
+    assert not request['entries'][1]['request']['snapshot']['cores']
+    request['entries'][2]['request'] = None
+    for entry in request['entries']:
+        if entry.get('request'):
+            entry['request']['input_kind'] = preseg_input.INPUT_KIND[method]
+    if reverse:
+        rois.reverse()
+        request['entries'].reverse()
+    (tmp_path / 'project_manifest.json').write_text('{}')
+    workspace = tmp_path / 'rois' / 'fixture_workspace'
+    workspace.mkdir(parents=True)
+    correct = run_store.new_run(str(workspace), 'correct')
+    run_store.write_params(correct, {'kind': 'correct'})
+    run_store.write_inputs(correct, None)
+    run_store.publish(correct)
+    fuse = run_store.new_run(str(workspace), 'fuse')
+    identity = {'artifact_kind': 'step1_dapi_input_zarr', 'fusion_formula_version': 'v', 'config_hash': 'hash'}
+    paths = {}
+    for roi in rois:
+        y0, y1, x0, x1 = roi['bbox_fullres']
+        path = str(Path(fuse, roi['name'] + '.zarr'))
+        paths[roi['name']] = path
+        data = zarr.open(path, mode='w', shape=(y1-y0, x1-x0, 2), chunks=(64, 64, 2), dtype='uint16')
+        data.attrs.update(dict(identity, roi_name=roi['name'], bbox_fullres=roi['bbox_fullres'], complete=True))
+        data[..., 1] = 100
+        for y in range(10, y1-y0-10, 40):
+            for x in range(10, x1-x0-10, 40):
+                data[y:y+8, x:x+8, 0] = 1 + y//40*10 + x//40
+    run_store.write_params(fuse, {'kind': 'fuse', 'geometry': {'regions': [dict(roi_name=r['name'], bbox_fullres=r['bbox_fullres'], polygon_fullres=r['polygon_fullres']) for r in rois]}, 'regions': [{'roi_name': r['name'], 'zarr_name': r['name'] + '.zarr'} for r in rois], 'identity': identity})
+    run_store.write_inputs(fuse, correct)
+    run_store.publish(fuse)
+    module.validate_joint_inputs(fuse, rois)
+    def run_worker(rs, req, suffix):
+        w = SegmentMergeWorker(paths[rs[0]['name']], rois=rs, regions_request=req,
+                               output_dir=str(tmp_path / suffix), overlap_px=0,
+                               seg_config={'method': method, 'region_fused_paths': paths})
+        monkeypatch.setattr(w, '_workspace_slide_id', lambda: SID)
+        monkeypatch.setattr(w, '_uses_torch_backend', lambda: False)
+        monkeypatch.setattr(w, '_init_segmentation_backend', lambda *a: None)
+        def segment(tile, *a, **kw):
+            mask = _fake_result(method, tile)
+            if method == 'cellpose_wholecell_fusion':
+                return mask
+            from scipy.ndimage import binary_erosion
+            from block01.core.nuclei_pairing import combine_cells_and_nuclei
+            labels = np.unique(mask[mask > 0])
+            nuclei = np.zeros_like(mask)
+            for label in labels[1:]:
+                nuclei[binary_erosion(mask == label)] = label
+            combined = combine_cells_and_nuclei(mask, nuclei)
+            if labels.size:
+                assert combined['counts']['cells_without_nucleus'] >= 1
+            return {'mask': combined['cells'], 'nuclei': combined['nuclei'],
+                    'nuclei_cell': combined['nucleus_cell'], 'nuclei_raw': nuclei,
+                    'nuclei_dropped': combined['objects']}
+        monkeypatch.setattr(w, '_segment_tile', segment)
+        errors = []
+        w.error.connect(errors.append)
+        w.run()
+        assert not errors, errors
+        return w, json.loads(Path(w.output_dir, 'segmentation_meta.json').read_text())
+    joint_worker, joint_meta = run_worker(rois, request, 'joint_complete')
+    assert sum(r['total_cells'] for r in joint_meta['rois']) > 0
+    for roi, entry, record in zip(rois, request['entries'], joint_meta['rois']):
+        single, single_meta = run_worker([roi], entry.get('request'), 'single_complete_' + roi['name'])
+        assert record['total_cells'] == single_meta['rois'][0]['total_cells']
+        for stem in ('global_mask_',):
+            filename = stem + roi['name'] + '.zarr'
+            a = Path(joint_worker.output_dir, filename)
+            b = Path(single.output_dir, filename)
+            assert a.exists() == b.exists()
+            if a.exists():
+                np.testing.assert_array_equal(np.asarray(zarr.open(str(a), mode='r')), np.asarray(zarr.open(str(b), mode='r')))
+        jr, sr = record, single_meta['rois'][0]
+        if method == 'cellpose_wholecell_nuclei':
+            for key in ('nuclei_zarr_path', 'nuclei_cell_table_path'):
+                a, b = Path(jr[key]), Path(sr[key])
+                assert a.exists() and b.exists()
+                if key == 'nuclei_zarr_path':
+                    assert a.name == f'global_nuclei_mask_{roi["name"]}.zarr'
+                    np.testing.assert_array_equal(np.asarray(zarr.open(str(a), mode='r')), np.asarray(zarr.open(str(b), mode='r')))
+                else:
+                    np.testing.assert_array_equal(np.asarray(zarr.open(str(a), mode='r')), np.asarray(zarr.open(str(b), mode='r')))
+        filename = 'global_cell_regions_' + roi['name'] + '.npz'
+        a, b = Path(joint_worker.output_dir, filename), Path(single.output_dir, filename)
+        assert a.exists() == b.exists()
+        if a.exists():
+            with np.load(a) as aa, np.load(b) as bb:
+                assert aa.files == bb.files
+                for key in aa.files:
+                    np.testing.assert_array_equal(aa[key], bb[key])
+            joint_regions = dict(record['label_store']['regions'])
+            single_regions = dict(single_meta['rois'][0]['label_store']['regions'])
+            assert joint_regions.pop('source') == 'step2'
+            assert Path(joint_regions.pop('snapshot')).name == 'regions_snapshot_' + entry['region_id'] + '.json'
+            assert Path(single_regions.pop('snapshot')).name == 'regions_snapshot.json'
+            assert Path(joint_regions['cells']['path']).name == Path(single_regions['cells']['path']).name
+            joint_regions['cells']['path'] = single_regions['cells']['path']
+            assert joint_regions == single_regions
+
+
+@pytest.mark.parametrize('stopped', [False, True])
+def test_error_activating_second_roi_is_named(c2, project, tmp_path, monkeypatch, stopped):
+    from pathlib import Path
+    from block01.workers import segment_merge_worker as module
+    study, doc, rois, prepare = c2
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    for roi in rois:
+        Path(tmp_path, roi['name'] + '.zarr').mkdir()
+    w = SegmentMergeWorker(str(tmp_path / 'R1.zarr'), rois=rois, regions_request=request,
+                           output_dir=str(tmp_path / 'out'),
+                           seg_config={'method': 'stardist_nuclei_expansion'})
+    w.seg_config['region_fused_paths'] = {r['name']: str(tmp_path / (r['name'] + '.zarr')) for r in rois}
+    monkeypatch.setattr(module, 'validate_joint_inputs', lambda *args: None)
+    monkeypatch.setattr(w, '_workspace_slide_id', lambda: SID)
+    monkeypatch.setattr(w, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(w, '_init_segmentation_backend', lambda *args: None)
+    original = w._regions_begin
+    def begin(activate=None):
+        if activate == 1:
+            w._stop = stopped
+            raise RuntimeError('synthetic raster failure')
+        return original(activate=activate)
+    def segment(**kwargs):
+        w._last_region_meta = {}
+        return 0
+    monkeypatch.setattr(w, '_regions_begin', begin)
+    monkeypatch.setattr(w, '_segment_one_zarr', segment)
+    errors, finished = [], []
+    w.error.connect(errors.append)
+    w.job_finished.connect(lambda *args: finished.append(args))
+    w.run()
+    assert errors == (['Stopped by user.'] if stopped else
+                      ['Segmentation failed in ROI “R2”. No result was published.'])
+    assert not finished and not Path(w.output_dir, 'segmentation_meta.json').exists()
+
+
+@pytest.mark.parametrize('collision', [False, True])
+def test_alias_never_overwrites_an_roi_named_like_the_workspace(joint, tmp_path, monkeypatch, collision):
+    import json
+    import tifffile
+    from pathlib import Path
+    from block01.workers import segment_merge_worker as module
+    from test_step2_ownership_move import _fake_result
+    run, rois, _ = joint
+    paths = {r['name']: f"{run}/{r['name']}.zarr" for r in rois}
+    if collision:
+        rois[1]['name'] = 'workspace'
+        paths['workspace'] = paths.pop('R2')
+    w = SegmentMergeWorker(paths['R1'], rois=rois, output_dir=str(tmp_path / 'out'),
+                           seg_config={'method': 'cellpose_wholecell_fusion', 'region_fused_paths': paths}, overlap_px=0)
+    w.roi_id = 'workspace'
+    monkeypatch.setattr(module, 'validate_joint_inputs', lambda *args: None)
+    monkeypatch.setattr(w, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(w, '_init_segmentation_backend', lambda *args: None)
+    monkeypatch.setattr(w, '_segment_tile', lambda tile, *a, **k: _fake_result(w.method, tile))
+    errors = []
+    w.error.connect(errors.append)
+    w.run()
+    assert not errors, errors
+    records = json.loads(Path(w.output_dir, 'segmentation_meta.json').read_text())['rois']
+    for r in records:
+        name = r['roi_name']
+        np.testing.assert_array_equal(tifffile.imread(r['paths']['mask_ome']), np.asarray(zarr.open(r['paths']['mask_zarr'], mode='r')))
+        expected = np.asarray(zarr.open(paths[name], mode='r'))[..., 1]
+        np.testing.assert_array_equal(tifffile.imread(r['paths']['dapi_ome']), expected)
+    if not collision:
+        for kind in ('mask', 'dapi'):
+            np.testing.assert_array_equal(tifffile.imread(Path(w.output_dir, f'global_{kind}_workspace.ome.tiff')),
+                                          tifffile.imread(records[0]['paths'][f'{kind}_ome']))
+
+
+@pytest.mark.parametrize('case', ['stop', 'exception'])
+def test_single_roi_stop_and_error_match_head(joint, tmp_path, monkeypatch, case):
+    import importlib.util
+    import re
+    import subprocess
+    run, rois, _ = joint
+    path = tmp_path / 'baseline_worker.py'
+    path.write_bytes(subprocess.check_output(['git', 'show', '67d73c4:workers/segment_merge_worker.py']))
+    spec = importlib.util.spec_from_file_location('block01.workers._baseline_stop', path)
+    baseline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(baseline)
+    outputs = []
+    for cls, name in ((baseline.SegmentMergeWorker, 'baseline'), (SegmentMergeWorker, 'current')):
+        w = cls(f'{run}/R1.zarr', rois=rois[:1], output_dir=str(tmp_path / name))
+        monkeypatch.setattr(w, '_uses_torch_backend', lambda: False)
+        monkeypatch.setattr(w, '_init_segmentation_backend', lambda *a: None)
+        def segment(**kwargs):
+            if case == 'exception':
+                raise ValueError('synthetic failure')
+            w._stop = True
+            w._last_region_meta = {}
+            return 0
+        monkeypatch.setattr(w, '_segment_one_zarr', segment)
+        progress, errors = [], []
+        w.progress.connect(lambda *a: progress.append(a))
+        w.error.connect(errors.append)
+        w.run()
+        def normalize(s):
+            s = re.sub(r'File "[^"]+", line \d+', 'File <path>, line <n>', s)
+            return s.replace(str(tmp_path / name), '<output>')
+        outputs.append((progress, [normalize(s) for s in errors]))
+    assert outputs[0] == outputs[1]

@@ -513,7 +513,7 @@ class SegmentMergeWorker(QThread):
     #: the facts npz format Step4 reads (F4-4: 2 = no object arrays)
     REGIONS_FACTS_VERSION = 2
 
-    def _regions_begin(self):
+    def _regions_begin(self, activate=None):
         """The frozen Regions snapshot this run follows -- the Step1
         hand-over's, or the one Step2 froze for manual parameters (9.2) --
         checked against this run (its identity, the method's input, slide,
@@ -573,6 +573,20 @@ class SegmentMergeWorker(QThread):
             sid = self._workspace_slide_id()
             if sid is None:
                 raise RuntimeError("the workspace's slide cannot be read, so the Regions result cannot be checked against it; reconnect the slide")
+            if activate is not None:
+                entry = entries[activate]
+                candidate = entry.get("request")
+                if not candidate or entry.get("skip"):
+                    return None
+                snap, kind, meas = check(candidate, joint=True)
+                self._regions_skipped = {}
+                return {"snapshot": snap, "identity": candidate["identity"], "raster": AnalysisRaster(snap),
+                        "bit": {ex: b for b, ex in enumerate(meas)},
+                        "measurement_exclusions": [snap["exclusions"][ex]["uid"] for ex in meas],
+                        "source": source, "input_kind": kind,
+                        "selection_mode": snap.get("selection_mode", "ticked"),
+                        "fusion_settings_hash": candidate.get("fusion_settings_hash"),
+                        "snapshot_file": f"regions_snapshot_{entry['region_id']}.json"}
             shared = None
             for entry, roi in zip(entries, rois):
                 if (entry.get("roi_name") != roi.get("name") or
@@ -582,18 +596,36 @@ class SegmentMergeWorker(QThread):
                     raise RuntimeError("the Regions entries do not match the run's ROIs")
                 candidate = entry.get("request")
                 if candidate:
-                    snap, _, _ = check(candidate, joint=True)
-                    bbox = roi["bbox_fullres"]
-                    self._regions_for(roi.get("name"), (), bbox[1] - bbox[0], bbox[3] - bbox[2],
-                                      bbox=bbox, poly=roi.get("polygon_fullres"), check_parent=snap)
+                    try:
+                        snap, _, _ = check(candidate, joint=True)
+                        bbox = roi["bbox_fullres"]
+                        self._regions_for(roi.get("name"), (), bbox[1] - bbox[0], bbox[3] - bbox[2],
+                                          bbox=bbox, poly=roi.get("polygon_fullres"), check_parent=snap)
+                    except Exception as exc:
+                        raise RuntimeError(f'ROI “{roi["name"]}” cannot run. {exc}. No ROI was started.') from exc
                     identity = ((snap.get("regions") or {}).get("content_sha256"),
                                 candidate.get("fusion_settings_hash"))
                     if identity[0] != reg.get("content_sha256") or (shared is not None and shared != identity):
                         raise RuntimeError("the Regions entries do not share the same Save and fusion settings")
                     shared = identity
-            # C4 opens execution after all entries have been checked.
-            raise RuntimeError("a run with a Regions result covers one region; this run has "
-                               f"{len(rois)} ROIs")
+            from ..utils.step2_units import core_units
+            for entry, roi in zip(entries, rois):
+                candidate = entry.get("request")
+                if entry.get("skip") or not candidate:
+                    continue
+                snap = candidate["snapshot"]
+                if RA.has_cores(snap):
+                    try:
+                        units = core_units(snap, roi["bbox_fullres"], self.method, self._part_overlap(),
+                                           roi["name"], stardist_cap=(self.seg_config or {}).get("stardist_cap_px"))
+                        if not units:
+                            raise RuntimeError("none of the selected cores lies in this region")
+                    except Exception as exc:
+                        raise RuntimeError(f'ROI “{roi["name"]}” cannot run. {exc}. No ROI was started.') from exc
+            for entry in entries:
+                if not entry.get("skip") and entry.get("request"):
+                    RA.save_snapshot(os.path.join(self.output_dir, f"regions_snapshot_{entry['region_id']}.json"), entry["request"]["snapshot"])
+            return None
         snap, kind, meas = check(reg)
         RA.save_snapshot(os.path.join(self.output_dir, self.REGIONS_SNAPSHOT_FILE), snap)
         self._regions_skipped = {}
@@ -616,7 +648,7 @@ class SegmentMergeWorker(QThread):
                 "content_sha256": (snap.get("regions") or {}).get("content_sha256"),
                 "position_keys": [c.get("position_key") for c in snap.get("cores") or []],
                 "fusion_settings_hash": R.get("fusion_settings_hash"),
-                "snapshot": self._abs(os.path.join(self.output_dir, self.REGIONS_SNAPSHOT_FILE))}
+                "snapshot": self._abs(os.path.join(self.output_dir, R.get("snapshot_file", self.REGIONS_SNAPSHOT_FILE)))}
         if snap.get("mode") == "cores":                    # cores found without a map sheet: by uid
             meta["core_uids"] = [c.get("uid") for c in snap.get("cores") or []]
         return meta
@@ -801,7 +833,8 @@ class SegmentMergeWorker(QThread):
                      facts_version=np.int32(self.REGIONS_FACTS_VERSION))
         os.replace(partial, path)
         rec = merger.stats
-        return {"snapshot": self._abs(os.path.join(self.output_dir, self.REGIONS_SNAPSHOT_FILE)),
+        return {"snapshot": self._abs(os.path.join(self.output_dir, R.get("snapshot_file", self.REGIONS_SNAPSHOT_FILE))),
+                **({"source": R.get("source", "contract")} if R.get("snapshot_file") else {}),
                 "identity": R["identity"], "facts_version": self.REGIONS_FACTS_VERSION,
                 "cells": {"path": self._abs(path), "rows": int(facts.shape[0])},
                 "dropped": {r: int(rec.get(f"regions_dropped_{r}", 0))
@@ -2830,13 +2863,14 @@ class SegmentMergeWorker(QThread):
             mask_roi_id = os.path.join(self.output_dir, f"global_mask_{self.roi_id}.ome.tiff")
             dapi_roi_id = os.path.join(self.output_dir, f"global_dapi_{self.roi_id}.ome.tiff")
             try:
-                self._make_alias(ome_path, os.path.basename(mask_roi_id))
-                self._make_alias(global_dapi_path, os.path.basename(dapi_roi_id))
+                if len(self.rois or []) <= 1:
+                    self._make_alias(ome_path, os.path.basename(mask_roi_id))
+                    self._make_alias(global_dapi_path, os.path.basename(dapi_roi_id))
             except Exception as e:
                 log.warning(f"Could not create roi_id OME aliases: {e}")
             meta["paths"] = {
-                "dapi_ome": self._abs(dapi_roi_id if os.path.exists(dapi_roi_id) or os.path.islink(dapi_roi_id) else global_dapi_path),
-                "mask_ome": self._abs(mask_roi_id if os.path.exists(mask_roi_id) or os.path.islink(mask_roi_id) else ome_path),
+                "dapi_ome": self._abs(global_dapi_path if len(self.rois or []) > 1 else (dapi_roi_id if os.path.exists(dapi_roi_id) or os.path.islink(dapi_roi_id) else global_dapi_path)),
+                "mask_ome": self._abs(ome_path if len(self.rois or []) > 1 else (mask_roi_id if os.path.exists(mask_roi_id) or os.path.islink(mask_roi_id) else ome_path)),
                 "mask_zarr": self._abs(out_zarr_path),
                 "fusion_zarr": self._abs(zarr_path),
                 "corrected_channels_zarr": self._multichannel_source_path(),
@@ -2878,6 +2912,7 @@ class SegmentMergeWorker(QThread):
 
     def run(self):
         self._active_tile_scheduler = None
+        user_error = None
         self._merge_scratch = []          # each region's scratch memmaps, kept until success
         try:
             if len(self.rois or []) > 1:
@@ -2926,7 +2961,12 @@ class SegmentMergeWorker(QThread):
                 log.info(f"[Step2] Step1 hand-over: method={self._contract['method']} "
                          f"run={self._contract['preseg_run_id']} combo={self._contract['combo_id']}")
             self._tile_skip_set()        # block S2T: a skip plan for another grid is refused
-            self._regions = self._regions_begin()      # F4-3: None without a Regions hand-over
+            try:
+                self._regions = self._regions_begin()      # F4-3: None without a Regions hand-over
+            except Exception as exc:
+                if len(self.rois or []) > 1 and str(exc).startswith('ROI “') and ' cannot run. ' in str(exc) and str(exc).endswith(' No ROI was started.'):
+                    user_error = str(exc)
+                raise
             self._timing("Regions checked")
             config_path = self._write_run_segmentation_config()
             log.info(f"run_segmentation_params.json -> {config_path}")
@@ -2970,14 +3010,40 @@ class SegmentMergeWorker(QThread):
                 log.info(f"ROI mode: {len(self.rois)} ROI(s)")
                 total_cells_all = 0
                 roi_meta_all = []
+                joint = len(self.rois) > 1
+                entries = (self._regions_request or {}).get("entries") if (self._regions_request or {}).get("joint") else None
+                skipped_rois = []
+                running_count = sum(not bool(e.get("skip")) for e in entries) if entries else len(self.rois)
+                running_index = 0
                 for roi_i, roi in enumerate(self.rois):
                     if self._stop:
                         break
                     roi_name = roi["name"]
+                    if entries and entries[roi_i].get("skip"):
+                        entry = entries[roi_i]
+                        skipped_rois.append({"roi_name": roi_name, "region_id": entry["region_id"],
+                                             "bbox_fullres": roi.get("bbox_fullres"),
+                                             "polygon_fullres": roi.get("polygon_fullres"), "reason": entry["skip"]})
+                        continue
+                    running_index += 1
+                    if joint:
+                        try:
+                            self._regions = self._regions_begin(activate=roi_i) if entries else None
+                        except Exception as exc:
+                            if self._stop:
+                                raise _ContractStopped() from exc
+                            user_error = f'Segmentation failed in ROI “{roi_name}”. No result was published.'
+                            raise RuntimeError(user_error) from exc
+                        self._regions_skipped = {}
+                        self._units_meta = {}
+                        self._last_region_meta = None
                     roi_zarr = self._fusion_source_path(roi_name)
                     if not os.path.exists(roi_zarr):
                         if len(self.rois) > 1:
-                            raise RuntimeError(f'Segmentation failed in ROI “{roi_name}”. No result was published.')
+                            if self._stop:
+                                raise _ContractStopped()
+                            user_error = f'Segmentation failed in ROI “{roi_name}”. No result was published.'
+                            raise RuntimeError(user_error)
                         log.warning(f"ROI zarr not found: {roi_zarr} — skipping")
                         continue
                     roi_zarr_abs = self._abs(roi_zarr)
@@ -2985,19 +3051,30 @@ class SegmentMergeWorker(QThread):
                         f"=== ROI [{roi_i+1}/{len(self.rois)}]: {roi_name} ==="
                     )
                     self.progress.emit(
-                        roi_i, len(self.rois),
-                        f"Segmenting ROI [{roi_i+1}/{len(self.rois)}]: {roi_name}…"
+                        running_index - 1, running_count,
+                        f"Segmenting ROI [{running_index}/{running_count}]: {roi_name}…"
                     )
-                    n_cells = self._segment_one_zarr(
-                        zarr_path    = roi_zarr_abs,
-                        out_prefix   = roi_name,
-                        model        = model,
-                        use_gpu      = use_gpu,
-                        log          = log,
-                        poly_fullres = roi.get("polygon_fullres"),
-                        bbox         = roi.get("bbox_fullres"),
-                    )
-                    region_meta = self._last_region_meta or {}
+                    try:
+                        n_cells = self._segment_one_zarr(
+                            zarr_path=roi_zarr_abs, out_prefix=roi_name, model=model,
+                            use_gpu=use_gpu, log=log, poly_fullres=roi.get("polygon_fullres"),
+                            bbox=roi.get("bbox_fullres"))
+                    except _ContractStopped:
+                        raise
+                    except Exception as exc:
+                        if not joint:
+                            raise
+                        if self._stop:
+                            raise _ContractStopped() from exc
+                        user_error = f'Segmentation failed in ROI “{roi_name}”. No result was published.'
+                        raise RuntimeError(user_error) from exc
+                    if joint and self._stop:
+                        raise _ContractStopped()
+                    region_meta = self._last_region_meta
+                    if joint and region_meta is None:
+                        user_error = f'Segmentation failed in ROI “{roi_name}”. No result was published.'
+                        raise RuntimeError(user_error)
+                    region_meta = region_meta or {}
                     total_cells_all += n_cells
                     roi_meta_all.append({
                         "roi_name": roi_name,
@@ -3025,8 +3102,14 @@ class SegmentMergeWorker(QThread):
                         "nuclei_zarr_path": region_meta.get("nuclei_zarr_path") or "",
                         "nuclei_cell_table_path": region_meta.get("nuclei_cell_table_path") or "",
                     })
+                    if entries:
+                        rid = entries[roi_i]["region_id"]
+                        roi_meta_all[-1].update({"region_id": rid, "polygon_fullres": roi.get("polygon_fullres"),
+                                                 "regions_snapshot": self._regions.get("snapshot_file") if self._regions else None,
+                                                 "layout": "cores" if self._cores_run() else "grid"})
+                        self._regions = None
                     self.progress.emit(
-                        roi_i + 1, len(self.rois),
+                        running_index, running_count,
                         f"✓ ROI {roi_name}: {n_cells:,} cells  "
                         f"(cumulative: {total_cells_all:,})"
                     )
@@ -3044,6 +3127,14 @@ class SegmentMergeWorker(QThread):
                 log.info(
                     f"=== All ROIs done  total_cells={total_cells_all:,} ==="
                 )
+                if joint and self.roi_id and roi_meta_all:
+                    for kind in ("mask", "dapi"):
+                        alias = f"global_{kind}_{self.roi_id}.ome.tiff"
+                        if not os.path.lexists(os.path.join(self.output_dir, alias)):
+                            try:
+                                self._make_alias(roi_meta_all[0]["paths"][f"{kind}_ome"], alias)
+                            except Exception as exc:
+                                log.warning(f"Could not create roi_id OME aliases: {exc}")
                 self._write_roi_canonical_aliases(roi_meta_all)
                 first_roi_meta = roi_meta_all[0] if roi_meta_all else {}
                 first_paths = dict(first_roi_meta.get("paths") or {})
@@ -3069,6 +3160,7 @@ class SegmentMergeWorker(QThread):
                     "result_id": self.result_id,
                     "display_name": self.seg_config.get("display_name", self.method),
                     "rois": roi_meta_all,
+                    **({"skipped_rois": skipped_rois} if skipped_rois else {}),
                     "label_pyramid": {m["roi_name"]: m.get("label_pyramid") for m in roi_meta_all},
                     "label_store": {m["roi_name"]: m.get("label_store") for m in roi_meta_all},
                     "total_cells": total_cells_all,
@@ -3688,8 +3780,10 @@ class SegmentMergeWorker(QThread):
                     )
                 except Exception:
                     pass
-            self.error.emit(tb)
+            self.error.emit(user_error or tb)
         finally:
+            if len(self.rois or []) > 1:
+                self._regions = None
             self._close_active_tile_scheduler()
             self._cleanup_nuclei_partials()
             self._close_contract_engine()

@@ -60,6 +60,59 @@ from ..utils.mesmer_utils import mesmer_metadata
 from ..utils import segmentation_param_schema as param_schema
 
 
+def validate_joint_inputs(run, rois):
+    """Check a complete published joint input before starting any ROI."""
+    from ..core.project_identity import region_id_of_roi
+
+    def fail(roi, missing=False):
+        name = roi.get("name") or roi.get("roi_name") or "?"
+        reason = "has no complete Step1 input" if missing else "does not match its saved Step1 input"
+        raise ValueError(f'ROI “{name}” {reason}. Generate again in Step1. No ROI was started.')
+
+    params = run_store.read_params(run)
+    geometry = (params.get("geometry") or {}).get("regions") or []
+    products = params.get("regions") or []
+    upstream = run_store.upstream_of(run)
+    if not run_store.is_done(run) or run_store.kind_of(run) != "fuse":
+        fail(rois[0], True)
+    if (run_store.kind_of(upstream) != "correct" or not run_store.is_done(upstream)
+            or run_store.roi_dir_of(upstream) != run_store.roi_dir_of(run)):
+        fail(rois[0])
+    try:
+        key = lambda roi: region_id_of_roi("geometry", roi)
+        wanted, frozen = [key(r) for r in rois], [key(r) for r in geometry]
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        fail(rois[0])
+    if len(wanted) != len(frozen) or len(set(wanted)) != len(wanted) or set(wanted) != set(frozen):
+        fail(next((r for r, k in zip(rois, wanted) if k not in frozen), rois[0]))
+    seen = set()
+    for roi, k in zip(rois, wanted):
+        record = geometry[frozen.index(k)]
+        matches = [r for r in products if r.get("roi_name") == record.get("roi_name")]
+        if len(matches) != 1 or not matches[0].get("zarr_name"):
+            fail(roi, not matches or not matches[0].get("zarr_name"))
+        path = os.path.join(run, matches[0]["zarr_name"])
+        real = os.path.realpath(path)
+        if real in seen:
+            fail(roi)
+        seen.add(real)
+        try:
+            arr = zarr.open(path, mode="r")
+            attrs, shape, dtype = dict(arr.attrs), tuple(arr.shape), np.dtype(arr.dtype)
+        except Exception:
+            fail(roi, True)
+        if attrs.get("complete") is not True:
+            fail(roi, True)
+        bbox = record.get("bbox_fullres") or []
+        identity = params.get("identity") or {}
+        if (len(bbox) != 4 or shape != (bbox[1]-bbox[0], bbox[3]-bbox[2], 2)
+                or dtype != np.dtype("uint16") or attrs.get("roi_name") != record.get("roi_name")
+                or attrs.get("bbox_fullres") != bbox
+                or any(not identity.get(k) or attrs.get(k) != identity.get(k)
+                       for k in ("artifact_kind", "fusion_formula_version", "config_hash"))):
+            fail(roi)
+
+
 OME_TILE = 512
 
 
@@ -1016,6 +1069,8 @@ class SegmentMergeWorker(QThread):
         return ""
 
     def _fusion_source_path(self, roi_name=None):
+        if len(self.rois or []) > 1:
+            return (self.seg_config.get("region_fused_paths") or {}).get(str(roi_name or ""), "")
         # Block RM (§5): each region's fused product of the chosen fuse run,
         # handed over explicitly; else the one beside the input in that run.
         explicit = (self.seg_config.get("region_fused_paths") or {}).get(str(roi_name or ""))
@@ -2786,6 +2841,13 @@ class SegmentMergeWorker(QThread):
         self._active_tile_scheduler = None
         self._merge_scratch = []          # each region's scratch memmaps, kept until success
         try:
+            if len(self.rois or []) > 1:
+                try:
+                    validate_joint_inputs(os.path.dirname(os.path.abspath(self.zarr_path)), self.rois)
+                except ValueError as exc:
+                    traceback.print_exc()
+                    self.error.emit(str(exc))
+                    return
             self._logger, log_path = self._setup_logger()
             log = self._logger
             log.info("=== Segmentation started ===")
@@ -2873,6 +2935,8 @@ class SegmentMergeWorker(QThread):
                     roi_name = roi["name"]
                     roi_zarr = self._fusion_source_path(roi_name)
                     if not os.path.exists(roi_zarr):
+                        if len(self.rois) > 1:
+                            raise RuntimeError(f'Segmentation failed in ROI “{roi_name}”. No result was published.')
                         log.warning(f"ROI zarr not found: {roi_zarr} — skipping")
                         continue
                     roi_zarr_abs = self._abs(roi_zarr)

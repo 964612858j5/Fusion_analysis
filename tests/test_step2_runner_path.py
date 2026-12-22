@@ -134,8 +134,42 @@ def _contract_config(tmp_path, method, identity=None, halo=HALO):
         return normalize_segmentation_config(json.load(f))
 
 
+def _joint_products(workspace, rois, img, correct=None):
+    import zarr
+    from block01.utils import run_store
+    if correct is None:
+        workspace.mkdir(parents=True, exist_ok=True)
+        (workspace.parent / "project_manifest.json").write_text("{}")
+        correct = run_store.new_run(str(workspace), "correct")
+        run_store.write_inputs(correct, None)
+        run_store.publish(correct)
+    fuse = run_store.new_run(str(workspace), "fuse")
+    identity = {"artifact_kind": "step1_dapi_input_zarr", "fusion_formula_version": "v", "config_hash": "hash"}
+    products, geometry, paths = [], [], {}
+    for i, roi in enumerate(rois):
+        name = roi["name"]
+        bbox = [0, H, i * W, (i + 1) * W]
+        roi.update(bbox_fullres=bbox, polygon_fullres=[[i * W, 0], [(i + 1) * W, 0], [(i + 1) * W, H]])
+        path = os.path.join(fuse, name + ".zarr")
+        arr = zarr.open(path, mode="w", shape=img.shape, chunks=(64, 64, 2), dtype=np.uint16)
+        arr[:] = img
+        arr.attrs.update(dict(identity, roi_name=name, bbox_fullres=bbox, complete=True))
+        paths[name] = path
+        products.append(dict(roi_name=name, zarr_name=name + ".zarr"))
+        geometry.append(dict(roi_name=name, bbox_fullres=bbox, polygon_fullres=roi["polygon_fullres"]))
+    run_store.write_params(fuse, dict(kind="fuse", identity=identity, regions=products, geometry=dict(regions=geometry)))
+    run_store.write_inputs(fuse, correct)
+    run_store.publish(fuse)
+    return paths
+
+
 def _worker(tmp_path, zp, cfg, rois=None, overlap=HALO, identity_confirmation=None):
     from block01.workers.segment_merge_worker import SegmentMergeWorker
+    if rois and len(rois) > 1:
+        import zarr
+        paths = _joint_products(tmp_path / "joint_workspace", rois, np.asarray(zarr.open(zp, mode="r")))
+        zp = paths[rois[0]["name"]]
+        cfg = dict(cfg, region_fused_paths=paths)
     return SegmentMergeWorker(zp, seg_config=cfg, n_rows=ROWS, n_cols=COLS, overlap_px=overlap,
                               output_dir=str(tmp_path / "proj"), rois=rois,
                               identity_confirmation=identity_confirmation)

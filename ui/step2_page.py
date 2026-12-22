@@ -3162,6 +3162,16 @@ class Step2Page(QWidget):
         """Block RM: each region's fused product in the chosen fuse run."""
         self._region_fused_paths = {str(k): str(v) for k, v in
                                     (region_fused_paths or {}).items() if v}
+        if len(self._rois) > 1:
+            if self._zarr_path not in self._region_fused_paths.values():
+                self._zarr_path = None
+                self._forget_overview()
+            else:
+                try:
+                    zarr.open(self._zarr_path, mode='r').shape
+                except Exception:
+                    self._zarr_path = None
+                    self._forget_overview()
 
     def _run(self):
         # backlog 20: where the wait after Run goes, one line per step
@@ -3177,6 +3187,14 @@ class Step2Page(QWidget):
             laps.append(now)
         run_rois = self._rois
         self._box_cancel()                      # a box still being dragged changes nothing
+        selected = self.selected_fuse_run()
+        if len(run_rois) > 1 and selected:
+            from ..workers.segment_merge_worker import validate_joint_inputs
+            try:
+                validate_joint_inputs(selected, run_rois)
+            except ValueError as exc:
+                QMessageBox.warning(self, 'Step2', str(exc))
+                return
         if not self._zarr_path or not os.path.exists(self._zarr_path):
             QMessageBox.warning(self, 'No data',
                                 'Please load a fused.zarr first.')

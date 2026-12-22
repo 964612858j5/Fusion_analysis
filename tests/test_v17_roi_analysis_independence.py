@@ -147,7 +147,31 @@ def test_step2_passes_all_saved_rois_for_each_visibility(app, tmp_path, monkeypa
     page = step2_page.Step2Page()
     rois = _rois()
     page.set_rois(rois)
-    page._zarr_path = str(tmp_path)
+    import zarr
+    (tmp_path / 'project_manifest.json').write_text('{}')
+    workspace = tmp_path / 'rois' / 'workspace'
+    workspace.mkdir(parents=True)
+    correct = run_store.new_run(str(workspace), 'correct')
+    run_store.write_inputs(correct, None, slide_id='slide')
+    run_store.publish(correct)
+    fuse = run_store.new_run(str(workspace), 'fuse')
+    identity = {'artifact_kind': 'step1_dapi_input_zarr',
+                'fusion_formula_version': 'v', 'config_hash': 'hash'}
+    products = []
+    geometry = []
+    for r in rois:
+        name = r['name']
+        path = f'{fuse}/{name}.zarr'
+        arr = zarr.open(path, mode='w', shape=(10, 10, 2), dtype='uint16')
+        arr.attrs.update(dict(identity, roi_name=name, bbox_fullres=r['bbox_fullres'], complete=True))
+        products.append({'roi_name': name, 'zarr_name': f'{name}.zarr'})
+        geometry.append(dict(roi_name=name, bbox_fullres=r['bbox_fullres'], polygon_fullres=r['polygon_fullres']))
+    run_store.write_params(fuse, {'kind': 'fuse', 'identity': identity,
+                                  'geometry': {'regions': geometry}, 'regions': products})
+    run_store.write_inputs(fuse, correct)
+    run_store.publish(fuse)
+    page._zarr_path = f'{fuse}/A.zarr'
+    page.set_region_inputs({p['roi_name']: f"{fuse}/{p['zarr_name']}" for p in products})
     page.get_seg_config = lambda: {'method': 'cellpose_wholecell_fusion'}
     page._stardist_grid_ok_for_run = lambda: True
     page._is_stardist = lambda: False

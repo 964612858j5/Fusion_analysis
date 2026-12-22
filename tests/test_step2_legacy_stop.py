@@ -84,11 +84,45 @@ def _legacy_config():
             "model_name": "2D_versatile_fluo"}
 
 
+def _joint_products(workspace, rois, img, correct=None):
+    import zarr
+    from block01.utils import run_store
+    if correct is None:
+        workspace.mkdir(parents=True, exist_ok=True)
+        correct = run_store.new_run(str(workspace), "correct")
+        run_store.write_inputs(correct, None)
+        run_store.publish(correct)
+    fuse = run_store.new_run(str(workspace), "fuse")
+    identity = {"artifact_kind": "step1_dapi_input_zarr", "fusion_formula_version": "v", "config_hash": "hash"}
+    products, geometry, paths = [], [], {}
+    for i, roi in enumerate(rois):
+        name = roi["name"]
+        bbox = [0, H, i * W, (i + 1) * W]
+        roi.update(bbox_fullres=bbox, polygon_fullres=[[i * W, 0], [(i + 1) * W, 0], [(i + 1) * W, H]])
+        path = os.path.join(fuse, name + ".zarr")
+        arr = zarr.open(path, mode="w", shape=img.shape, chunks=(64, 64, 2), dtype=np.uint16)
+        arr[:] = img
+        arr.attrs.update(dict(identity, roi_name=name, bbox_fullres=bbox, complete=True))
+        paths[name] = path
+        products.append(dict(roi_name=name, zarr_name=name + ".zarr"))
+        geometry.append(dict(roi_name=name, bbox_fullres=bbox, polygon_fullres=roi["polygon_fullres"]))
+    run_store.write_params(fuse, dict(kind="fuse", identity=identity, regions=products, geometry=dict(regions=geometry)))
+    run_store.write_inputs(fuse, correct)
+    run_store.publish(fuse)
+    return paths
+
+
 def _worker(roi_dir, rois):
     from block01.workers.segment_merge_worker import SegmentMergeWorker
     from block01.utils import run_store
     fused = os.path.join(run_store.latest_run(str(roi_dir), "fuse"), "fused.zarr")
-    w = SegmentMergeWorker(fused, seg_config=_legacy_config(),
+    config = _legacy_config()
+    if len(rois) > 1:
+        correct = run_store.correct_run_of(os.path.dirname(fused))
+        paths = _joint_products(roi_dir, rois, _image(), correct)
+        fused = paths[rois[0]["name"]]
+        config["region_fused_paths"] = paths
+    w = SegmentMergeWorker(fused, seg_config=config,
                            n_rows=ROWS, n_cols=COLS, overlap_px=OVERLAP,
                            output_dir=str(roi_dir / "step2"), rois=rois)
     assert w.roi_dir == str(roi_dir) and w.roi_id == ROI_ID

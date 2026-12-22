@@ -6125,7 +6125,16 @@ class MainWindow(QMainWindow):
         regions = {r["roi_name"]: os.path.join(run_dir, r["zarr_name"])
                    for r in params.get("regions") or [] if r.get("zarr_name")}
         first = next((p for p in regions.values() if os.path.isdir(p)), "")
-        if not first:
+        if len((params.get("geometry") or {}).get("regions") or []) > 1:
+            first = ""
+            for path in regions.values():
+                try:
+                    zarr.open(path, mode="r").shape
+                    first = path
+                    break
+                except Exception:
+                    continue
+        if not first and len((params.get("geometry") or {}).get("regions") or []) <= 1:
             return None
         tag, source = "", ""
         preseg = str(params.get("preseg_run") or "")

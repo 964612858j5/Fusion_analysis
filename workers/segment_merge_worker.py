@@ -3030,6 +3030,7 @@ class SegmentMergeWorker(QThread):
                 running_index = 0
                 joint_strategies = {}
                 joint_regions = []
+                plain_sid = self._workspace_slide_id() if joint and not entries else None
                 for roi_i, roi in enumerate(self.rois):
                     if self._stop:
                         break
@@ -3130,6 +3131,11 @@ class SegmentMergeWorker(QThread):
                                                  "regions_snapshot": self._regions.get("snapshot_file") if self._regions else None,
                                                  "layout": "cores" if self._cores_run() else "grid"})
                         self._regions = None
+                    elif plain_sid:                # no Regions content: the same record, all by grid
+                        from ..core.project_identity import region_id_of_roi
+                        roi_meta_all[-1].update({"region_id": region_id_of_roi(plain_sid, roi),
+                                                 "polygon_fullres": roi.get("polygon_fullres"),
+                                                 "regions_snapshot": None, "layout": "grid"})
                     self.progress.emit(
                         running_index, running_count,
                         f"✓ ROI {roi_name}: {n_cells:,} cells  "

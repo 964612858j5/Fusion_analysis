@@ -4,6 +4,7 @@ block01/ui/step2_page.py — Step2Page (Segmentation & Merge).
 
 import os
 import json
+import re
 import time
 
 import numpy as np
@@ -1910,8 +1911,8 @@ class Step2Page(QWidget):
         done tiles are, until the next run. From the units the worker made
         and the run's progress."""
         rp = self._run_progress
-        if rp is None or not self._run_view_live():
-            return {}
+        if rp is None or rp.get("rois") or not self._run_view_live():
+            return {}                                       # a joint run: its units are not this picture's
         if rp.get("unit_cores") is None:                    # copied once the worker has made them
             worker = self.__dict__.get("_worker")
             if worker is None or worker is rp.get("prev_worker"):
@@ -2041,6 +2042,25 @@ class Step2Page(QWidget):
         Without cores the box is as before. The frozen snapshot decides at
         Run; this is its preview (plan §3.0, §3.6)."""
         n = int(self.cores_run_count()) if count is None else int(count)
+        layouts = []
+        if count is None and len(self._rois or ()) > 1:
+            # several ROIs: the grid steps aside only when every one of them runs core by core
+            running = ((self._run_progress or {}).get("rois")
+                       if self.__dict__.get("_run_active") and self._run_view_live() else None)
+            layouts = [layout for _name, layout in running or ()]
+            if not layouts:                     # the preview: the last Save, whichever ROI Step1 is on
+                from ..core.regions import analysis as RA
+                from ..core.regions import lock as RK
+                try:
+                    saved = RK.load_saved(self._roi_dir) if self._roi_dir else None
+                    layouts = ["grid" if saved is None or RA.analysis_mode(saved["document"], None, {
+                        "region_id": None, "bbox_fullres": [int(v) for v in roi["bbox_fullres"]],
+                        "polygon_fullres": roi.get("polygon_fullres") or None}) == "roi" else "cores"
+                        for roi in self._rois]
+                except Exception as exc:                    # noqa: BLE001 -- a preview only; Run says why
+                    print(f"[Step2] the ROIs' layouts are not shown ({type(exc).__name__}: {exc})")
+                    layouts = ["grid"] * len(self._rois)
+            n = max(n, 1) if "grid" not in layouts else 0
         was = bool(self._cores_preview)
         self._cores_preview = n
         cores = n > 0
@@ -2049,7 +2069,16 @@ class Step2Page(QWidget):
             w.setEnabled(not cores)
         # the skip box is also locked while a run is on (it is the run's plan)
         self._skip_empty_cb.setEnabled(not cores and not running)
-        if cores:
+        if layouts:
+            by_cores = layouts.count("cores")
+            self._run_grid_lbl.setText(f"{len(layouts)} ROIs · {by_cores} by cores · {len(layouts) - by_cores} by grid."
+                                       + (" Grid settings apply to the grid ROIs." if not cores else ""))
+            self._run_grid_lbl.setVisible(by_cores > 0)
+            if cores:
+                self._tile_suggestion_lbl.setText("")
+        elif count is None and not running:
+            self._run_grid_lbl.setVisible(False)            # another context: not its ROIs any more
+        if cores and not layouts:
             self._tile_suggestion_lbl.setText(
                 f"Runs core by core ({n} core{'s' if n != 1 else ''}); no tile grid. The overlap is used "
                 "only between the parts of a core too large for one engine call.")
@@ -2607,16 +2636,19 @@ class Step2Page(QWidget):
                 "fractions": [float(f) for f in plan["fractions"]], "mask": plan["mask"]}
 
     def _on_tile_skipped(self, tile_idx, n_tiles):
+        if (self._run_progress or {}).get("rois"):
+            return
         forced = (self._run_progress or {}).get("forced", ())
         self._record_tile(tile_idx, 'skipped_forced' if int(tile_idx) in forced else 'skipped')
 
-    def _begin_run_progress(self, nr, nc, skipped=()):
+    def _begin_run_progress(self, nr, nc, skipped=(), rois=None):
         """A new run: a new progress record; every drawn tile back to idle,
         except the tiles this run skips (`skipped`): recorded skipped at
         once, in the same turn, so their purple never goes away on screen
         (backlog 20, the user's acceptance 2026-11-13). The tissue tiles the
         user chose to skip are kept with it, so they stay hatched while the
-        run computes."""
+        run computes. `rois`: a joint run's [(ROI name, layout)]; its tiles
+        and cores are not drawn, their numbers belong to different ROIs."""
         self._run_active = True
         self._skip_empty_cb.setEnabled(False)
         self._sync_skip_buttons()
@@ -2624,6 +2656,8 @@ class Step2Page(QWidget):
         forced = ({int(i) for i in plan["user_forced"]}
                   if plan is not None and self._skip_empty_cb.isChecked() else set())
         self._run_progress = {"grid": (int(nr), int(nc)), "state": {}, "forced": forced}
+        if rois:
+            self._run_progress["rois"] = rois
         # its cores come from this run's worker, never the one before (15A)
         self._run_progress["prev_worker"] = self.__dict__.get("_worker")
         for key in self._tile_status:
@@ -2633,7 +2667,7 @@ class Step2Page(QWidget):
             self._record_tile(i, 'skipped_forced' if i in forced else 'skipped')
         self._run_grid_lbl.setText(f'Running grid: {nr}×{nc} — its progress shows on '
                                    'this grid only')
-        self._run_grid_lbl.setVisible(True)
+        self._run_grid_lbl.setVisible(not rois)
 
     def _record_tile(self, tile_idx, state):
         """Record one tile's state for the run, and draw it only if the
@@ -3220,10 +3254,10 @@ class Step2Page(QWidget):
                                 'this workspace).')
             return
         if len(run_rois) > 1:
-            if self._rec_box.isChecked() and self._rec_edit.text().strip():
+            if self._rec_box.isChecked():
                 QMessageBox.warning(self, 'Recovery Mode', 'Recovery from .npy is unavailable for multiple ROIs. Untick Recovery to run all ROIs.')
                 return
-            if self.skip_tiles_config() is not None:
+            if self._skip_empty_cb.isChecked():
                 self._skip_empty_cb.setEnabled(True)
                 QMessageBox.warning(self, 'Tile grid', 'Tile skipping is unavailable for multiple ROIs. Untick Skip tiles without tissue to run all ROIs.')
                 return
@@ -3270,17 +3304,22 @@ class Step2Page(QWidget):
             if why is None:
                 return                                    # the user said No
             if why:
-                QMessageBox.warning(self, "Regions", f"This run cannot follow the Regions result: {why}.")
+                QMessageBox.warning(self, "Regions", why if why.startswith(("ROI “", "These ROIs"))
+                                    else f"This run cannot follow the Regions result: {why}.")
                 return
         lap("TMA cores frozen (with any question answered)")
         from ..core.regions import analysis as RA
         frozen = (regions_request or {}).get("snapshot") if regions_request else None
         joint = bool(regions_request and regions_request.get("joint"))
         grid_inputs = None
+        joint_rois = [(roi["name"], "grid") for roi in run_rois] if len(run_rois) > 1 else None
         if joint:
             running = [e for e in regions_request.get("entries", []) if not e.get("skip")]
             cored = [e for e in running if RA.has_cores(((e.get("request") or {}).get("snapshot") or {}))]
             grid = [e for e in running if e not in cored]
+            joint_rois = [(e["roi_name"], "cores" if e in cored else "grid") for e in running]
+            frozen = next(((e.get("request") or {}).get("snapshot") for e in running
+                           if self._region_fused_paths.get(e["roi_name"]) == self._zarr_path), None)
             count = sum(len(e["request"]["snapshot"].get("cores") or []) for e in cored) if running and not grid else 0
             grid_inputs = [self._region_fused_paths[e["roi_name"]] for e in grid if e.get("roi_name") in self._region_fused_paths]
         else:
@@ -3356,7 +3395,7 @@ class Step2Page(QWidget):
         if skip is not None and not cores_run and not recovery_dir:
             forced_tiles = {int(e["tile"]) for e in skip["user_forced"]}
             skipped = ((set(skip["auto"]) - set(skip["user_kept"])) | forced_tiles) & set(range(nr * nc))
-        self._begin_run_progress(nr, nc, skipped)
+        self._begin_run_progress(nr, nc, skipped, joint_rois)
         self._total_cells = 0
         self._cells_lbl.setText('Total cells detected: 0')
 
@@ -3378,8 +3417,7 @@ class Step2Page(QWidget):
         self._worker.page_timings = lines           # written to its log when the log exists
         lap("run prepared")
         # the cores this run follows (its hand-over's frozen snapshot), drawn as frozen
-        reg = regions_request
-        self._run_core_snapshot = reg["snapshot"] if reg and reg.get("snapshot") else None
+        self._run_core_snapshot = frozen or None        # joint: the shown ROI's own
         self._run_core_input = self._zarr_path
         self.refresh_core_outlines()
         seg_cfg = seg_config
@@ -3420,7 +3458,7 @@ class Step2Page(QWidget):
 
         # Mark the first tile that runs as running (not a skipped one)
         first = next((i for i in range(max(1, nr * nc)) if i not in skipped), None)
-        if first is not None:
+        if first is not None and not joint_rois:
             self._record_tile(first, 'running')
 
     def _stop(self):
@@ -3438,12 +3476,30 @@ class Step2Page(QWidget):
 
     def _on_progress(self, done, total, msg):
         pct = int(done / total * 100) if total > 0 else 0
+        rois = (self._run_progress or {}).get("rois")
+        if rois:                                # the ROI the worker is at, over all of them
+            rp = self._run_progress
+            starts = re.match(r"Segmenting ROI \[(\d+)/", msg)
+            if starts:
+                rp["at"], pct = int(starts.group(1)) - 1, 0
+            elif msg.startswith("✓ ROI "):
+                pct = 100
+                counted = re.search(r"\(cumulative: ([\d,]+)\)$", msg)
+                if counted:                     # with the seam cells, decided at the ROI's end
+                    self._total_cells = int(counted.group(1).replace(",", ""))
+                    if self._run_view_live():
+                        self._cells_lbl.setText(f'Total cells detected: {self._total_cells:,}')
+            at = min(rp.get("at", 0), len(rois) - 1)
+            pct = max(int((at * 100 + pct) / len(rois)), (rp.get("progress") or (0,))[0])
+            msg = f"ROI {at + 1}/{len(rois)} · {rois[at][0]} · {rois[at][1]} · {self._total_cells} cells so far"
         if self._run_progress is not None:
             self._run_progress["progress"] = (pct, msg)
         if self._run_view_live():
             self._prog_bar.setValue(pct)
             self._prog_lbl.setText(msg)
 
+        if rois:
+            return                              # another ROI's tile is not this picture's
         # Mark next tile as running -- not a skipped one: the run tells every
         # skipped tile before its first tile (backlog 20), and a finished
         # tile still announces the index after it
@@ -3452,7 +3508,8 @@ class Step2Page(QWidget):
             self._record_tile(done, 'running')
 
     def _on_tile_done(self, tile_idx, n_tiles, n_cells):
-        self._record_tile(tile_idx, 'done')
+        if not (self._run_progress or {}).get("rois"):
+            self._record_tile(tile_idx, 'done')
         self._total_cells += n_cells
         if self._run_view_live():
             self._cells_lbl.setText(
@@ -3588,8 +3645,16 @@ class Step2Page(QWidget):
                 f'  {runtime_text}\n\n'
             )
         cores_text = self._cores_finish_text()             # 15B: a cores run names its cores
+        rois = (self._run_progress or {}).get("rois")
+        total_text = f'Total cells: {total_cells:,}'
+        if rois:
+            self._run_progress["progress"] = (100, self._prog_lbl.text())   # shown again on return
+            ran = {name for name, _layout in rois}
+            left_out = [r["name"] for r in self._worker.rois if r["name"] not in ran]
+            total_text = (f'Completed {len(rois)} ROIs. Total cells: {total_cells}.'
+                          + (f' Skipped: {", ".join(left_out)}.' if left_out else ''))
         msg.setText(
-            f'Total cells: {total_cells:,}\n\n'
+            f'{total_text}\n\n'
             f'{runtime_block}'
             f'Output directory:\n  {output_dir}\n\n'
             f'Global outputs:\n'

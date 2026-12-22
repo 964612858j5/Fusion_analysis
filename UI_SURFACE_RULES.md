@@ -663,10 +663,14 @@ row, and the duplicate Tissue Preview button in the step bar.
   Step2's core or grid layout follow that same parent. The earlier wording
   above about ROI pieces being read-only refers to their geometry, not these
   explicitly permitted numbering, Run and Delete operations. With multiple
-  ROIs, Regions reports that it uses the ROI being edited (chosen in Step1's ROI strip). Step2 refuses a multi-ROI
-  input when the latest formal Regions Save has any core or classified
-  exclusion, suggesting separate workspaces; without such content the
-  ordinary multi-ROI run remains available.
+  ROIs, Regions reports that it uses the ROI being edited (chosen in Step1's ROI strip). One Step2 Run
+  segments every ROI, hidden ones included, with the same method and
+  parameters: an ROI with cores core by core, the others by the grid, each
+  with its own cores and exclusions from the one last formal Regions Save.
+  An ROI whose cores cannot run is named with the reason before anything
+  starts, and is left out only after the user's Yes. While it runs the page
+  shows `ROI 2/3 · R2 · grid · 18234 cells so far`; tiles and cores are not
+  coloured, their numbers belong to different ROIs.
 
 ## 5. How this rule is enforced
 

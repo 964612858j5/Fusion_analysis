@@ -441,7 +441,7 @@ def test_manual_step2_freezes_only_classified_masks_when_mixed(project, monkeypa
     assert req['snapshot']['exclusions'][0]['reasons'] == ['fold']
 
 @pytest.mark.parametrize("content", ["core", "exclusion", "empty", "unclassified"])
-def test_multiple_roi_guard_uses_formal_save(project, monkeypatch, tmp_path, content):
+def test_multiple_rois_follow_the_formal_save(project, monkeypatch, tmp_path, content):
     from block01.ui.main_window import MainWindow
     if content == "core":
         study, doc = _finished()
@@ -453,17 +453,17 @@ def test_multiple_roi_guard_uses_formal_save(project, monkeypatch, tmp_path, con
             D.add_exclusion(doc, [[1, 1], [1, 10], [10, 10], [10, 1]],
                             ["fold"] if content == "exclusion" else [], "all", "")
     K.save(project, doc, study)
-    freeze, fused = _window(project, monkeypatch, tmp_path, None)
+    freeze, fused = _window(project, monkeypatch, tmp_path, study if content == "core" else None)
     w = types.SimpleNamespace(_regions_files_present=lambda: True,
                               _regions_context=lambda: {"workspace_dir": project, "slide_id": SID})
-    rois = [{"polygon_fullres": None}, {"polygon_fullres": None}]
+    rois = [{"name": f"R{i}", "bbox_fullres": [0, 1000, 500 * i, 500 * i + 500], "polygon_fullres": None} for i in range(2)]
     result = MainWindow._step2_manual_regions(w, "stardist_nuclei_expansion", fused, rois, lambda _: True)
     if content in ("core", "exclusion"):
-        assert result[0] is None and "separate workspaces" in result[1]
+        assert result[1] == "" and [e["roi_name"] for e in result[0]["entries"]] == ["R0", "R1"]
     else:
         assert result == (None, "")
     single = MainWindow._step2_manual_regions(w, "stardist_nuclei_expansion", fused, rois[:1], lambda _: True)
-    assert "separate workspaces" not in (single[1] or "")
+    assert not (single[0] or {}).get("joint")
 
 
 def test_enter_regions_reports_first_of_multiple_rois():

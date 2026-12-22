@@ -393,15 +393,16 @@ def c2(project, monkeypatch, tmp_path):
     w = SimpleNamespace(_regions_files_present=lambda: True,
                         _regions_context=lambda: {'workspace_dir': project, 'slide_id': SID,
                                                   'workspace_id': 'workspace'})
-    def run(ask=lambda _: True, joint=True):
-        return MainWindow._step2_manual_regions(w, 'stardist_nuclei_expansion', fused, rois, ask, joint=joint)
+    def run(ask=lambda _: True):
+        return MainWindow._step2_manual_regions(w, 'stardist_nuclei_expansion', fused, rois, ask)
     return study, doc, rois, run
 
 
-def test_public_path_still_refuses_several_rois(c2, project):
-    study, doc, _, run = c2
+def test_public_path_freezes_every_roi(c2, project):
+    study, doc, rois, run = c2
     RK.save(project, doc, study)
-    assert 'separate workspaces' in run(joint=False)[1]
+    request, why = run()
+    assert why == '' and request['joint'] and [e['roi_name'] for e in request['entries']] == [r['name'] for r in rois]
 
 
 def test_joint_reads_the_save_once(c2, project, monkeypatch):
@@ -700,6 +701,7 @@ def test_joint_skip_plan_is_refused_with_the_exact_text(page, joint, monkeypatch
     run, rois, params = joint
     select(page, run, rois, params)
     messages, starts, _ = capture(monkeypatch)
+    page._skip_empty_cb.setChecked(True)
     monkeypatch.setattr(page, 'skip_tiles_config', lambda: {'grid': [1, 1]})
     page._run()
     assert messages == ['Tile skipping is unavailable for multiple ROIs. Untick Skip tiles without tissue to run all ROIs.']
@@ -914,37 +916,21 @@ def test_skip_refusal_lets_the_user_untick(page, joint, monkeypatch):
     assert page.skip_tiles_config() is None
 
 
-def test_late_tissue_detection_adds_no_skip_plan(page, joint, monkeypatch):
-    from block01.qt.QtWidgets import QMessageBox
-    from block01.ui.step2_page import Step2Page
+@pytest.mark.parametrize('box', ['skip', 'recovery'])
+def test_a_ticked_box_is_refused_before_it_has_a_plan(page, joint, monkeypatch, box):
     run, rois, params = joint
     select(page, run, rois, params)
-    page._is_stardist = lambda: True
-    monkeypatch.setattr(page, '_stardist_grid_ok_for_run', Step2Page._stardist_grid_ok_for_run.__get__(page))
-    monkeypatch.setattr(page, '_stardist_safe_grid', lambda *a, **kw: (2, 2))
-    monkeypatch.setattr(page, '_largest_tile_px', lambda *a: 1)
-    page._skip_empty_cb.setChecked(True)
-    page._skip_plan = None
-    from block01.core import tile_tissue
-    key = ('synthetic-slide', 'DAPI')
-    monkeypatch.setattr(tile_tissue, 'fused_region', lambda path: ((0, 8, 0, 10), *key))
-    def tile_plan(tissue, shape, origin, rows, cols, overlap):
-        return {'grid': [rows, cols], 'overlap': overlap, 'auto': {0},
-                'fractions': [0.0] * (rows * cols), 'mask': {}}
-    monkeypatch.setattr(tile_tissue, 'tile_plan', tile_plan)
-    token = page._tissue_token = (key, object())
-    state = []
-    def answer(*args):
-        page._on_tissue_ready((token, object(), None))
-        assert page.skip_tiles_config() is not None
-        state.append(True)
-        return QMessageBox.Yes
-    monkeypatch.setattr(QMessageBox, 'question', answer)
-    _, starts, stopped = capture(monkeypatch)
-    with pytest.raises(stopped):
-        page._run()
-    assert state and page.skip_tiles_config() is not None
-    assert 'skip_tiles' not in starts[0]['seg_config']
+    if box == 'skip':                                       # the tissue is still being found
+        page._skip_empty_cb.setChecked(True)
+        page._skip_plan = None
+        text = 'Tile skipping is unavailable for multiple ROIs. Untick Skip tiles without tissue to run all ROIs.'
+    else:                                                   # no folder chosen yet
+        page._rec_box.setChecked(True)
+        page._rec_edit.setText('')
+        text = 'Recovery from .npy is unavailable for multiple ROIs. Untick Recovery to run all ROIs.'
+    messages, starts, _ = capture(monkeypatch)
+    page._run()
+    assert messages == [text] and not starts
 
 
 @pytest.mark.parametrize('joint_request', [True, False], ids=['joint', 'ordinary'])
@@ -958,8 +944,7 @@ def test_preview_refresh_during_a_question_keeps_the_halo_check(page, joint, mon
     monkeypatch.setattr(page, '_stardist_grid_ok_for_run', Step2Page._stardist_grid_ok_for_run.__get__(page))
     monkeypatch.setattr(page, '_stardist_safe_grid', lambda *a, **kw: (2, 2))
     monkeypatch.setattr(page, '_largest_tile_px', lambda *a: 1)
-    from block01.core.regions import display as RD
-    monkeypatch.setattr(page, '_core_source_items', lambda: [{'id': 'shown-core', 'color': RD.GREEN}])
+    _saved_cores(page, monkeypatch, [[0, 0], [90, 0], [90, 10], [0, 10]])
     _c3_index_halo(page, monkeypatch)
     def answer(*args):
         page.refresh_core_outlines()
@@ -1964,4 +1949,201 @@ def test_single_run_summary_params_and_provenance_match_head(c5_joint_regions, t
                 return value.replace(w.output_dir, '<run>').replace(w.result_id, '<id>')
             return value
         outputs.append(normalize({'summary': summary, 'params': params, 'provenance': record}))
+    if case == 'plain_joint':                                   # C6: each ROI's own identity
+        from block01.core.project_identity import region_id_of_roi
+        for rec, roi in zip(outputs[1]['summary']['rois'], rois):
+            assert {k: rec.pop(k) for k in ('region_id', 'polygon_fullres', 'regions_snapshot', 'layout')} == {
+                'region_id': region_id_of_roi(SID, roi), 'polygon_fullres': roi['polygon_fullres'],
+                'regions_snapshot': None, 'layout': 'grid'}
+        assert outputs[1]['provenance'].pop('operates_on') == sorted(region_id_of_roi(SID, r) for r in rois)
+        outputs[0]['provenance'].pop('operates_on')         # the fixture's slide id is not the file's
     assert outputs[0] == outputs[1]
+
+
+# C6: what the page shows
+def _saved_cores(page, monkeypatch, *polygons):
+    """A last Regions Save with one core per polygon."""
+    doc = {'slide_id': 's', 'slide_shape': [100, 100], 'map_sha256': '',
+           'cores': {f'c{i}': {'pieces': [f'p{i}']} for i in range(len(polygons))},
+           'pieces': {f'p{i}': {'polygon': [list(q) for q in p]} for i, p in enumerate(polygons)}}
+    page._roi_dir = 'workspace'
+    monkeypatch.setattr(RK, 'load_saved', lambda *a: {'document': doc})
+
+
+def test_preview_of_a_mixed_run_keeps_the_grid_controls(page, joint, monkeypatch):
+    run, rois, params = joint
+    _saved_cores(page, monkeypatch, [[42, 1], [48, 1], [42, 6]])                  # in R2, not the shown ROI
+    select(page, run, rois, params)
+    page._roi_dir = 'workspace'
+    page.refresh_core_outlines()
+    assert page._run_grid_lbl.text() == '3 ROIs · 1 by cores · 2 by grid. Grid settings apply to the grid ROIs.'
+    assert not page._run_grid_lbl.isHidden() and page._rows_spin.isEnabled() and page._cores_preview == 0
+    _saved_cores(page, monkeypatch, [[0, 0], [90, 0], [90, 10], [0, 10]])
+    page.refresh_core_outlines()
+    assert not page._rows_spin.isEnabled() and page._cores_preview
+    _saved_cores(page, monkeypatch, [[42, 1], [48, 1], [42, 6]])
+    page.refresh_core_outlines()
+    assert not page._run_grid_lbl.isHidden()
+    page._rois = rois[:1]                                                       # one ROI: nothing of it stays
+    page.refresh_core_outlines()
+    assert page._rows_spin.isEnabled() and page._run_grid_lbl.isHidden()
+
+
+@pytest.mark.parametrize('why, shown', [
+    ('ROI “R2” cannot run. The outline is broken. No ROI was started.', None),
+    ('These ROIs cannot run:\nR1 — no core is ticked to run', None),
+    ('the Regions result cannot be read', 'This run cannot follow the Regions result: the Regions result cannot be read.')])
+def test_refusals_are_shown_as_written(page, joint, monkeypatch, why, shown):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    page.manual_regions = lambda *a: (None, why)
+    messages, starts, _ = capture(monkeypatch)
+    page._run()
+    assert messages == [shown or why] and not starts
+
+
+@pytest.mark.parametrize('skip', [False, True])
+def test_page_shows_the_progress_of_all_rois(page, joint, monkeypatch, tmp_path, skip):
+    from block01.ui import step2_page
+    from block01.core.project_identity import region_id_of_roi
+    from test_step2_ownership_move import _fake_result
+    run, rois, params = joint
+    select(page, run, rois, params)
+    page._rows_spin.setValue(2)
+    page._out_edit.setText(str(tmp_path / 'out'))
+    if skip:
+        entries = [dict(roi_name=r['name'], region_id=region_id_of_roi('slide', r), bbox_fullres=r['bbox_fullres'],
+                        polygon_fullres=r['polygon_fullres'], request=None,
+                        skip='no core is ticked to run' if r['name'] == 'R2' else '') for r in rois]
+        page._stardist_grid_ok_for_run = lambda *a: True
+        page.manual_regions = lambda *a: ({'joint': True, 'entries': entries, 'content_sha256': 'x'}, '')
+    seen, tiles, boxes = [], [], []
+
+    class Worker(SegmentMergeWorker):
+        _workspace_slide_id = lambda self: 'slide'
+        _uses_torch_backend = lambda self: False
+        _init_segmentation_backend = lambda self, *a: None
+
+        def _segment_tile(self, tile, *a, **k):
+            return _fake_result(self.method, tile)
+
+        def start(self):
+            self.error.connect(lambda m: pytest.fail(m))
+            self.progress.connect(lambda *a: seen.append((page._prog_bar.value(), page._prog_lbl.text())))
+            self.run()
+    monkeypatch.setattr(step2_page, 'SegmentMergeWorker', Worker)
+    monkeypatch.setattr(step2_page.QMessageBox, 'critical', lambda *a: pytest.fail(a[-1]))
+    monkeypatch.setattr(page, '_set_tile_colour', lambda *a: tiles.append(a))
+    monkeypatch.setattr(step2_page.QMessageBox, 'exec', lambda self: boxes.append(self.text()))
+    page._run()
+    names = ['R1', 'R3'] if skip else ['R1', 'R2', 'R3']
+    n = len(names)
+    texts = [t for _, t in seen]
+    for i, name in enumerate(names, 1):
+        assert any(t.startswith(f'ROI {i}/{n} · {name} · grid · ') and t.endswith(' cells so far') for t in texts)
+    assert all(t.startswith('ROI ') for t in texts)
+    percents = [p for p, _ in seen]
+    assert percents == sorted(percents) and percents[-1] == 100 and percents[0] == 0
+    first = boxes[0].splitlines()[0]
+    assert first.startswith(f'Completed {n} ROIs. Total cells: ') and first.endswith('. Skipped: R2.' if skip else '.')
+    assert not [t for t in tiles if t[2] != 'idle'] and page._run_progress['state'] == {}
+    page._run_progress['token'] = page._run_identity()
+    page._refresh_run_view()                                                    # back on the page
+    assert page._prog_lbl.text().startswith('✓ Done!')
+
+
+def test_seam_cells_are_counted_at_the_end_of_each_roi(page):
+    page._run_progress = {'grid': (1, 1), 'state': {}, 'rois': [('R1', 'grid'), ('R2', 'grid')]}
+    page._on_progress(0, 2, 'Segmenting ROI [1/2]: R1…')
+    page._on_tile_done(0, 1, 6)
+    page._on_progress(1, 2, '✓ ROI R1: 1,207 cells  (cumulative: 1,207)')
+    assert page._prog_lbl.text() == 'ROI 1/2 · R1 · grid · 1207 cells so far' and page._prog_bar.value() == 50
+    assert page._cells_lbl.text() == 'Total cells detected: 1,207'
+
+
+def test_joint_run_shows_the_shown_rois_own_cores(page, joint, monkeypatch):
+    run, rois, params = joint
+    select(page, run, rois, params)
+    req = _c3_request(rois, ['cores', 'grid', 'cores'])
+    req['entries'][0]['request']['snapshot'] = {'mode': 'cores', 'cores': [1], 'mine': 'R1'}
+    page._stardist_grid_ok_for_run = lambda *a: True
+    page.manual_regions = lambda *a: (req, '')
+    from block01.ui import step2_page
+
+    class Worker(SegmentMergeWorker):
+        def start(self):
+            pass
+    monkeypatch.setattr(step2_page, 'SegmentMergeWorker', Worker)
+    monkeypatch.setattr(page, 'refresh_core_outlines', lambda: None)
+    page._run()
+    assert page._run_core_snapshot['mine'] == 'R1'
+    assert page._run_progress['rois'] == [('R1', 'cores'), ('R2', 'grid'), ('R3', 'cores')]
+    page._worker._units_meta = {'R2': [{'core_uid': 'other'}]}
+    page._on_tile_done(0, 1, 5)
+    assert page._core_states() == {} and page._cells_lbl.text() == 'Total cells detected: 5'
+
+
+def test_one_click_from_step2_to_step4(page, monkeypatch, tmp_path):
+    """Run on the page -> the published run -> Step3's list -> Step4's file of all ROIs."""
+    import json
+    from pathlib import Path
+    import anndata
+    from block01.core import quant_sources as qs, step3_masks
+    from block01.ui import step2_page
+    from block01.workers.feature_extract_worker import run_extraction
+    from test_quant_sources import build_project
+    from test_step2_ownership_move import _fake_result
+    boxes = {'R1': [0, 60, 0, 70], 'R2': [60, 130, 60, 130], 'R3': [0, 50, 80, 150]}
+    project = build_project(tmp_path, rois=list(boxes.items()))
+    rois = [{'name': n, 'bbox_fullres': b, 'polygon_fullres': None} for n, b in boxes.items()]
+    manifest = Path(project['ws'], 'roi_manifest.json')
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), 'roi_id': 'ws1'}))
+    old = {str(f): f.stat().st_mtime_ns for f in Path(project['run_dir']).rglob('*') if f.is_file()}
+    fuse = run_store.new_run(project['ws'], 'fuse')
+    identity = {'artifact_kind': 'step1_dapi_input_zarr', 'fusion_formula_version': 'v', 'config_hash': 'hash'}
+    for name, (y0, y1, x0, x1) in boxes.items():
+        a = zarr.open(f'{fuse}/{name}.zarr', mode='w', shape=(y1 - y0, x1 - x0, 2), dtype='uint16')
+        a[:] = 7
+        a.attrs.update(dict(identity, roi_name=name, bbox_fullres=boxes[name], complete=True))
+    params = {'kind': 'fuse', 'identity': identity,
+              'geometry': {'regions': [dict(roi_name=r['name'], bbox_fullres=r['bbox_fullres'],
+                                            polygon_fullres=None) for r in rois]},
+              'regions': [{'roi_name': n, 'zarr_name': f'{n}.zarr'} for n in boxes]}
+    run_store.write_params(fuse, params)
+    run_store.write_inputs(fuse, project['step0'])
+    run_store.publish(fuse)
+    page.set_roi_context(roi_id='ws1', roi_dir=project['ws'], step2_dir=str(Path(project['ws'], 'step2')))
+    select(page, fuse, rois, params)
+    page._overlap_spin.setValue(0)
+
+    class Worker(SegmentMergeWorker):
+        _uses_torch_backend = lambda self: False
+        _init_segmentation_backend = lambda self, *a: None
+
+        def _segment_tile(self, tile, *a, **k):
+            return _fake_result(self.method, tile)
+
+        def start(self):
+            self.error.connect(lambda m: pytest.fail(m))
+            self.run()
+    monkeypatch.setattr(step2_page, 'SegmentMergeWorker', Worker)
+    monkeypatch.setattr(step2_page.QMessageBox, 'exec', lambda self: 0)
+    page._run()
+    run = page._last_output_dir
+    assert run != project['run_dir'] and run_store.is_done(run)
+    assert [r['layout'] for r in json.loads(Path(run, 'segmentation_meta.json').read_text())['rois']] == ['grid'] * 3
+    listed = next(r for r in step3_masks.list_runs(project['ws']) if r.run_dir == run)
+    assert [e.roi_name for e in step3_masks.entries([listed])] == list(boxes)
+    meta = json.loads(Path(run, 'segmentation_meta.json').read_text())
+    counts = {r['roi_name']: r['total_cells'] for r in meta['rois']}
+    assert all(counts.values())
+    jobs, skipped = qs.resolve_run_jobs(run)
+    assert [j.roi_name for _, j in jobs] == list(boxes) and not skipped
+    assert all(key.startswith('reg_') for key, _ in jobs)
+    result = run_extraction(run, '', all_rois=True)
+    data = anndata.read_h5ad(result['h5ad'])
+    assert data.obs['roi_name'].value_counts().to_dict() == counts
+    for name, (y0, y1, x0, x1) in boxes.items():
+        mine = data.obs[data.obs['roi_name'] == name]
+        assert mine['centroid_x'].between(x0, x1).all() and mine['centroid_y'].between(y0, y1).all()
+    assert old == {str(f): f.stat().st_mtime_ns for f in Path(project['run_dir']).rglob('*') if f.is_file()}

@@ -2352,7 +2352,7 @@ class MainWindow(QMainWindow):
             self._refresh_core_outlines("step1")
         return True
 
-    def _step2_manual_regions(self, method, fused_path, rois, ask, joint=False):
+    def _step2_manual_regions(self, method, fused_path, rois, ask):
         """docs/f5_tma_display_plan.md 9.2: the Regions snapshot a Step2 run
         with manual parameters follows, frozen now from the last Save, on the
         chosen fused input's own region and fusion settings.
@@ -2363,7 +2363,9 @@ class MainWindow(QMainWindow):
         (docs/v17_step2_exclusions_plan.md); ``(None, text)`` refused;
         ``(None, None)`` the user said No; else the request for the worker.
         With no Run tick at all, `ask(text)` decides whether every eligible
-        core runs (the same Save, read once)."""
+        core runs (the same Save, read once). Several ROIs: one joint
+        request with an entry per ROI, all frozen from the same Save."""
+        joint = len(rois or []) > 1
         from ..core import preseg_input
         from ..core.regions import analysis as RA
         from ..core.regions import lock as RK
@@ -2398,7 +2400,7 @@ class MainWindow(QMainWindow):
             frozen_study = study_used if study_used is not None or not joint else {"slide_id": ""}
             return RA.build_snapshot(pd, sid, seg, study=frozen_study, parent=parent,
                                      saved=saved, select=select)
-        if joint and len(rois or []) > 1:
+        if joint:
             from ..core.project_identity import region_id_of_roi
             parents = [{"region_id": None, "bbox_fullres": [int(v) for v in roi["bbox_fullres"]],
                         "polygon_fullres": roi.get("polygon_fullres") or None} for roi in rois]
@@ -2482,9 +2484,6 @@ class MainWindow(QMainWindow):
                 if state in ("not eligible", "not ticked"):
                     entry["skip"] = "no core is eligible (check numbering and QC in Regions)" if state == "not eligible" else "no core is ticked to run"
             return {"joint": True, "entries": entries, "content_sha256": saved["content_sha256"]}, ""
-        if len(rois or []) > 1 and (doc.get("cores") or any(classified_exclusions(doc))):
-            return None, ("multiple ROIs cannot run with saved Regions cores or exclusions; "
-                          "put the ROIs in separate workspaces")
         if not tma and doc.get("map_sha256"):
             return None, ""                       # existing missing-study compatibility
         try:

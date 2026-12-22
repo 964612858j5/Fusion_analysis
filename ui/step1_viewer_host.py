@@ -97,7 +97,9 @@ class Step1TileProvider:
             dataset_path=base.dataset_path,
             dataset_fingerprint=base.dataset_fingerprint,
             stage="step1",
-            corrected_artifact=self._table.identity_token())
+            corrected_artifact=(repr((self._table.identity_token(), [(t.identity_token(), r["bbox"], r["polygon"])
+                                      for t, r in zip(self._roi_tables, self._roi_sources)]))
+                                if getattr(self, "_roi_tables", None) else self._table.identity_token()))
 
     def native_source_identity(self):
         """Block A9 S2d: the cache namespace of `read_tile_key`'s native
@@ -352,7 +354,7 @@ class Step1ViewerHost(QtWidgets.QWidget):
     # ── build / teardown ──────────────────────────────────────────────
     def open(self, dataset_path, channel, *, decisions=None,
              corrected_zarr_path="", roi_name="", roi_bbox=None,
-             handoff_revision="", viewport_l0=None):
+             handoff_revision="", viewport_l0=None, roi_sources=None):
         """Show `channel` of `dataset_path`, building the stack if needed."""
         dataset_path = str(dataset_path or "")
         if not dataset_path:
@@ -367,6 +369,13 @@ class Step1ViewerHost(QtWidgets.QWidget):
             with perf_trace.span("step1.entry.stack_factory"):
                 self._stack = self._stack_factory(dataset_path, channel,
                                                   self._table, self)
+            if roi_sources is not None and len(roi_sources) >= 2:
+                provider = self._stack.provider
+                provider._roi_sources = roi_sources
+                provider._roi_tables = [sources.Step1SourceTable(
+                    decisions=decisions, corrected_zarr_path=corrected_zarr_path,
+                    roi_name=r["name"], roi_bbox=r["bbox"], handoff_revision=handoff_revision)
+                    for r in roi_sources]
             self._dataset_path = dataset_path
             self._channel = channel
             self.missing_notice = list(self._table.missing())

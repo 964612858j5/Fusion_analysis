@@ -32,6 +32,7 @@ pub struct ComposeKey {
     generation: u64,
     split: (usize, usize),
     base_overflow: bool,
+    groups: Vec<([i64; 4], Option<Vec<[u32; 2]>>, bool)>,
 }
 
 /// Steps 4 of `paint`; the rows drawn and whether the targets were made
@@ -42,7 +43,21 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
                    view: [f64; 4], base_overflow: bool, pc: &mut PhaseClock)
                    -> Option<(Vec<(Ch, Vec<TileAt>)>, bool)> {
     // R7c step 3: the candidates, less the channels the gate keeps back
-    let rows = if base_overflow { Vec::new() } else { let r = drawn_rows(core); shown_rows(core, r, view) };
+    let mut group_rows = Vec::new();
+    let rows = if base_overflow { Vec::new() } else if core.groups.is_empty() {
+        let r = drawn_rows(core); shown_rows(core, r, view)
+    } else {
+        let all = drawn_rows(core);
+        let saved = core.roi_world;
+        for g in core.groups.clone().iter().filter(|g| g.visible) {
+            let [y0, y1, x0, x1] = g.bbox;
+            core.roi_world = Some([x0 as f64, x1 as f64, y0 as f64, y1 as f64]);
+            let selected = all.iter().filter(|(c, _)| g.channels.contains(c)).cloned().collect();
+            group_rows.push((g.clone(), shown_rows(core, selected, view)));
+        }
+        core.roi_world = saved;
+        group_rows.iter().flat_map(|(_, r)| r.iter().cloned()).collect()
+    };
     // S0-B: rows being prepared are fetched and uploaded, not composed
     let display = super::composed_display(core);
     let rows: Vec<_> = rows.into_iter().filter(|(c, _)| display.iter().any(|(d, _)| d == c)).collect();
@@ -77,14 +92,15 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
         size: render.size, view: view.map(f64::to_bits), smooth: core.smooth, fusion: core.fusion,
         polygon: core.polygon.as_ref().map(|p| p.iter().map(|q| [q[0].to_bits(), q[1].to_bits()]).collect()),
         rows: rows.clone(), params: params_rows.clone(), rows_drawn, generation: gpu.store.generation,
-        split: (render.u_blocks, render.f_blocks), base_overflow };
+        split: (render.u_blocks, render.f_blocks), base_overflow,
+        groups: core.groups.iter().map(|g| (g.bbox, g.polygon.as_ref().map(|p| p.iter().map(|v| [v[0].to_bits(), v[1].to_bits()]).collect()), g.visible)).collect() };
     let v32 = [view[0] as f32, view[1] as f32, view[2] as f32, view[3] as f32];
     let clip = crate::render::Clip { scissor: roi_scissor_box(view, core.roi_world, render.size),
                                      polygon: core.polygon.clone() };
     let composed = made || gpu.composed.as_ref() != Some(&key);
     unsafe {
         if composed {
-            if !base_overflow {
+            if !base_overflow && core.groups.is_empty() {
                 let params = gpu.vt.params(&params_rows);
                 pc.begin(gl, timers, pt::UPLOAD);
                 let up = render.upload(gl, &mut gpu.vt, &params);
@@ -95,7 +111,25 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
                 }
             }
             pc.begin(gl, timers, pt::COMPOSE);
-            let done = render.compose(gl, &gpu.vt, &gpu.store, rows_drawn, v32, core.smooth, core.fusion, &clip);
+            let done = if core.groups.is_empty() || base_overflow {
+                render.compose(gl, &gpu.vt, &gpu.store, rows_drawn, v32, core.smooth, core.fusion, &clip, true)
+            } else {
+                let mut result = Ok(());
+                if group_rows.is_empty() {
+                    let empty = crate::render::Clip { scissor: Some([0, 0, 0, 0]), polygon: None };
+                    result = render.compose(gl, &gpu.vt, &gpu.store, 0, v32, core.smooth, core.fusion, &empty, true);
+                }
+                for (i, (g, gr)) in group_rows.iter().enumerate() {
+                    let selected: std::collections::HashSet<_> = gr.iter().map(|(c, _)| *c).collect();
+                    let gp: Vec<_> = params_rows.iter().filter(|(c, _)| selected.contains(c)).copied().collect();
+                    let params = gpu.vt.params(&gp);
+                    if let Err(e) = render.upload(gl, &mut gpu.vt, &params) { result = Err(e); break; }
+                    let [y0, y1, x0, x1] = g.bbox;
+                    let gc = crate::render::Clip { scissor: roi_scissor_box(view, Some([x0 as f64, x1 as f64, y0 as f64, y1 as f64]), render.size), polygon: g.polygon.clone() };
+                    if let Err(e) = render.compose(gl, &gpu.vt, &gpu.store, gp.len(), v32, core.smooth, core.fusion, &gc, i == 0) { result = Err(e); break; }
+                }
+                result
+            };
             pc.end(gl, timers, pt::COMPOSE);
             if let Err(e) = done {
                 rep.error = e;
@@ -104,7 +138,7 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
             }
             render.last_rows = rows_drawn;
             gpu.composed = Some(key);
-            gpu.composed_for = Some((v32, clip.clone()));
+            gpu.composed_for = Some((view, clip.clone()));
             core.labels.image_submissions += 1;
         }
         if composed || core.labels.dirty {
@@ -112,7 +146,7 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
             // label uploads within ~3 ms a paint: the rest come next paint
             let budget = Some(std::time::Duration::from_secs_f64(LABEL_UPLOAD_MS / 1000.0));
             pc.begin(gl, timers, pt::LABELS);
-            let labelled = render.compose_labels(gl, &mut core.labels, v32, &clip, budget);
+            let labelled = render.compose_labels(gl, &mut core.labels, v32, view, &clip, &core.groups, budget);
             pc.end(gl, timers, pt::LABELS);
             match labelled {
                 Err(e) => {
@@ -146,7 +180,7 @@ pub fn draw_labels(core: &mut ViewerCore, fbo: u32, w: i32, h: i32) -> Result<bo
     let Some((view, clip)) = gpu.composed_for.clone().filter(|_| gpu.composed.is_some()) else { return Ok(false) };
     let (gl, render) = (&gpu.gl, &mut gpu.render);
     unsafe {
-        let (_passes, left) = render.compose_labels(gl, &mut core.labels, view, &clip, None)?;
+        let (_passes, left) = render.compose_labels(gl, &mut core.labels, view.map(|v| v as f32), view, &clip, &core.groups, None)?;
         core.labels.dirty = left > 0;
         render.blit(gl, fbo, w, h, core.labels.shown);
     }

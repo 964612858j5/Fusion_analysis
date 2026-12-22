@@ -10,7 +10,7 @@ impl Render {
     /// the final pass drawn inside them; a region wholly off screen leaves
     /// the cleared target. Every clip state is restored.
     pub(super) unsafe fn finalize(&mut self, gl: &glow::Context, fin: glow::Framebuffer, input: glow::Texture,
-                       view: [f32; 4], fusion: bool, clip: &Clip) {
+                       view: [f32; 4], fusion: bool, clip: &Clip, clear: bool) {
         let (w, h) = self.size;
         let clipped = clip.scissor.is_some() || clip.polygon.is_some();
         let mut scissor_box = [0i32; 4];
@@ -27,7 +27,7 @@ impl Render {
                 gl.stencil_mask(0xFF);
                 gl.clear_color(0.0, 0.0, 0.0, 0.0);
                 gl.clear_stencil(0);
-                gl.clear(glow::COLOR_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+                gl.clear(glow::STENCIL_BUFFER_BIT | if clear { glow::COLOR_BUFFER_BIT } else { 0 });
                 if clip.scissor.is_some_and(|s| s[2] <= 0 || s[3] <= 0) {
                     crate::stencil::restore(gl, scissor_box);
                     return;

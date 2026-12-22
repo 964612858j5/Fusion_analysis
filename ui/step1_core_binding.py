@@ -117,6 +117,7 @@ class Step1CoreBinding(QtCore.QObject):
         self.layer = layer
         self.core = core
         self._names = tuple(channel_names)
+        self._roi_tables = getattr(stack.provider, "_roi_tables", None)
         raw = raw_provider_of(stack.provider)
         self._shape0 = raw.level_shape(0) if raw is not None else stack.provider.level_shape(0)
         self._index = {name: i for i, name in enumerate(self._names)}
@@ -131,7 +132,10 @@ class Step1CoreBinding(QtCore.QObject):
         self._active: Tuple[str, ...] = ()
         self._display = None
         self._missing_windows: Tuple[str, ...] = ()
-        self._polygon_error = ""
+        self._polygon_error = "; ".join(
+            str(error) for r in (getattr(stack.provider, "_roi_sources", None) or ())
+            for _, error in [sanitize_roi_polygon(r["polygon"],
+                (r["bbox"][2], r["bbox"][3], r["bbox"][0], r["bbox"][1]))] if error)
         self._limited = None
         self._views = 0
         self._descriptor_history = collections.deque(maxlen=8)
@@ -139,6 +143,7 @@ class Step1CoreBinding(QtCore.QObject):
         layer.expected_channels = lambda: len(self._active)
         layer.on_smooth_changed = self.refresh_display
         layer.on_capacity = lambda: self._fallback(
+            "groups_insufficient" if self._roi_tables else
             "the drawn channels need more GPU blocks of one format than one pass can bind")
         layer.on_failure = self._fallback
         self._connect_controller()
@@ -269,15 +274,19 @@ class Step1CoreBinding(QtCore.QObject):
         report = self.layer.last_report or {}
         table = getattr(self.stack.provider, "source_table", None)
         missing = {m.channel: m.reason for m in (table.missing() if table is not None else ())}
-        unavailable = {self._names[i]: missing.get(self._names[i], "coarse budget refused")
-                       for i in core.get("unavailable", ()) if 0 <= i < len(self._names)}
+        count = len(self._names)
+        def names(indices):
+            limit = count * len(self._roi_tables) if self._roi_tables else count
+            return tuple(sorted({self._names[i % count] for i in indices if 0 <= i < limit})) if count else ()
+        unavailable = {name: missing.get(name, "coarse budget refused")
+                       for name in names(core.get("unavailable", ()))}
         return {
             "backend": "rust",
             "source": None,
             # per channel from the core's planner (fine: holds delivered fine tiles kept for the view)
-            "coarse_channels": self._channel_names(core.get("coarse_complete", ())),
-            "fine_channels": self._channel_names(core.get("fine_held", ())),
-            "coarse_pending": self._channel_names(core.get("coarse_pending", ())),
+            "coarse_channels": names(core.get("coarse_complete", ())),
+            "fine_channels": names(core.get("fine_held", ())),
+            "coarse_pending": names(core.get("coarse_pending", ())),
             "requests": int(core.get("reads", 0)),
             "accepted_results": int(core.get("held_tiles", 0)),
             "rejected_late_results": 0,
@@ -318,52 +327,65 @@ class Step1CoreBinding(QtCore.QObject):
         each group's channels in their configured order, then the nucleus
         (group -1). A channel may be in several groups (several rows)."""
         rows, active, missing = [], [], []
+        tables = self._roi_tables or (getattr(self.stack.provider, "source_table", None),)
+        roi_number = 0
 
         def row(channel, weight, color, group, group_weight):
             lo, hi, gamma = (float(v) for v in display.mappings[channel])
             r, g, b = (float(v) for v in color)
-            rows.append((self._index[channel], lo, hi, gamma, r, g, b, float(weight),
+            rows.append((roi_number * len(self._names) + self._index[channel], lo, hi, gamma, r, g, b, float(weight),
                          float(group), float(group_weight)))
             if channel not in active:
                 active.append(channel)
 
-        if display.mode == MODE_FUSION:
-            index = 0
-            for group, weights in display.groups.items():
-                group_weight = min(1.0, max(0.0, float(display.group_weights.get(group, 1.0) or 0.0)))
-                if group_weight <= 0.0:
-                    continue
-                members = 0
-                for channel, weight in weights.items():
-                    if float(weight or 0.0) <= 0.0 or not self._drawable(channel):
+        # Generate the ordinary row set independently for each table below.
+        def ordinary():
+            nonlocal roi_number
+            table = tables[roi_number]
+            def drawable(channel):
+                return channel in self._index and (table is None or table.source_of(channel) != "missing")
+            if display.mode == MODE_FUSION:
+                index = 0
+                for group, weights in display.groups.items():
+                    group_weight = min(1.0, max(0.0, float(display.group_weights.get(group, 1.0) or 0.0)))
+                    if group_weight <= 0.0:
+                        continue
+                    members = 0
+                    for channel, weight in weights.items():
+                        if float(weight or 0.0) <= 0.0 or not drawable(channel):
+                            continue
+                        if channel not in display.mappings:
+                            missing.append(channel)
+                            continue
+                        row(channel, min(1.0, max(0.0, float(weight))), (1.0, 0.0, 0.0), index, group_weight)
+                        members += 1
+                    index += 1 if members else 0
+                nucleus, nucleus_weight = display.nucleus
+                if nucleus and float(nucleus_weight or 0.0) > 0.0 and drawable(nucleus):
+                    if nucleus not in display.mappings:
+                        missing.append(nucleus)
+                    else:
+                        row(nucleus, min(1.0, max(0.0, float(nucleus_weight))), (0.0, 0.0, 1.0), -1, 0.0)
+            else:
+                for channel in sorted(display.weights):
+                    weight = float(display.weights.get(channel, 0.0) or 0.0)
+                    if weight <= 0.0 or not drawable(channel):
                         continue
                     if channel not in display.mappings:
                         missing.append(channel)
                         continue
-                    row(channel, min(1.0, max(0.0, float(weight))), (1.0, 0.0, 0.0), index, group_weight)
-                    members += 1
-                index += 1 if members else 0
-            nucleus, nucleus_weight = display.nucleus
-            if nucleus and float(nucleus_weight or 0.0) > 0.0 and self._drawable(nucleus):
-                if nucleus not in display.mappings:
-                    missing.append(nucleus)
-                else:
-                    row(nucleus, min(1.0, max(0.0, float(nucleus_weight))), (0.0, 0.0, 1.0), -1, 0.0)
-        else:
-            for channel in sorted(display.weights):
-                weight = float(display.weights.get(channel, 0.0) or 0.0)
-                if weight <= 0.0 or not self._drawable(channel):
-                    continue
-                if channel not in display.mappings:
-                    missing.append(channel)
-                    continue
-                row(channel, min(1.0, weight), display.colors.get(channel, (1.0, 1.0, 1.0)), 0, 0.0)
-        return rows, tuple(active), tuple(missing)
+                    row(channel, min(1.0, weight), display.colors.get(channel, (1.0, 1.0, 1.0)), 0, 0.0)
+
+        for roi_number in range(len(tables)):
+            ordinary()
+        return rows, tuple(active), tuple(dict.fromkeys(missing))
 
     def _apply_polygon(self) -> None:
         """The region polygon as `_finalize` takes it: checked against the
         rectangle (`sanitize_roi_polygon`); refused -> the rectangle alone
         clips and the reason is reported."""
+        if self._roi_tables:
+            return
         viewport = self._viewport_source()
         polygon, error = sanitize_roi_polygon(viewport.roi_polygon_world, viewport.roi_world_rect)
         self._polygon_error = error
@@ -425,7 +447,11 @@ class Step1CoreBinding(QtCore.QObject):
         self.layer.update()
 
     def _status_check(self) -> None:
-        limited = bool(self.core.stats().get("resolution_limited", False))
+        stats = self.core.stats()
+        if self._roi_tables and stats.get("groups_insufficient"):
+            self._fallback("groups_insufficient")
+            return
+        limited = bool(stats.get("resolution_limited", False))
         if limited != self._limited:
             self._limited = limited
             hook = self.on_status_changed
@@ -453,7 +479,18 @@ def build(mount, stack, budgets, *, legacy_order=None):
     sources = None
     if table is not None:
         strides = [max(1, int(round(raw.level_downsample(level)))) for level in range(raw.num_levels)]
-        sources = adapter.build_corrected_manifest(table, raw, strides)
+        tables = getattr(stack.provider, "_roi_tables", None)
+        if tables:
+            if len(tables) * int(raw.num_channels) > 2048:
+                stack.provider._groups_failure = "groups_insufficient"
+                raise RuntimeError("groups_insufficient: too many texture layers")
+            if not getattr(fvc.ViewerCore, "SUPPORTS_GROUPS", False):
+                raise RuntimeError("viewer core does not support ROI groups")
+            geometries = [(r["bbox"], r["polygon"]) for r in stack.provider._roi_sources]
+            sources = adapter.build_grouped_manifest(tables, raw, strides, geometries)
+            roi = None
+        else:
+            sources = adapter.build_corrected_manifest(table, raw, strides)
     sockets = notice_pair()
     try:
         from ..utils import perf_trace, tile_trace

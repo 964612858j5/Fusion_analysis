@@ -341,6 +341,38 @@ def build_corrected_manifest(table, raw_provider, strides) -> Dict[str, Any]:
     return out
 
 
+def build_grouped_manifest(tables, raw_provider, strides, geometries) -> Dict[str, Any]:
+    """Combine ordinary ROI manifests without changing their source decisions."""
+    from .step1_display_types import sanitize_roi_polygon
+
+    tables, geometries = list(tables), list(geometries)
+    if not tables or len(tables) != len(geometries):
+        raise ValueError("ROI tables and geometries must have the same nonzero length")
+    manifests = [build_corrected_manifest(t, raw_provider, strides) for t in tables]
+    result = dict(manifests[0])
+    result.update(roi=None, channels={}, groups=[])
+    n_channels = int(raw_provider.num_channels)
+    errors = []
+    for number, (manifest, geometry) in enumerate(zip(manifests, geometries)):
+        bbox, polygon = geometry
+        y0, y1, x0, x1 = (int(v) for v in bbox)
+        polygon, error = sanitize_roi_polygon(polygon, (x0, x1, y0, y1))
+        if error:
+            errors.append(str(error))
+        members = []
+        for name, original in manifest["channels"].items():
+            entry = dict(original)
+            physical = int(entry["index"])
+            logical = number * n_channels + physical
+            entry.update(index=logical, raw_channel=physical)
+            result["channels"][f"{number}:{name}"] = entry
+            members.append(logical)
+        result["groups"].append({"channels": members, "bbox": [y0, y1, x0, x1],
+                                 "polygon": polygon})
+    result["roi_polygon_error"] = "; ".join(errors)
+    return result
+
+
 #: R7c 1B (measurement switch, not a product entry): a corrected channel is
 #: drawn from this already-built tiled pyramid (the merged OME-TIFF) instead
 #: of its float product. Only a full-slide region, only a channel the file

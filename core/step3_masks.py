@@ -137,6 +137,16 @@ def _load_json(path):
     return data if isinstance(data, dict) else None
 
 
+def match_live_roi(record, rois, region_id, bbox=None):
+    """Find the live parent of a frozen ROI record."""
+    rid = record.get("region_id")
+    bbox = _bbox(record.get("bbox_fullres")) or _bbox(bbox)
+    return next((roi for roi in rois if
+                 (region_id(roi) == rid if rid else
+                  bbox is not None and roi.get("name") == record.get("roi_name") and
+                  _bbox(roi.get("bbox_fullres")) == bbox)), None)
+
+
 def _real(path):
     return os.path.realpath(os.path.abspath(path))
 

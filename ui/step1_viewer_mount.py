@@ -203,6 +203,7 @@ class Step1WholeSlideMount(QtCore.QObject):
         # The host is built here in the product and handed in by a test that
         # wants a synthetic pyramid -- the same seam B gave the binding.
         self.viewer = Step1ViewerBinding(window, host=host)
+        self._groups_notice = ""
         if self._gpu_wanted:
             self._defer_overview_to_the_cpu_fallback()
         #: v16_5 S-Raw: the Rust core draws Step1 when asked for
@@ -321,6 +322,7 @@ class Step1WholeSlideMount(QtCore.QObject):
         A GPU that cannot start says so and the existing CPU path opens
         instead; nothing here reports a GPU that is not there.
         """
+        self._groups_notice = ""
         self._open_channel = str(channel or "")
         with perf_trace.span("step1.entry.stack_open"):
             stack = self.viewer.open(channel)
@@ -335,10 +337,14 @@ class Step1WholeSlideMount(QtCore.QObject):
         if self._display_filter is not None:          # no CPU picture of a narrowed spec
             _log.warning("filtered viewer: no GPU (%s); back to the old picture",
                          self._gpu_reason or self._rust_refused)
+            self._groups_notice = ""
             self.close()
             return None
         self._load_overview_for_the_cpu_picture(stack)
-        return self._start_cpu_backend(stack)
+        result = self._start_cpu_backend(stack)
+        if result is None:
+            self._groups_notice = ""
+        return result
 
     # ── built and prepared ahead, Step1 not on screen (§9 of
     #    docs/v17_save_inplace_step1_ahead_plan.md) ─────────────────────
@@ -509,8 +515,13 @@ class Step1WholeSlideMount(QtCore.QObject):
         from .step1_core_binding import Step1CoreBinding
         if not isinstance(self.gpu_binding, Step1CoreBinding):
             return False
+        stack = self.host.stack
+        provider = getattr(stack, "provider", None)
+        if getattr(provider, "_roi_tables", None):
+            provider._groups_failure = why
         _log.warning("Step1 Rust backend hands over to the Python GPU path: %s", why)
-        self._rust_refused = why
+        if not getattr(provider, "_roi_tables", None):
+            self._rust_refused = why
         self._adopt_label_sources()
         stack = self.host.stack
         was_active, paused = self._active, self._paused
@@ -628,8 +639,21 @@ class Step1WholeSlideMount(QtCore.QObject):
         """
         if not self._gpu_wanted or self.gpu_binding is not None:
             return False
-        if self._rust_wanted and not self._rust_refused and self._start_rust_backend(stack):
+        provider = getattr(stack, "provider", None)
+        grouped_failure = getattr(provider, "_groups_failure", "")
+        if not grouped_failure and self._rust_wanted and not self._rust_refused and self._start_rust_backend(stack):
             return True
+        provider = getattr(stack, "provider", None)
+        if getattr(provider, "_roi_tables", None):
+            why = getattr(provider, "_groups_failure", "") or grouped_failure or self._rust_refused or "unsupported"
+            self._groups_notice = ("Not enough graphics memory to show all ROIs. Only the current ROI is shown."
+                                   if "groups_insufficient" in str(why) else
+                                   "Showing all ROIs needs a newer viewer core. Only the current ROI is shown.")
+            del provider._roi_tables
+            del provider._roi_sources
+            self._rust_refused = ""
+            if self._rust_wanted and self._start_rust_backend(stack):
+                return True
         layer = None
         try:
             layer = self._build_gpu_layer(stack)
@@ -1342,6 +1366,7 @@ class Step1WholeSlideMount(QtCore.QObject):
         self._stop_gpu_backend(restore_controller=False)
         # v16_5 S-Raw: a rebuilt viewer chooses its backend again
         self._rust_refused = ""
+        self._groups_notice = ""
         # Masks belong to the source they were resolved for: a new source
         # starts without them until its owner (block 4c) sets them again.
         self._mask_slots = None
@@ -1375,7 +1400,9 @@ class Step1WholeSlideMount(QtCore.QObject):
             return False
         if not self.viewer.source_moved():
             return False
-        return self.source_changed(reason) is not None
+        self._groups_notice = ""
+        result = self.source_changed(reason)
+        return result is not None
 
     # ── the shared camera port (C4.5a) ────────────────────────────────
     def current_camera(self):
@@ -1629,6 +1656,21 @@ class Step1WholeSlideMount(QtCore.QObject):
         """The three sentences the badge may carry, in one string."""
         lines = []
         status = self.host.status
+        stack = getattr(self.host, "stack", None)
+        provider = getattr(stack, "provider", None)
+        if getattr(self, "_groups_notice", ""):
+            lines.append(self._groups_notice)
+        elif stack is not None and self.gpu_binding is None and getattr(provider, "_roi_tables", None):
+            lines.append("Showing all ROIs needs a newer viewer core. Only the current ROI is shown.")
+        if status and getattr(self.gpu_binding, "_roi_tables", None):
+            from .step1_viewer_host import STATUS_OUTSIDE_ROI
+            if status == STATUS_OUTSIDE_ROI:
+                rect = stack.view.view_box.viewRect()
+                x0, x1 = rect.x(), rect.x() + rect.width()
+                y0, y1 = rect.y(), rect.y() + rect.height()
+                if any(y1 > r["bbox"][0] and y0 < r["bbox"][1] and x1 > r["bbox"][2] and x0 < r["bbox"][3]
+                       for r in provider._roi_sources):
+                    status = ""
         if status:
             lines.append(status)
         missing = list(self.host.missing_notice or ())

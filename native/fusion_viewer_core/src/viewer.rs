@@ -78,12 +78,13 @@ pub struct Gpu {
     /// what the picture in `final` was composed from (`frame::compose`)
     pub composed: Option<crate::frame::ComposeKey>,
     /// the view and clip `final` was composed for (masks drawn alone use them)
-    pub composed_for: Option<([f32; 4], crate::render::Clip)>,
+    pub composed_for: Option<([f64; 4], crate::render::Clip)>,
     /// R7a measurement only: this context's GPU timer queries
     pub timers: crate::frame::phase_time::GpuTimers,
 }
 
 pub struct ViewerCore {
+    pub groups: Vec<crate::corrected::Group>,
     pub cfg: Config,
     /// what each channel's pixels are (raw / corrected / missing)
     pub sources: Arc<crate::corrected::Step1Sources>,
@@ -164,6 +165,28 @@ impl ViewerCore {
                                 max_coarse_bytes: cfg.max_coarse_bytes_per_channel };
         let planner = Planner::new(pyr.clone(), budgets, cfg.max_coarse_tiles);
         let mut planner = planner;
+        planner.groups = sources.groups.iter().map(|g| (g.channels.clone(), g.bbox)).collect();
+        if !sources.groups.is_empty() {
+            use crate::family::{Format, ALL};
+            use crate::corrected::Source;
+            use crate::step1_tile::RawKind;
+            let raw = match raw_kind { RawKind::U8 => Format::U8, RawKind::U16 => Format::U16, _ => Format::F32 };
+            let mut formats = HashMap::new();
+            for (&c, name) in &sources.names {
+                let format = match sources.channels.get(name) {
+                    Some(Source::Corrected { u16: true, .. }) => Some(Format::U16),
+                    Some(Source::Corrected { .. }) => Some(Format::F32),
+                    Some(Source::DisplayTiff { kind, .. }) => Some(match kind { RawKind::U8 => Format::U8, RawKind::U16 => Format::U16, _ => Format::F32 }),
+                    _ => None,
+                };
+                if let Some(f) = format { formats.insert(c, f.bytes() as u64); }
+            }
+            // Every block holds at most 256 layers, below the GL minimum.
+            let blocks = ALL.iter().map(|f| (f.bytes() as u64,
+                crate::gpu_block::block_layers(cfg.max_raw_texture_bytes, 2048, *f) as u64
+                * crate::gpu_block::SLOT_PIXELS as u64 * f.bytes() as u64)).collect();
+            planner.group_budget = Some((cfg.max_raw_texture_bytes as u64, raw.bytes() as u64, formats, blocks));
+        }
         planner.unavailable.extend(missing);              // drawn by nobody, read by nobody
         planner.prefetch = crate::plan::prefetch::Mode::from_env();      // R7c step 2
         planner.tune = crate::plan::prefetch::Tune::from_env();
@@ -174,7 +197,7 @@ impl ViewerCore {
                                [cfg.cpu_cache_bytes, cfg.corrected_cache_bytes - chunk_bytes], cfg.threads, cfg.result_bytes, cfg.test_read_delay_ms,
                                notifier.clone(), Arc::clone(&trace), Arc::clone(&faults));
         let roi_world = roi.map(|[y0, y1, x0, x1]| [x0 as f64, x1 as f64, y0 as f64, y1 as f64]);
-        ViewerCore { cfg, pyr, roi_world, planner, pool, sources, notifier, trace, chunk_cache, gpu: None,
+        ViewerCore { groups: sources.groups.clone(), cfg, pyr, roi_world, planner, pool, sources, notifier, trace, chunk_cache, gpu: None,
                      display: Vec::new(), smooth: true, fusion: false, polygon: None, raw_kind,
                      last_input: -1e9, paused: false,
                      held: HashMap::new(), frames: 0, last_error: String::new(),

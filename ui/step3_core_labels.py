@@ -72,6 +72,7 @@ class CoreLabelBinding(QtCore.QObject):
         if self._disposed:
             return
         slots = list(slots or ())
+        self.layer._step3_slot_groups = dict(getattr(self, "slot_groups", {}))
         self._slots = self._stamps.assign([(key, src) for key, src, _st in slots])
         self._styles = {key: (st or MaskStyle()) for key, _src, st in slots}
         dests = {destination(src) for _k, _s, src in self._slots}
@@ -127,7 +128,13 @@ class CoreLabelBinding(QtCore.QObject):
             return
         ready = [(key, stamp, src) for key, stamp, src in self._slots
                  if destination(src) not in self._building]
-        handed = [(stamp, describe(src)) for _key, stamp, src in ready]
+        handed = []
+        for key, stamp, src in ready:
+            desc = describe(src)
+            group = getattr(self, "slot_groups", {}).get(key)
+            if group is not None:
+                desc["group"] = group
+            handed.append((stamp, desc))
         if handed != self._handed:                      # a resume keeps what the core holds
             self.core.set_label_slots([(stamp, desc, self._style_tuple(self._styles[key]))
                                        for (key, stamp, _src), (_s, desc) in zip(ready, handed)])

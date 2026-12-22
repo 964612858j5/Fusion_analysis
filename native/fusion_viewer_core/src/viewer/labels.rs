@@ -229,7 +229,7 @@ impl ViewerCore {
             let Some(st) = self.lab.styles.get(&slot.stamp).copied().filter(|st| st.visible) else { continue };
             let mut mine: Vec<&(LKey, [f64; 4], u64)> = self.lab.resident.iter().filter(|r| r.0 .0 == slot.stamp).collect();
             mine.sort_by_key(|r| (Some(r.0 .1) == target, -(r.0 .1 as i64 - t).abs(), r.0 .3, r.0 .2));
-            layers.push(Layer { planes: mine.iter().map(|r| (r.2, r.1)).collect(), color: st.color,
+            layers.push(Layer { group: slot.group, planes: mine.iter().map(|r| (r.2, r.1)).collect(), color: st.color,
                                 alpha: st.alpha, radius: st.radius, fill: st.fill, dash: st.dash });
         }
         self.labels.set(layers);

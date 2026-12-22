@@ -97,7 +97,7 @@ class ResultRow(QtWidgets.QFrame):
         self.btn_use = QtWidgets.QPushButton("Use", self)
         self.btn_use.setMinimumWidth(52)
         self.btn_use.setMaximumWidth(64)
-        self.btn_use.setToolTip("Step4 quantifies this record (one at a time)")
+        self.btn_use.setToolTip("Step4 quantifies all ROIs of this run.")
         top.addWidget(self.btn_use, 0, Qt.AlignTop)
         lay.addLayout(top)
         # the upstream on a line of its own, cut to fit (a long fuse name

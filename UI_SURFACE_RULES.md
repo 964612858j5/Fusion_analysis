@@ -44,7 +44,7 @@ row, and the duplicate Tissue Preview button in the step bar.
 
 * **Step0 ROIs** (R12 / F1, 2026-12-18) -- ROIs in one workspace cannot overlap in area; shared edges and points are allowed. A rejected drawing is cleared with its reason in the hint; a conflicting load is refused. New ROIs receive an unused default name. The Tissue Navigator has no ROI name / close / undo / delete control row; Enter and right-click finish drawing and Z undoes a vertex. A successful Step0 Save reports the ROI count or Full slide.
 
-* **Step0 and Step1 ROI blocks** (V17-R3a) -- the ROI selector keeps its existing layout, menu, seven inline blocks and busy lock. Left-click selects a Shown non-current ROI; current and Hidden do nothing. Right-click offers Hide or Show. Current is coloured with a white border, Shown is coloured and Hidden is transparent. Hiding current selects the next Shown ROI cyclically; hiding the last leaves no current, and showing one with no current selects it. Visibility is saved in the workspace; focus is not. Hidden affects display only, not analysis. Hidden ROI patches cannot activate or navigate to their ROI. The Navigator keeps the tissue thumbnail and model, hiding the ROI's outline, fill, name and highlight. Step0's full picture and Compare panes cover Hidden polygons with opaque black. The Step0 `Outside ROI` toggle starts on at each open or dataset switch; off covers the outside of the union of all ROI polygons, including Hidden ones. It is forced on and disabled for Full slide. Step1 retains its ROI crop. Intensity windows and other parameters are shared across ROIs; histograms and Auto sample the union of all ROIs, including Hidden ones.
+* **Step0, Step1 and Step3 ROI blocks** (V17-R3a / S3) -- the ROI selector keeps its existing layout, menu, seven inline blocks and busy lock. Left-click selects a Shown non-current ROI; current and Hidden do nothing. Right-click offers Hide or Show. Current is coloured with a white border, Shown is coloured and Hidden is transparent. Hiding current selects the next Shown ROI cyclically; hiding the last leaves no current, and showing one with no current selects it. Visibility is saved in the workspace; focus is not. Hidden affects display only, not analysis. Hidden ROI patches cannot activate or navigate to their ROI. The Navigator keeps the tissue thumbnail and model, hiding the ROI's outline, fill, name and highlight. Step0's full picture and Compare panes cover Hidden polygons with opaque black. The Step0 `Outside ROI` toggle starts on at each open or dataset switch; off covers the outside of the union of all ROI polygons, including Hidden ones. It is forced on and disabled for Full slide. Step1 retains its ROI crop. Intensity windows and other parameters are shared across ROIs; histograms and Auto sample the union of all ROIs, including Hidden ones.
 
 * **Step1 Generate transition** (V3, user ruling 2026-12-18) -- Generate uses the shared intensity windows frozen by Save Fusion Settings for all ROIs.
 
@@ -299,7 +299,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   SAME component, `ui/patch_strip.py`: `Patch ▾` listing every patch, at
   most seven inline buttons in the patches' own colours, no load glyphs; a
   click lands Step3's viewer on the patch and is THE patch selection, the one
-  Step1's strip marks and its session keeps), then the `Overlay` / `Fusion` pair (the
+  Step1's strip marks and its session keeps), then the shared ROI strip, then the `Overlay` / `Fusion` pair (the
   SAME mode as Step1's pair) at its right end. `Results…` sits at the right
   of the TAB BAR's row, beside the `Viewer` tab and outside its content
   (block S3M, docs/v17_step3_multi_results_plan.md, user rulings
@@ -315,7 +315,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   hint says `Not loaded: …` and why). Each row, as Step1's Results rows: its
   title (the run's display name `MM-DD HH:MM · <summary>`, or `method ·
   date time` when it has none) and upstream tag, a red `×` where the run may
-  be deleted, `Use` (THE record Step4 quantifies and the TMA cores follow;
+  be deleted, `Use` (the run Step4 quantifies, all its ROIs, and the TMA cores follow;
   the `In use` row has Step1's green frame; `Use` ticks nothing), a `Cells`
   and a `Nuclei` tick (greyed when the record has no such mask), each
   followed by a swatch opening that mask's panel -- 7 preset colours and
@@ -324,13 +324,16 @@ row, and the duplicate Tissue Preview button in the step bar.
   cannot be shown zoomed out, not readable, part outside the current ROI).
   At the top: `Load…`, the "all Cells" / "all Nuclei" tri-state ticks and
   one viewer-wide hint (cut to fit, whole on hover, printed to the terminal
-  once per change). Every ticked mask of every row is drawn, rows from the
+  once per change). Ticked masks are drawn except for Hidden ROIs and changed outlines, rows from the
   bottom of the list up (the top row on top), cells then nuclei within a
   row; no limit on how many. Default colours are given once per entry in
   the order first seen (Step1's palette); ticks and styles are kept per
-  entry for the session. Once, when Step3's scene first starts, only the
-  `Use` record's cells are ticked (its nuclei if it has no cell mask);
-  coming back to Step3 keeps the ticks as they were. `Load…` ticks the
+  entry for the session. Once, when Step3's scene first starts, the
+  `Use` record's cells are ticked (its nuclei if it has no cell mask); with
+  several ROIs every record of that run receives the same default, including
+  Hidden ROIs. The picture, masks, cores and exclusions follow ROI visibility;
+  all Hidden gives a black slot. Choosing an ROI moves the camera to it.
+  Coming back to Step3 keeps the ticks as they were. `Load…` ticks the
   loaded run's cells (its nuclei if it has no cell mask) and does not `Use`
   it. The viewer is Step3's own (block 2c-2): a
   second Step1 viewer, resident, paused while Step3 is not on screen (and

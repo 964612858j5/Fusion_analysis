@@ -127,6 +127,8 @@ def _entry_probe(page):
 
     window = MainWindow.__new__(MainWindow)
     window._step0 = page
+    window.step0_output = {"step0_manifest_path": os.path.join(
+        page._roi_context["step_dirs"]["step0"], "step0_roi_result.json")}
     window._step1_context_ready = True
     window._step1_entry_waits = 40  # block reports immediately; no QTimer retry
     window.prev_status = _Status()

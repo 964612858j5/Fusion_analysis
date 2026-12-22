@@ -1011,13 +1011,15 @@ def test_an_out_of_order_task_is_only_confirmed_if_the_disk_agrees(app,
 
 # ── what a consumer is allowed to see ───────────────────────────────────
 
-def test_step1_does_not_open_on_geometry_that_is_not_on_disk_yet(app):
+def test_step1_does_not_open_on_geometry_that_is_not_on_disk_yet(app, tmp_path):
     """Step1 reads the handoff from DISK. While the write is in flight, the
     file is one revision behind the screen, so entering would silently run on
     the old geometry."""
     from block01.ui.main_window import MainWindow
 
     w = MainWindow()
+    from test_step3_viewer import _complete_step0_record
+    _complete_step0_record(w, tmp_path)
     try:
         w._step0.geometry_ready_for_consumers = lambda: False
         w._step1_context_ready = True

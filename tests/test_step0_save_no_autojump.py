@@ -102,10 +102,28 @@ def test_next_button_removed(window):
     assert not hasattr(window, "_go_next_step")
 
 
-def test_step_name_navigation_still_works(window):
+def test_step_name_navigation_still_works(window, tmp_path):
     # after save (no jump), the user navigates by the step path; _go_to_stepN
     # (what the step-name clicks call) still switches the view.
-    window._on_step0_complete(_payload())
+    payload = _payload()
+    import json
+    import zarr
+    roi = {"name": "R1", "bbox_fullres": [0, 100, 0, 100]}
+    config = tmp_path / "correction_config.json"
+    rois = tmp_path / "roi_config.json"
+    store = tmp_path / "corrected_channels.zarr"
+    manifest = tmp_path / "step0_roi_result.json"
+    config.write_text(json.dumps({"channel_decisions": {"CD68": "tophat"}}))
+    rois.write_text(json.dumps([roi]))
+    group = zarr.open_group(str(store), mode="w").create_group("R1")
+    group.attrs.update({"roi_name": "R1", "bbox_fullres": roi["bbox_fullres"]})
+    group.create_dataset("CD68", shape=(100, 100))
+    manifest.write_text(json.dumps({"correction_config_path": str(config),
+                                    "roi_config_path": str(rois),
+                                    "corrected_zarr_path": str(store)}))
+    payload.update(rois=[roi], corrected_zarr_path=str(store),
+                   step0_manifest_path=str(manifest))
+    window._on_step0_complete(payload)
     window._go_to_step1()
     assert window._stack.currentIndex() == 1
     window._go_to_step0()

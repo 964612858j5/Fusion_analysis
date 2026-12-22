@@ -302,6 +302,7 @@ def test_a_rebuilt_mount_gets_the_settings_again(app, tmp_path, monkeypatch):
     from block01.ui import step1_viewer_mount as mount_module
     rdir, _ = _project(tmp_path)
     w = sv.ds._window(app, tmp_path)
+    sv._complete_step0_record(w, tmp_path, [{"name": "ROI_1", "bbox_fullres": list(vm.ROI)}])
     w.loader.filepath = "/x/c4.ome.tif"
     w._corrected_decisions = {}
     w._corrected_zarr_path = "/tmp/c4-none.zarr"

@@ -50,6 +50,8 @@ def _no_modal_dialogs(monkeypatch):
 
 def _window(app, tmp_path):
     w = ds._window(app, tmp_path)
+    from test_step3_viewer import _complete_step0_record
+    _complete_step0_record(w, tmp_path)
     saves = []
     w._schedule_step1_session_save = lambda: saves.append(1)
     return w, saves

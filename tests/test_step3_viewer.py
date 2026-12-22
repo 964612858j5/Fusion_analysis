@@ -50,6 +50,29 @@ def _no_modal_dialogs(monkeypatch):
                             staticmethod(lambda *a, **k: None))
 
 
+def _complete_step0_record(w, tmp_path, rois=None):
+    """Complete the synthetic original-channel handoff used by window rigs."""
+    import json
+    import zarr
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "step0_roi_result.json"
+    if w.step0_output.get("step0_manifest_path"):
+        candidate = w.step0_output["step0_manifest_path"]
+        if os.path.isfile(candidate):
+            path = __import__("pathlib").Path(candidate)
+    manifest = json.loads(path.read_text()) if path.exists() else {}
+    config = tmp_path / "fixture_correction_config.json"
+    roi_path = tmp_path / "fixture_roi_config.json"
+    store = tmp_path / "fixture_corrected.zarr"
+    config.write_text(json.dumps({"channel_decisions": {}}))
+    roi_path.write_text(json.dumps(rois or []))
+    zarr.open_group(str(store), mode="a")
+    manifest.update(correction_config_path=str(config), roi_config_path=str(roi_path),
+                    corrected_zarr_path=str(store))
+    path.write_text(json.dumps(manifest))
+    w.step0_output["step0_manifest_path"] = str(path)
+
+
 # ── Step3's navigator: ROIs frozen, patches edited and synced (block S5) ──
 
 def _settle(w):
@@ -109,6 +132,7 @@ def _rig(app, tmp_path, monkeypatch):
     """A real window whose mounts open the synthetic pyramid (CPU path)."""
     from block01.ui import step1_viewer_mount as mount_module
     w = ds._window(app, tmp_path)
+    _complete_step0_record(w, tmp_path, [{"name": "ROI_1", "bbox_fullres": list(vm.ROI)}])
     w.loader.filepath = "/x/c4.ome.tif"
     w._corrected_decisions = {}
     w._corrected_zarr_path = "/tmp/c4-none.zarr"

@@ -17,6 +17,8 @@ def test_coming_back_to_regions_starts_on_select_click(app, monkeypatch, tmp_pat
     monkeypatch.setattr(QtWidgets.QMessageBox, "information", staticmethod(lambda *a, **k: None))
     monkeypatch.setattr(QtWidgets.QMessageBox, "warning", staticmethod(lambda *a, **k: None))
     rig = _window(app, monkeypatch, tmp_path)
+    from test_step3_viewer import _complete_step0_record
+    _complete_step0_record(rig.w, tmp_path)
     ws = tmp_path / 'project' / 'rois' / 'full'
     ws.mkdir(parents=True)
     (ws / 'roi_manifest.json').write_text('{}')

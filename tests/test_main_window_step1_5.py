@@ -98,7 +98,9 @@ def test_step0_label_is_setup_and_preprocessing(window):
 
 
 # ── 4. Direct navigation to Step1-4 does not crash ───────────────────────────
-def test_direct_navigation_steps_1_to_4_do_not_crash(window):
+def test_direct_navigation_steps_1_to_4_do_not_crash(window, tmp_path):
+    from test_step3_viewer import _complete_step0_record
+    _complete_step0_record(window, tmp_path)
     # Direct navigation is valid once an explicit ready context has been
     # prepared.  The unready case is covered by the handoff contract suite;
     # this test must not depend on module-test ordering to obtain readiness.

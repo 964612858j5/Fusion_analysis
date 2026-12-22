@@ -473,6 +473,9 @@ def test_outside_status_not_said_for_own_roi(app, tmp_path):
         window._step3_results.set_rows([RowInfo(entry.key, str(run_dir), "R2")], entry.key)
         window._step3_roi_bbox = tuple(rois[0]["bbox_fullres"])
         assert window._step3_row_statuses()[entry.key] == ("", False)
+        window._disabled_region_ids = {window._roi_id(rois[1])}
+        assert window._step3_row_statuses()[entry.key] == ("Hidden — still included in Step4", False)
+        assert window._step3_results._rows[entry.key].btn_use.toolTip() == "Step4 quantifies all ROIs of this run."
     finally:
         window.close()
 

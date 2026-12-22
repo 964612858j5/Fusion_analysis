@@ -3198,6 +3198,8 @@ class MainWindow(QMainWindow):
                         text, warn = f"Zoomed out, masks cannot be shown: {here[0]}", True
             if not text and entry is not None and own is None and not step3_masks.inside(entry.bbox, roi_bbox):
                 text = "Part of this result lies outside the current ROI; it is not shown there"
+            if not text and own is not None and self._roi_id(own) in self._disabled_region_ids:
+                text = "Hidden — still included in Step4"
             out[key] = (text, warn)
             win.set_row_status(key, text, warn)
         return out

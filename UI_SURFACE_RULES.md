@@ -315,7 +315,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   hint says `Not loaded: …` and why). Each row, as Step1's Results rows: its
   title (the run's display name `MM-DD HH:MM · <summary>`, or `method ·
   date time` when it has none) and upstream tag, a red `×` where the run may
-  be deleted, `Use` (THE record Step4 quantifies and the TMA cores follow;
+  be deleted, `Use` (the run Step4 quantifies, all its ROIs, and the TMA cores follow;
   the `In use` row has Step1's green frame; `Use` ticks nothing), a `Cells`
   and a `Nuclei` tick (greyed when the record has no such mask), each
   followed by a swatch opening that mask's panel -- 7 preset colours and

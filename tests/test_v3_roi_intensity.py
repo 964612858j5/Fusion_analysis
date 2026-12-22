@@ -120,7 +120,7 @@ def test_two_roi_controls_use_local_pixels_and_keep_edits(tmp_path, monkeypatch)
         wb = page._cond_workbench
         wb.set_active_channel("CD3")
         app.processEvents()
-        assert wb._histogram._data_range == pytest.approx((10, 118))
+        assert wb._histogram._data_range == pytest.approx((10, 408))
         expected_auto = compute_qupath_auto_minmax(wb._raw["CD3"], saturation=wb._auto_saturation, exclude_zero=False)
         wb._btn_auto.click()
         assert (wb._sp_min.value(), wb._sp_max.value()) == pytest.approx(expected_auto, abs=0.05)
@@ -132,10 +132,10 @@ def test_two_roi_controls_use_local_pixels_and_keep_edits(tmp_path, monkeypatch)
         wb._sp_gamma.setValue(1.4)
         page._roi_strip.buttons[1].click()
         app.processEvents()
-        assert wb._histogram._data_range == pytest.approx((300, 408))
+        assert wb._histogram._data_range == pytest.approx((10, 408))
         assert (wb._sp_min.value(), wb._sp_max.value(), wb._sp_gamma.value()) == pytest.approx((20, 110, 1.4))
         wb._btn_auto.click()
-        assert wb._sp_min.value() >= 300
+        assert (wb._sp_min.value(), wb._sp_max.value()) == pytest.approx(expected_auto, abs=0.05)
         wb._btn_reset.click()
         assert wb._sp_min.value() == pytest.approx(seed_display_range(image)[0], abs=0.05)
         assert wb._sp_max.value() == pytest.approx(seed_display_range(image)[1], abs=0.05)
@@ -570,10 +570,10 @@ def test_switch_to_unsampled_roi_then_apply_and_save_reports_missing_pixels(tmp_
         wb._sp_max.setValue(100)
         wb._sp_min.setValue(10)
         page._roi_strip.buttons[1].click()
-        assert wb._raw.get("CD3") is None
+        assert wb._raw.get("CD3") is not None
         from block01.core.display_mapping import seed_display_range
         assert page.display.state.mapping("CD3") == pytest.approx((10, 100, 1.0))
-        assert not wb._btn_auto.isEnabled()
+        assert wb._btn_auto.isEnabled()
         page._roi_strip.buttons[0].click()
         assert page._persist_step0_remap_config()
         assert not warnings
@@ -683,7 +683,7 @@ def test_unadjusted_roi_windows_share_slide_seed_and_closed_keeps_display(tmp_pa
         first_pixels = wb._raw["CD3"].copy()
         first = {ch: w._display.state.mapping(ch, nucleus=(ch == "DAPI")) for ch in ("DAPI", "CD3")}
         page._roi_strip.buttons[1].click()
-        assert not np.array_equal(first_pixels, wb._raw["CD3"])
+        assert np.array_equal(first_pixels, wb._raw["CD3"])
         assert {ch: w._display.state.mapping(ch, nucleus=(ch == "DAPI")) for ch in first} == first
         assert first["CD3"] == pytest.approx((*seed_display_range(image), 1))
         wb._sp_min.setValue(100)

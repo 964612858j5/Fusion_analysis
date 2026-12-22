@@ -4351,9 +4351,11 @@ class Step0Page(QWidget):
         key = self.intensity_roi_key() if roi_override is ... else ("full_wsi" if roi_override is None else "roi")
         if key == "full_wsi":
             return arr
-        roi = getattr(self, "_intensity_roi", None) if roi_override is ... else roi_override
-        if roi is None:
+        rois = getattr(self, "_intensity_roi", None) if roi_override is ... else roi_override
+        if rois is None:
             return None
+        if isinstance(rois, dict):
+            rois = [rois]
         a = np.asarray(arr)
         if a.ndim != 2 or not a.size:
             return None
@@ -4361,46 +4363,50 @@ class Step0Page(QWidget):
         if not shape or len(shape) < 2:
             return None
         h, w = shape[-2:]
-        poly = roi.get("polygon_fullres") or []
-        if not poly:
-            box = roi.get("bbox_fullres") or []
-            if len(box) != 4:
-                return None
-            y0, y1, x0, x1 = box
-            poly = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]]
-        scaled = [[x * a.shape[1] / w, y * a.shape[0] / h] for x, y in poly]
-        # Test every sample centre in the scaled bounding rectangle. Rasterizing
-        # truncated polygon vertices first can omit centres near diagonal edges.
-        xlo = max(0, int(np.floor(min(x for x, _ in scaled))))
-        xhi = min(a.shape[1], int(np.ceil(max(x for x, _ in scaled))))
-        ylo = max(0, int(np.floor(min(y for _, y in scaled))))
-        yhi = min(a.shape[0], int(np.ceil(max(y for _, y in scaled))))
-        yy, xx = np.mgrid[ylo:yhi, xlo:xhi].reshape(2, -1)
-        px, py = xx + 0.5, yy + 0.5
-        inside = np.zeros(len(xx), dtype=bool)
-        boundary = np.zeros(len(xx), dtype=bool)
-        for (x0, y0), (x1, y1) in zip(scaled, scaled[1:] + scaled[:1]):
-            cross = (px - x0) * (y1 - y0) - (py - y0) * (x1 - x0)
-            boundary |= (np.isclose(cross, 0, atol=1e-10) &
-                         (px >= min(x0, x1)) & (px <= max(x0, x1)) &
-                         (py >= min(y0, y1)) & (py <= max(y0, y1)))
-            if y0 != y1:
-                inside ^= ((y0 > py) != (y1 > py)) & (px < (x1 - x0) * (py - y0) / (y1 - y0) + x0)
-        samples = a[yy[inside & ~boundary], xx[inside & ~boundary]]
+        mask = np.zeros(a.shape, dtype=bool)
+        for roi in rois:
+            poly = roi.get("polygon_fullres") or []
+            if not poly:
+                box = roi.get("bbox_fullres") or []
+                if len(box) != 4:
+                    continue
+                y0, y1, x0, x1 = box
+                poly = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]]
+            scaled = [[x * a.shape[1] / w, y * a.shape[0] / h] for x, y in poly]
+            # Test every sample centre in the scaled bounding rectangle. Rasterizing
+            # truncated polygon vertices first can omit centres near diagonal edges.
+            xlo = max(0, int(np.floor(min(x for x, _ in scaled))))
+            xhi = min(a.shape[1], int(np.ceil(max(x for x, _ in scaled))))
+            ylo = max(0, int(np.floor(min(y for _, y in scaled))))
+            yhi = min(a.shape[0], int(np.ceil(max(y for _, y in scaled))))
+            yy, xx = np.mgrid[ylo:yhi, xlo:xhi].reshape(2, -1)
+            px, py = xx + 0.5, yy + 0.5
+            inside = np.zeros(len(xx), dtype=bool)
+            boundary = np.zeros(len(xx), dtype=bool)
+            for (x0, y0), (x1, y1) in zip(scaled, scaled[1:] + scaled[:1]):
+                cross = (px - x0) * (y1 - y0) - (py - y0) * (x1 - x0)
+                boundary |= (np.isclose(cross, 0, atol=1e-10) &
+                             (px >= min(x0, x1)) & (px <= max(x0, x1)) &
+                             (py >= min(y0, y1)) & (py <= max(y0, y1)))
+                if y0 != y1:
+                    inside ^= ((y0 > py) != (y1 > py)) & (px < (x1 - x0) * (py - y0) / (y1 - y0) + x0)
+            mask[yy[inside & ~boundary], xx[inside & ~boundary]] = True
+        samples = a[mask]
         return samples.reshape(1, -1) if samples.size else None
 
-    def set_intensity_roi(self, key, roi=None, index=None):
+    def set_intensity_roi(self, key, roi=None, index=None, rois=None):
+        import copy
+        source = rois if rois is not None else ([roi] if roi is not None else [])
+        regions = copy.deepcopy([{k: r[k] for k in ("polygon_fullres", "bbox_fullres") if k in r}
+                                 for r in source])
+        changed = getattr(self, "_intensity_roi", None) != regions
         old = getattr(self, "_intensity_roi_id", "full_wsi")
-        if old != key:
-            self._intensity_roi_id = key
-            self._intensity_roi = roi
-            wb = getattr(self, "_cond_workbench", None)
-            if wb is not None:
-                for name in list(wb._raw):
-                    wb._raw[name] = None
-                wb._raw_range.clear()
-        else:
-            self._intensity_roi_id, self._intensity_roi = key, roi
+        self._intensity_roi_id, self._intensity_roi = key, regions
+        wb = getattr(self, "_cond_workbench", None)
+        if (changed or (key is None and old is not None)) and wb is not None:
+            for name in list(wb._raw):
+                wb._raw[name] = None
+            wb._raw_range.clear()
         title = "Intensity" if key == "full_wsi" else "Intensity — Shared"
         wb = getattr(self, "_cond_workbench", None)
         panel = getattr(wb, "_inspector", None)
@@ -4412,8 +4418,8 @@ class Step0Page(QWidget):
         if win is not None:
             win.setWindowTitle(title)
         self._intensity_title = title
-        if old != key:
-            if key == "full_wsi" and wb is not None and wb.active_channel() in wb._params:
+        if changed or (old is None) != (key is None):
+            if key == "full_wsi" and wb is not None and not wb._inspector_offscreen() and wb.active_channel() in wb._params:
                 wb._ensure_loaded(wb.active_channel())
                 wb._load_params_into_controls(wb.active_channel())
                 self._update_roi_sample_hint()
@@ -4460,10 +4466,10 @@ class Step0Page(QWidget):
             wb._btn_reset.setToolTip("")
             wb._active_lbl.setToolTip("")
             return
-        wb._roi_samples_hint.setText("No overview pixels inside this ROI yet.")
+        wb._roi_samples_hint.setText("No overview pixels inside the ROIs yet.")
         arr = wb._raw.get(wb.active_channel())
         available = arr is not None and np.asarray(arr).size > 0
-        hint = "" if available else "No overview pixels inside this ROI yet."
+        hint = "" if available else "No overview pixels inside the ROIs yet."
         wb._btn_auto.setEnabled(bool(available))
         wb._btn_reset.setEnabled(self._slide_lowres_array(wb.active_channel(), blocking=False, resident_only=True) is not None)
         wb._btn_auto.setToolTip(hint)
@@ -4476,6 +4482,9 @@ class Step0Page(QWidget):
         if wb is None:
             return
         if self.intensity_roi_key() == "full_wsi":
+            name = wb.active_channel()
+            if name in wb._params and not wb._inspector_offscreen() and wb._raw.get(name) is None:
+                self.wake_intensity_pixels(name)
             self._update_roi_sample_hint()
             return
         name = wb.active_channel()
@@ -4606,7 +4615,7 @@ class Step0Page(QWidget):
         until something else happened to activate it again.
 
         Late arrivals are sampled only for the visible inspector's active
-        channel, using the ROI current at the time of arrival.
+        channel, using the ROI set at the time of arrival.
         """
         wb = getattr(self, "_cond_workbench", None)
         key = self.intensity_roi_key()

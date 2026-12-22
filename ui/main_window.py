@@ -8513,7 +8513,7 @@ class MainWindow(QMainWindow):
         self._step0_active_roi_id = current
         roi = rois[ids.index(current)] if current in ids else None
         key = current if rois else "full_wsi"
-        page.set_intensity_roi(key, roi, ids.index(current) if roi is not None else None)
+        page.set_intensity_roi(key, roi, ids.index(current) if roi is not None else None, rois=rois)
         page._roi_strip.rebuild(rois, [rid not in self._disabled_region_ids for rid in ids],
                                 ids.index(current) if current in ids else -1)
         QTimer.singleShot(0, page._fit_patch_buttons)

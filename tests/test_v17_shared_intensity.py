@@ -38,7 +38,7 @@ def test_three_rois_share_edits_auto_reset_and_dots(tmp_path, monkeypatch):
             page._roi_strip.buttons[i].click()
             assert (wb._sp_min.value(), wb._sp_max.value(), wb._sp_gamma.value()) == pytest.approx((20, 110, 1.4))
             assert row.state_slot.property("state") == "unsaved"
-        expected = compute_qupath_auto_minmax(image[:10, 40:50], saturation=wb._auto_saturation, exclude_zero=False)
+        expected = compute_qupath_auto_minmax(np.concatenate([image[:10, x:x + 10].ravel() for x in (0, 20, 40)]), saturation=wb._auto_saturation, exclude_zero=False)
         wb._btn_auto.click()
         assert (wb._sp_min.value(), wb._sp_max.value()) == pytest.approx(expected, abs=0.05)
         auto = (wb._sp_min.value(), wb._sp_max.value(), wb._sp_gamma.value())

@@ -537,9 +537,9 @@ def test_open_intensity_samples_only_inspected_channel(app, intensity_case):
     assert wb.active_channel() == 'CD3'
     calls.clear()
     page._roi_strip.buttons[1].click()
-    assert calls and all(a is image for _, a in calls)
+    assert not calls
     assert wb._raw['DAPI'] is None
-    assert wb._histogram._data_range == pytest.approx((300, 408))
+    assert wb._histogram._data_range == pytest.approx((10, 408))
     calls.clear()
     page.wake_intensity_pixels('DAPI')
     assert not calls
@@ -557,7 +557,7 @@ def test_reopen_and_late_overview_use_latest_roi(app, intensity_case, monkeypatc
     assert not calls
     w._display.show_intensity('CD3')
     app.processEvents()
-    assert wb._histogram._data_range == pytest.approx((300, 408))
+    assert wb._histogram._data_range == pytest.approx((10, 408))
     original_lowres = page._slide_lowres_array
     pending = [True]
     def delayed(channel, **kwargs):
@@ -568,11 +568,11 @@ def test_reopen_and_late_overview_use_latest_roi(app, intensity_case, monkeypatc
     monkeypatch.setattr(page.display, 'ensure_lowres', lambda channels: None)
     page._roi_strip.buttons[0].click()
     page._roi_strip.buttons[1].click()
-    assert wb._raw['CD3'] is None
+    assert wb._raw['CD3'] is not None
     pending[0] = False
     page.install_tissue_lowres('CD3', page.tissue_dataset_token(), image)
     page.wake_intensity_pixels('CD3')
-    assert wb._histogram._data_range == pytest.approx((300, 408))
+    assert wb._histogram._data_range == pytest.approx((10, 408))
     assert calls and all(key == page.intensity_roi_key() for key, _ in calls[-1:])
 
 
@@ -608,7 +608,7 @@ def test_reopen_with_all_rois_hidden_clears_histogram(app, intensity_case):
     w._display.show_intensity('CD3')
     app.processEvents()
     wb = page._cond_workbench
-    assert wb._histogram._data_range == pytest.approx((10, 118))
+    assert wb._histogram._data_range == pytest.approx((10, 408))
     w._display.intensity_window().hide()
     page._roi_strip.buttons[1].click()
     page._roi_strip.visibility_changed.emit(0, False)
@@ -636,7 +636,7 @@ def test_noncurrent_roi_visibility_preserves_histogram_zoom(app, intensity_case)
     app.processEvents()
     assert calls == []
     assert view.viewRange()[0] == pytest.approx(zoom)
-    assert histogram._data_range == pytest.approx((10, 118))
+    assert histogram._data_range == pytest.approx((10, 408))
 
 
 def test_reopen_after_deleting_last_roi_shows_whole_slide(app, intensity_case):
@@ -650,7 +650,7 @@ def test_reopen_after_deleting_last_roi_shows_whole_slide(app, intensity_case):
     w._display.show_intensity('CD3')
     app.processEvents()
     wb = page._cond_workbench
-    assert wb._histogram._data_range == pytest.approx((10, 118))
+    assert wb._histogram._data_range == pytest.approx((10, 408))
     w._display.intensity_window().close()
     navigator = page._ensure_tissue_navigator()
     navigator.show()
@@ -874,3 +874,138 @@ def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario):
         mount.close()
         w.close()
         app.processEvents()
+
+
+def test_union_counts_overlap_once_and_keeps_polygon_rules(app, intensity_case):
+    import numpy as np
+    _, page, image, _ = intensity_case
+    a = {'bbox_fullres': [0, 10, 0, 10]}
+    b = {'bbox_fullres': [0, 10, 5, 15]}
+    first = page._roi_intensity_samples(image, a)
+    second = page._roi_intensity_samples(image, b)
+    union = page._roi_intensity_samples(image, [a, b])
+    assert first.size == second.size == 100
+    assert union.size == 150
+    np.testing.assert_array_equal(union, image[:10, :15].reshape(1, -1))
+
+
+def test_union_auto_focus_and_hidden(app, intensity_case):
+    import numpy as np
+    from block01.core.channel_remap import compute_qupath_auto_minmax
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    wb = page._cond_workbench
+    expected = compute_qupath_auto_minmax(np.concatenate((image[:10, :10].ravel(), image[:10, 20:30].ravel())), saturation=wb._auto_saturation, exclude_zero=False)
+    view = wb._histogram._plot.getPlotItem().getViewBox()
+    view.setXRange(30, 60, padding=0)
+    zoom = view.viewRange()[0]
+    calls.clear()
+    for i in (0, 1):
+        page._roi_strip.buttons[i].click()
+        wb._btn_auto.click()
+        assert (wb._sp_min.value(), wb._sp_max.value()) == pytest.approx(expected, abs=0.05)
+    view.setXRange(30, 60, padding=0)
+    zoom = view.viewRange()[0]
+    page._roi_strip.buttons[0].click()
+    page._roi_strip.visibility_changed.emit(1, False)
+    page._roi_strip.visibility_changed.emit(1, True)
+    assert not calls
+    assert view.viewRange()[0] == pytest.approx(zoom)
+    page._roi_strip.visibility_changed.emit(0, False)
+    page._roi_strip.visibility_changed.emit(1, False)
+    assert not wb._inspector.isEnabled()
+    page._roi_strip.visibility_changed.emit(0, True)
+    assert wb._inspector.isEnabled()
+    wb._btn_auto.click()
+    assert (wb._sp_min.value(), wb._sp_max.value()) == pytest.approx(expected, abs=0.05)
+
+
+@pytest.mark.parametrize('closed', [False, True])
+def test_union_updates_on_region_changes_without_changing_window(app, intensity_case, closed):
+    from test_multiroi_roi_ui import _rois
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    wb = page._cond_workbench
+    wb._sp_min.setValue(20)
+    wb._sp_max.setValue(110)
+    wb._sp_gamma.setValue(1.7)
+    before = page.display.state.mapping('CD3')
+    if closed:
+        w._display.intensity_window().hide()
+    rois = _rois()[:2]
+    for regions, extent in ((rois[:1], (10, 118)), (rois, (10, 408)),
+                            ([rois[0], dict(rois[1], bbox_fullres=[0, 10, 40, 50], polygon_fullres=[[40, 0], [50, 0], [50, 10], [40, 10]])], (10, 900))):
+        calls.clear()
+        page._roi_model.adopt(rois=regions, patches=[], full_wsi_mode=False)
+        w._sync_step0_roi_blocks()
+        assert page.display.state.mapping('CD3') == before
+        assert wb._sp_gamma.value() == pytest.approx(1.7)
+        if closed:
+            assert not calls
+            w._display.show_intensity('CD3')
+            app.processEvents()
+        assert wb._histogram._data_range == pytest.approx(extent)
+        if closed:
+            w._display.intensity_window().hide()
+
+
+def test_roi_metadata_changes_keep_histogram_zoom(app, intensity_case, monkeypatch):
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    view = page._cond_workbench._histogram._plot.getPlotItem().getViewBox()
+    view.setXRange(30, 60, padding=0)
+    zoom = view.viewRange()[0]
+    calls.clear()
+    panel = page.overview
+    panel.full_wsi_mode = False
+    panel.set_rois_and_patches(page._roi_model.rois, [])
+    calls.clear()
+    assert panel.add_patch_rect(2, 8, 2, 8) is not None
+    assert panel._rois[0]['patch_indices'] == [0]
+    from block01.qt.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, 'getText', lambda *args, **kwargs: ('Renamed', True))
+    page._roi_selected_idx = 0
+    page._rename_selected_roi()
+    assert panel._rois[0]['name'] == 'Renamed'
+    assert not calls
+    assert view.viewRange()[0] == pytest.approx(zoom)
+
+
+def test_inplace_polygon_edit_updates_histogram(app, intensity_case):
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    rois = page._roi_model.rois
+    for point in rois[1]['polygon_fullres']:
+        point[0] += 20
+    calls.clear()
+    w._sync_step0_roi_blocks()
+    assert calls
+    assert page._cond_workbench._histogram._data_range == pytest.approx((10, 900))
+
+
+def test_late_pixels_use_latest_union(app, intensity_case, monkeypatch):
+    from test_multiroi_roi_ui import _rois
+    w, page, image, calls = intensity_case
+    w._display.show_intensity('CD3')
+    app.processEvents()
+    wb = page._cond_workbench
+    original = page._slide_lowres_array
+    pending = [True]
+    def delayed(channel, **kwargs):
+        if channel == 'CD3' and pending[0]:
+            return None
+        return original(channel, **kwargs)
+    monkeypatch.setattr(page, '_slide_lowres_array', delayed)
+    monkeypatch.setattr(page.display, 'ensure_lowres', lambda channels: None)
+    page._roi_model.adopt(rois=_rois()[:1], patches=[], full_wsi_mode=False)
+    w._sync_step0_roi_blocks()
+    page._roi_model.adopt(rois=_rois()[:2], patches=[], full_wsi_mode=False)
+    w._sync_step0_roi_blocks()
+    assert wb._raw['CD3'] is None
+    pending[0] = False
+    page.wake_intensity_pixels('CD3')
+    assert wb._histogram._data_range == pytest.approx((10, 408))

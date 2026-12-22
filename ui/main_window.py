@@ -6592,6 +6592,15 @@ class MainWindow(QMainWindow):
         current = self._project_state.active_segmentation_run
         if current is None:
             return "", None
+        from ..core import quant_sources as qs
+        try:
+            run = qs.open_run(current.run_dir)
+            records = run.meta.get("rois")
+            count = len(records) if isinstance(records, list) else len(qs.run_regions(run))
+            if count > 1:
+                return current.run_dir, None
+        except qs.QuantSourceError:
+            pass
         return current.run_dir, (current.region or None)
 
     # (#11) _go_next_step removed — the "Next" button it served is gone; step

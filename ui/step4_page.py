@@ -87,21 +87,40 @@ class Step4Page(QWidget):
     def _load_run(self, roi_name=None):
         """Fill the region list for the run in the field, then resolve."""
         path = self._run_edit.text().strip()
+        loaded = os.path.abspath(path) if path else ""
+        if roi_name is None and loaded and loaded == self.__dict__.get("_loaded_run"):
+            roi_name = self._roi_combo.currentData()     # the same run again: keep the choice
+        self._loaded_run = loaded
         self._roi_combo.blockSignals(True)
         self._roi_combo.clear()
+        self._all_note.hide()
+        self._skipped_lbl.hide()
+        self._skipped_lbl.clear()
         regions = []
+        skipped = []
+        count = 0
         if path:
             try:
-                regions = qs.run_regions(qs.open_run(path))
+                run = qs.open_run(path)
+                regions = qs.run_regions(run)
+                skipped = run.meta.get("skipped_rois") or []
+                records = run.meta.get("rois")
+                count = len(records) if isinstance(records, list) else len(regions)
             except qs.QuantSourceError as exc:
                 self._set_job(None, str(exc))
                 self._roi_combo.blockSignals(False)
                 return
+        self._skipped_lbl.setText("\n".join(
+            f"{r.get('roi_name', '')} was skipped in this run: {r.get('reason', '')}"
+            for r in skipped))
+        self._skipped_lbl.setVisible(bool(skipped))
+        if count > 1:
+            self._roi_combo.addItem(f"All ROIs ({count})", None)
         for name, _bbox in regions:
             self._roi_combo.addItem(name, name)
         if roi_name is not None and self._roi_combo.findData(roi_name) >= 0:
             self._roi_combo.setCurrentIndex(self._roi_combo.findData(roi_name))
-        self._roi_combo.setEnabled(len(regions) > 1)
+        self._roi_combo.setEnabled(count > 1)
         self._roi_combo.blockSignals(False)
         self._resolve()
 
@@ -111,8 +130,17 @@ class Step4Page(QWidget):
             self._set_job(None, "Choose a Step 2 result (its run folder).")
             return
         roi = self._roi_combo.currentData()
+        all_rois = self._roi_combo.currentIndex() >= 0 and roi is None
+        self._all_note.setVisible(all_rois)
+        self._jobs = []
         try:
-            job = qs.resolve_quant_job(path, roi, self._open_slide or None)
+            if all_rois:
+                jobs, _ = qs.resolve_run_jobs(path, self._open_slide or None)
+                self._jobs = [job for _, job in jobs]
+                job = self._jobs[0]
+            else:
+                job = qs.resolve_quant_job(path, roi, self._open_slide or None)
+                self._jobs = [job]
         except qs.QuantSourceError as exc:
             self._set_job(None, str(exc))
             return
@@ -130,7 +158,7 @@ class Step4Page(QWidget):
                                   "is shown here once it has been written"
                                   if in_chain else "")
         if set_output or in_chain:
-            self._out_edit.setText(default_output_dir(job))
+            self._out_edit.setText(default_output_dir(job, all_rois=all_rois))
 
     def _set_job(self, job, reason):
         self._job = job
@@ -145,7 +173,7 @@ class Step4Page(QWidget):
             what = "nuclei (this result has no cell mask)" if job.compartment == qs.NUCLEUS \
                 else "cells"
             self._source_lbl.setText(
-                f"{job.n_objects:,} labelled {what} · {len(job.channels)} channels: "
+                f"{sum(j.n_objects for j in self._jobs):,} labelled {what} · {len(job.channels)} channels: "
                 f"{len(job.channels) - n_corr} raw, {n_corr} from Step 0's correction")
             self._reason_lbl.setText("")
             self._reason_lbl.setVisible(False)
@@ -164,9 +192,11 @@ class Step4Page(QWidget):
         """What the chosen result can give: nucleus / cytoplasm and the
         nuclear summary need a cell run that kept its nuclei (checked by
         default then); a nuclei-only run's primary object is the nucleus."""
-        has_nuc = bool(job is not None and job.has_nuclei)
+        jobs = self.__dict__.get("_jobs", []) if job is not None else []
+        missing = next((j for j in jobs if not j.has_nuclei), None)
+        has_nuc = bool(job is not None and jobs and missing is None)
         nuclei_only = bool(job is not None and job.compartment == qs.NUCLEUS)
-        key = None if job is None else (job.run_dir, job.roi_name, has_nuc, job.compartment)
+        key = None if job is None else (job.run_dir, self._roi_combo.currentData(), has_nuc, job.compartment)
         if key is not None and key == self.__dict__.get("_scope_key"):
             self._update_scope()             # the same result again: keep the user's choice
             return
@@ -187,7 +217,8 @@ class Step4Page(QWidget):
             cb.setChecked(has_nuc)
             cb.setToolTip('' if has_nuc else
                           ('the primary objects are already nuclei' if nuclei_only
-                           else self.NO_NUCLEI))
+                           else (f"{missing.roi_name} — this run has no nuclei beside its cells: nucleus / cytoplasm are not available"
+                                 if len(jobs) > 1 and missing else self.NO_NUCLEI)))
             cb.blockSignals(False)
         self._update_scope()
 
@@ -273,8 +304,8 @@ class Step4Page(QWidget):
         if sd_on and self.__dict__.get("_sd_check") is not None:
             x += '     ·     checking the SpatialData Python…'
         self._prefix_info.setText('Outputs:  ' + '   '.join(files) + '     ·     ' + x)
-        risky = bool(job is not None and job.has_nuclei and job.seam_merge is None
-                     and (regions or 'nuclear_summary' in features))
+        risky = bool((regions or 'nuclear_summary' in features) and any(
+            j.has_nuclei and j.seam_merge is None for j in self.__dict__.get("_jobs", [])))
         self._risk_lbl.setText(
             'Risk: this result was made before Step 2\'s tile-seam fix — a few nuclei on tile '
             'seams may lie partly outside their cell, so the nucleus / cytoplasm values of '
@@ -341,6 +372,17 @@ class Step4Page(QWidget):
         self._roi_combo.currentIndexChanged.connect(lambda _i: self._resolve())
         roi_row.addWidget(self._roi_combo, stretch=1)
         il.addLayout(roi_row)
+        self._all_note = QLabel("All ROIs are included, even when hidden in Step3.")
+        self._all_note.setProperty("ds", "g3_text3")
+        self._all_note.setStyleSheet("font-size:10px;")
+        self._all_note.hide()
+        il.addWidget(self._all_note)
+        self._skipped_lbl = QLabel("")
+        self._skipped_lbl.setProperty("ds", "g3_text3")
+        self._skipped_lbl.setStyleSheet("font-size:10px;")
+        self._skipped_lbl.setWordWrap(True)
+        self._skipped_lbl.hide()
+        il.addWidget(self._skipped_lbl)
         slide_row = QHBoxLayout()
         slide_row.addWidget(QLabel('Slide:'))
         self._slide_lbl = QLabel('—')
@@ -720,7 +762,8 @@ class Step4Page(QWidget):
         self._resolve(set_output=False)     # the files may have changed since
         if self._job is None:
             return
-        out_dir = self._out_edit.text().strip() or default_output_dir(self._job)
+        all_rois = self._roi_combo.currentIndex() >= 0 and self._roi_combo.currentData() is None
+        out_dir = self._out_edit.text().strip() or default_output_dir(self._job, all_rois=all_rois)
 
         stats, regions, features, write_csv = self.scope()
         distribution, markers = self.distribution_scope()
@@ -737,6 +780,7 @@ class Step4Page(QWidget):
                 return
         prefix = self._prefix_edit.text().strip()
         self._worker = FeatureExtractWorker(
+            all_rois    = all_rois,
             run_path    = self._job.run_dir,
             roi_name    = self._job.roi_name,
             output_dir  = out_dir,
@@ -788,7 +832,7 @@ class Step4Page(QWidget):
         return {
             "dataset_gen": int(getattr(win, "_dataset_gen_seen", 0) or 0),
             "run_dir": getattr(job, "run_dir", "") if job is not None else "",
-            "roi_name": getattr(job, "roi_name", "") if job is not None else "",
+            "roi_name": self._roi_combo.currentData() if job is not None else "",
             "open_slide": self._open_slide or "",
         }
 
@@ -855,6 +899,7 @@ class Step4Page(QWidget):
         self._prog_lbl.setText(msg)
 
     def _on_finished(self, out_dir, base_name):
+        count = len(self.__dict__.get("_jobs", [])) if self._roi_combo.currentData() is None else 0
         self._prog_bar.setValue(100)
         self._running = False
         self._freeze(False)
@@ -876,7 +921,7 @@ class Step4Page(QWidget):
         if outside:
             note = (f'\n\nRisk: {outside:,} nucleus pixels lie outside their cell (a result '
                     f'made before Step 2\'s tile-seam fix); re-run Step 2 to remove them.')
-        self._announce('Feature extraction complete',
+        self._announce('Feature extraction complete' + (f' — {count} ROIs' if count > 1 else ''),
                        'Outputs:\n\n' + '\n'.join(f'  {f}' for f in files) +
                        '\n\nThe provenance file says which channels were read raw and which '
                        'from Step 0\'s correction.' + note)

@@ -57,15 +57,16 @@ def test_outputs_and_provenance(tmp_path):
                              write_csv=True)
     header, rows = _rows(res["csv"])
     assert os.path.basename(res["csv"]) == "s1_cell_features.csv"
-    k = 1 + len(qe.MORPHOLOGY_COLUMNS)
-    assert header[:k] == ["cell_id"] + list(qe.MORPHOLOGY_COLUMNS)
+    k = 2 + len(qe.MORPHOLOGY_COLUMNS)
+    assert header[:k] == ["cell_id", "roi_name"] + list(qe.MORPHOLOGY_COLUMNS)
     assert "perimeter" not in header                  # the old union-erosion column
     assert "perimeter_crofton" in header and "circularity" in header   # block S4-3
     assert header[k:] == ["DAPI_mean", "DAPI_max", "CD3_mean", "CD3_max", "CD8_mean",
                            "CD8_max", "PanCK_mean", "PanCK_max"]
     present = sorted(int(v) for v in np.unique(lab) if v)
     assert [int(r[0]) for r in rows] == present
-    assert all("." not in r[1] and "e" not in r[1] for r in rows)   # area as an integer
+    assert all(r[1] == "Full WSI" for r in rows)
+    assert all("." not in r[2] and "e" not in r[2] for r in rows)   # area as an integer
     prov = json.load(open(res["provenance"]))
     assert prov["morphology_version"] == 2
     assert prov["perimeter_definition"] == "8-neighbor label-aware boundary pixel count"

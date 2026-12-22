@@ -176,6 +176,8 @@ def table_element(job):
     import pandas as pd
     from spatialdata.models import TableModel
     adata = ad.read_h5ad(job["h5ad"])
+    if job.get("obs_prefix") is not None:
+        adata.obs_names = [job["obs_prefix"] + str(x) for x in adata.obs_names]
     uns = dict(adata.uns)
     if "X_statistic" in uns:                         # SpatialData: keys unique up to case
         uns["x_statistic"] = uns.pop("X_statistic")
@@ -222,6 +224,52 @@ def main(job_path):
     import spatialdata as sd
     with open(job_path, encoding="utf-8") as f:
         job = json.load(f)
+    if "rois" in job:                            # a job file per ROI: one ROI in memory at a time
+        import zarr
+        sdata = sd.SpatialData()
+        sdata.write(job["out"], overwrite=False)
+        records = []
+        for path in job["rois"]:
+            with open(path, encoding="utf-8") as f:
+                roi = json.load(f)
+            try:
+                levels = {}
+                for entry in [roi["primary"]] + list(roi.get("secondary") or []):
+                    name = entry["name"]
+                    sdata.labels[name], levels[name] = labels_element(roi, entry)
+                    sdata.write_element(name)
+                    del sdata.labels[name]
+                    written = sd.read_zarr(job["out"], selection=("labels",)).labels[name]
+                    if _shape(written) != tuple(zarr.open(entry["path"], mode="r").shape):
+                        raise RuntimeError(f"incorrect label shape: {name}")
+                shape_name = "regions_" + roi["suffix"]
+                shapes, repaired = shapes_element(roi)
+                n_shapes = 0 if shapes is None else len(shapes)
+                if n_shapes:
+                    sdata.shapes[shape_name] = shapes
+                    sdata.write_element(shape_name)
+                    del sdata.shapes[shape_name]
+                    if not os.path.isfile(os.path.join(job["out"], "shapes", shape_name, "shapes.parquet")):
+                        raise RuntimeError(f"missing shapes: {shape_name}")
+                table_name = "table_" + roi["suffix"]
+                table, source = table_element(roi)
+                n_obs = table.n_obs
+                sdata.tables[table_name] = table
+                sdata.write_element(table_name)
+                del sdata.tables[table_name], table
+                rows = zarr.open_group(os.path.join(job["out"], "tables", table_name), mode="r")
+                if rows["obs"][rows["obs"].attrs["_index"]].shape[0] != n_obs:
+                    raise RuntimeError(f"incorrect table rows: {table_name}")
+                records.append({"suffix": roi["suffix"], "labels": levels, "table": table_name,
+                                "shapes": shape_name if n_shapes else None, "n_obs": n_obs,
+                                "shapes_repaired": repaired, "centroids": source})
+            except Exception as exc:             # the message names the ROI
+                exc.roi_name = roi["roi_name"]
+                raise
+            del roi, shapes
+        print(json.dumps({"ok": True, "spatialdata": sd.__version__, "rois": records,
+                          "seconds": round(time.perf_counter() - t0, 2), "peak_rss_mb": round(_rss_mb())}), flush=True)
+        return
     labels, levels = {}, {}
     for entry in [job["primary"]] + list(job.get("secondary") or []):
         labels[entry["name"]], levels[entry["name"]] = labels_element(job, entry)
@@ -263,5 +311,6 @@ if __name__ == "__main__":
     except Exception as exc:                         # noqa: BLE001 -- reported to the worker
         import traceback
         traceback.print_exc(file=sys.stderr)
-        print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), flush=True)
+        print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}",
+                          "roi_name": getattr(exc, "roi_name", "")}), flush=True)
         sys.exit(1)

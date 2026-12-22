@@ -555,63 +555,77 @@ def register_segmentation_run(run_dir, meta):
         return None
 
 
-def register_step4(h5ad_path, job, provenance_record):
+def register_step4(h5ad_path, job, provenance_record, jobs=None, skipped=None):
     """Step4 (`run_extraction`): one `step4_h5ad` after its outputs are
-    replaced into place."""
+    replaced into place. `jobs`: every (roi key, job) of a combined output;
+    `skipped`: the ROIs its segmentation run left out."""
     try:
         project_dir, ws = find_workspace(h5ad_path)
         if project_dir is None:
             print(f"[Provenance] {h5ad_path} is not inside a project workspace; not registered")
             return None
+        several = len(jobs or ()) > 1
         sid = ensure_raw_slide(project_dir, job.slide)
-        y0, y1, x0, x1 = job.bbox
-        scope, flags = _scope(workspace_regions(ws, sid), job.roi_name, [y0, y1, x0, x1])
-        deps, unresolved = [sid], []
+        deps, unresolved, scope, flags, regions_params = [sid], [], [], [], []
         seg = lookup(project_dir, "segmentation_run", location(project_dir, job.run_dir),
                      job.run_id)
         if seg:
             deps.append(seg)
         else:
             unresolved.append({"role": "segmentation_run", "path": job.run_dir})
-        for ch in job.channels:
-            if ch.kind != "corrected":
-                continue
-            aid = corrected_artifact(project_dir, ch.path, ch.array,
-                                     (ch.identity or {}).get("source_identity", ""))
-            if aid:
-                deps.append(aid)
-            else:
-                unresolved.append({"role": "corrected_channel", "channel": ch.name,
-                                   "path": ch.path})
-        regions_params = None
-        reg = provenance_record.get("regions")
-        if isinstance(reg, dict):
-            # F4-4: the Regions Save the run's snapshot froze -- by its place
-            # and frozen content checksum, as the segmentation run records it
-            from .regions import lock as RK
-            _run_project, run_ws = find_workspace(job.run_dir)
-            token = reg.get("save_content_sha256")
-            aid = lookup(project_dir, "regions_layout", location(project_dir, RK.saved_path(run_ws)),
-                         token) if token and run_ws and _run_project and os.path.realpath(_run_project) == os.path.realpath(project_dir) else None
-            if aid:
-                deps.append(aid)
-            else:
-                unresolved.append({"role": "regions_layout", "content_sha256": token})
-            regions_params = {"identity": reg.get("identity"), "selection_mode": reg.get("selection_mode"),
-                              "position_keys": list(reg.get("position_keys") or [])}
-            if "core_uids" in reg:                     # cores found without a map sheet (backlog 11)
-                regions_params["core_uids"] = list(reg["core_uids"] or [])
+        known = workspace_regions(ws, sid)
+        for i, (key, roi_job) in enumerate(jobs if several else [("", job)]):
+            named = {"roi_name": roi_job.roi_name} if several else {}
+            record = (provenance_record.get("rois") or [])[i] if several else provenance_record
+            s, f = _scope(known, roi_job.roi_name, list(roi_job.bbox))
+            if several and is_region_id(key) and key != roi_job.roi_name:
+                s = [key]                          # the id the segmentation run recorded
+            scope += s
+            flags += f
+            for ch in roi_job.channels:
+                if ch.kind != "corrected":
+                    continue
+                aid = corrected_artifact(project_dir, ch.path, ch.array,
+                                         (ch.identity or {}).get("source_identity", ""))
+                if aid:
+                    deps.append(aid)
+                else:
+                    unresolved.append({"role": "corrected_channel", "channel": ch.name,
+                                       "path": ch.path, **named})
+            reg = record.get("regions")
+            if isinstance(reg, dict):
+                # F4-4: the Regions Save the run's snapshot froze -- by its place
+                # and frozen content checksum, as the segmentation run records it
+                from .regions import lock as RK
+                _run_project, run_ws = find_workspace(roi_job.run_dir)
+                token = reg.get("save_content_sha256")
+                aid = lookup(project_dir, "regions_layout", location(project_dir, RK.saved_path(run_ws)),
+                             token) if token and run_ws and _run_project and os.path.realpath(_run_project) == os.path.realpath(project_dir) else None
+                if aid:
+                    deps.append(aid)
+                else:
+                    unresolved.append({"role": "regions_layout", "content_sha256": token, **named})
+                params = {**named, "identity": reg.get("identity"), "selection_mode": reg.get("selection_mode"),
+                          "position_keys": list(reg.get("position_keys") or [])}
+                if "core_uids" in reg:                 # cores found without a map sheet (backlog 11)
+                    params["core_uids"] = list(reg["core_uids"] or [])
+                regions_params.append(params)
+        if several:                                    # what the ROIs share, once
+            deps, scope, flags = (list(dict.fromkeys(v)) for v in (deps, scope, flags))
+        roi_params = ({"roi_names": [j.roi_name for _, j in jobs],
+                       "skipped_rois": [{k: r.get(k) for k in ("roi_name", "region_id", "reason")}
+                                        for r in skipped or []]} if several else {"roi_name": job.roi_name})
         outputs = provenance_record.get("outputs") or {}
         return safe_register(
             project_dir, "step4_h5ad", location(project_dir, h5ad_path),
             provenance_record.get("created_at", ""), depends_on=deps, operates_on=scope,
             flags=flags, unresolved_inputs=unresolved, workspace_id=os.path.basename(ws),
             slide_id=sid,
-            parameters={"segmentation_run_id": job.run_id, "roi_name": job.roi_name,
+            parameters={"segmentation_run_id": job.run_id, **roi_params,
                         "statistics": provenance_record.get("statistics"),
                         "schema": provenance_record.get("schema"),
                         "schema_version": provenance_record.get("schema_version"),
-                        **({"regions": regions_params} if regions_params else {}),
+                        **({"regions": regions_params if several else regions_params[0]} if regions_params else {}),
                         "files": {"h5ad": outputs.get("h5ad"), "csv": outputs.get("csv"),
                                   "provenance": os.path.basename(h5ad_path)[:-5]
                                   + "_provenance.json"}},

@@ -245,7 +245,10 @@ def test_measurement_exclusions_empty_every_expression_matrix_and_nothing_else(t
                 else:
                     assert (np.isnan(da[m].iloc[r]) and np.isnan(db[m].iloc[r])) or da[m].iloc[r] == db[m].iloc[r]
     for c in b.obs.columns:                                     # morphology and nuclear summary untouched
-        assert np.array_equal(a.obs[c].to_numpy(), b.obs[c].to_numpy(), equal_nan=True), c
+        if c == "roi_name":
+            assert list(a.obs[c]) == list(b.obs[c])
+        else:
+            assert np.array_equal(a.obs[c].to_numpy(), b.obs[c].to_numpy(), equal_nan=True), c
     hdr, rows = _csv(res["csv"])
     checked = set()
     for row in rows:                       # every column of a removed channel: compartments, distribution

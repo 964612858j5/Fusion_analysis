@@ -98,10 +98,10 @@ def test_two_regions_are_listed_and_the_output_follows_the_choice(tmp_path):
     p = build_project(tmp_path, rois=[("ROI 1", [0, 60, 0, 70]), ("ROI 2", [70, 150, 80, 170])])
     page = _page()
     page.set_run(p["run_dir"], "ROI 2", open_slide=p["slide"])
-    assert [page._roi_combo.itemText(i) for i in range(2)] == ["ROI 1", "ROI 2"]
+    assert [page._roi_combo.itemText(i) for i in range(3)] == ["All ROIs (2)", "ROI 1", "ROI 2"]
     assert page._roi_combo.isEnabled()
     assert page._out_edit.text().endswith(os.path.join(NEW_QUANT_RUN, "ROI_2"))
-    page._roi_combo.setCurrentIndex(0)
+    page._roi_combo.setCurrentIndex(1)
     assert page._job.roi_name == "ROI 1"
     assert page._out_edit.text().endswith("ROI_1")
 

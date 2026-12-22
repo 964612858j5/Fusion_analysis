@@ -421,6 +421,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   and none for a Step1 result from before block A0.5 (recorded only).
 * **Step4's page** (block S4-1, user ruling 2026-09-27) -- one column (the
   page frame's wide slot, block A1b S4).
+  For a multi-ROI run, `Region:` defaults to `All ROIs (N)`, including hidden ROIs, with the inclusion note and any skipped ROI reasons. Individual ROIs remain selectable. The source count sums the selected ROIs; nuclear options require nuclei in every selected ROI.
   `Input Files`: `Run:` (a Step2 run folder + Browse) and `Region:` (the
   run's regions; disabled when it has one), both handed over from Step3's
   `Use` record when Step4 opens; `Slide:` read-only (the run's own slide -- there
@@ -529,7 +530,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   Save as is offered only in Step0 and retains the existing new-workspace
   and Step0 recalculation behavior.
 * **Step4 while it computes** (block A6 G4) -- every control of the page is
-  disabled except `⏹ Stop`, and each gets its own state back afterwards.
+  disabled except `⏹ Stop`, and each gets its own state back afterwards. Combined runs report ROI progress and the completion title includes the ROI count.
   The Batch dialog's Close during a run stops the current sample, waits for
   it (`Stopping…`), then closes.
 * **Step2's old-run line** (block A6, user ruling 2026-10-02) -- under

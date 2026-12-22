@@ -231,8 +231,8 @@ def test_step4_lists_and_resolves_completed_regions(app, tmp_path):
     page = Step4Page()
     try:
         page.set_run(project['run_dir'], open_slide=project['slide'])
-        assert [page._roi_combo.itemText(i) for i in range(page._roi_combo.count())] == ['A', 'B', 'C']
-        for i, (name, _) in enumerate(regions):
+        assert [page._roi_combo.itemText(i) for i in range(page._roi_combo.count())] == ['All ROIs (3)', 'A', 'B', 'C']
+        for i, (name, _) in enumerate(regions, 1):
             page._roi_combo.setCurrentIndex(i)
             assert page._job.roi_name == name
     finally:

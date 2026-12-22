@@ -362,6 +362,47 @@ def resolve_quant_job(run_or_path, roi_name=None, open_slide=None):
                            "decisions": decisions})
 
 
+def resolve_run_jobs(run_or_path, open_slide=None):
+    """Resolve every recorded ROI and check the shared quantification inputs."""
+    run = run_or_path if isinstance(run_or_path, step3_masks.Run) else open_run(run_or_path)
+    readable = run_regions(run)
+    records = run.meta.get("rois")
+    if not isinstance(records, list):
+        records = [{"roi_name": name} for name, _ in readable]
+    skipped = run.meta.get("skipped_rois") or []
+    names, keys, jobs = set(), set(), []
+    skipped_names = {r.get("roi_name") for r in skipped}
+    skipped_keys = {r.get("region_id") for r in skipped if r.get("region_id")}
+    for rec in records:
+        name = str(rec.get("roi_name") or "(unnamed ROI)") if isinstance(rec, dict) else "(unnamed ROI)"
+        key = rec.get("region_id") or name if isinstance(rec, dict) else name
+        if name in names or key in keys:
+            raise QuantSourceError(f"{name} — duplicate ROI name or key")
+        if name in skipped_names or key in skipped_keys:
+            raise QuantSourceError(f"{name} — ROI is also skipped")
+        names.add(name)
+        keys.add(key)
+        if name not in [n for n, _ in readable]:
+            raise QuantSourceError(f"{name} — region is unreadable")
+        try:
+            job = resolve_quant_job(run, name, open_slide)
+        except QuantSourceError as exc:
+            raise QuantSourceError(f"{name} — {exc}") from exc
+        if jobs:
+            first = jobs[0][1]
+            if job.compartment != first.compartment:
+                raise QuantSourceError(f"{name} — different primary compartment")
+            signature = lambda j: [(c.name, c.index, c.decision, c.kind,
+                                    c.identity.get("correction_method"),
+                                    c.identity.get("correction_param_value")) for c in j.channels]
+            if signature(job) != signature(first) or job.step0.get("decisions") != first.step0.get("decisions"):
+                raise QuantSourceError(f"{name} — different channels or correction decisions")
+        jobs.append((key, job))
+    if not jobs:
+        raise QuantSourceError("(run) — no ROI")
+    return jobs, skipped
+
+
 def _corrected_source(name, index, decision, cfg, container, offset, gshape, shape,
                       slide_shape, zpath):
     def refuse(why):

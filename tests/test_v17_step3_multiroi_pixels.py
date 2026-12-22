@@ -139,7 +139,10 @@ def test_black_style_is_restored():
     window.loader = SimpleNamespace(filepath="slide")
     window._step3_whole_slide = lambda: mount
     window._step3_mount = mount
+    refreshed = []
+    window._step3_refresh_masks = lambda: refreshed.append(1)
     assert MainWindow._step3_follow_step(window, 3)
+    assert refreshed == [1]                       # Results are listed with every ROI Hidden
     window._disabled_region_ids.clear()
     window._step3_mount_refused_for = "slide"
     # Restoration occurs before any normal viewer work.
@@ -276,9 +279,10 @@ def _polygon(bbox, kind, number):
         return [[x0,y0], [x1,y0], [x1,y1], [(x0+x1)//2,(y0+y1)//2], [x0,y1]]
     return [[x0,y0], [x1,y0], [x1,y1], [x0,y1]]
 
-def _run_viewer(root, store, rois, index, mode, out):
+def _run_viewer(root, store, rois, index, mode, out, **options):
     config = {"slide": str(root / "slide.ome.tif"), "store": store, "rois": rois,
               "index": index, "mode": mode, "out": str(out)}
+    config.update(options)
     proc = subprocess.run([sys.executable, str(__file__), json.dumps(config)],
                           capture_output=True, text=True, timeout=200, env=dict(os.environ))
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-4000:]
@@ -431,6 +435,93 @@ def test_refused_polygon_pixels(multiroi_project, tmp_path):
     assert count
 
 
+
+def _mask_project(project, tmp_path, kind):
+    import zarr
+    root, group, store = project
+    import r2_synth_project as synth
+    rois, paths = [], []
+    for i, bbox in enumerate(_CASES[kind]):
+        name = f"ROI_{i+1}"
+        rois.append({"name": name, "bbox": bbox, "polygon": _polygon(bbox, kind, i)})
+        g = group.require_group(name)
+        g.attrs.update({"roi_name": name, "bbox_fullres": list(bbox)})
+        if "b" in g:
+            del g["b"]
+        shape = (bbox[1]-bbox[0], bbox[3]-bbox[2])
+        a = g.create_dataset("b", shape=shape, chunks=(128, 128), dtype="f4")
+        a[:] = np.random.default_rng(100+i).integers(0, 256, shape).astype("f4")
+        attrs = synth.product_attrs("b", bbox, shape, f"mask-{kind}-{i}")
+        attrs["roi_name"] = name
+        a.attrs.update(attrs)
+        path = str(tmp_path / f"mask{i}.zarr")
+        mask = zarr.open(path, mode="w", shape=shape, chunks=(256, 256), dtype="u4")
+        yy, xx = np.indices(shape, sparse=True)
+        mask[:] = (1 + i * 100000 + (yy // 24) * ((shape[1]+23)//24) + xx // 24).astype("u4")
+        paths.append(path)
+    return root, store, rois, paths
+
+
+def _compare_mask_views(project, tmp_path, kind, memory=False):
+    root, store, rois, paths = _mask_project(project, tmp_path, kind)
+    singles = [_run_viewer(root, store, rois, i, "overlay", tmp_path / f"single-mask{i}.npz",
+                           masks=paths, memory=memory) for i in range(2)]
+    baseline = _run_viewer(root, store, rois, -1, "overlay", tmp_path / "baseline.npz")
+    both = _run_viewer(root, store, rois, -1, "overlay", tmp_path / "both-mask.npz",
+                       masks=paths, memory=memory, repeat=True)
+    changed = [0, 0]
+    visible = [0, 0]
+    for camera in range(7):
+        a, b = [v[f"case{camera}"] for v in singles]
+        combined, plain = both[f"case{camera}"], baseline[f"case{camera}"]
+        clips = [a[..., 3] != 0, b[..., 3] != 0]
+        for i, (single, clip) in enumerate(zip((a, b), clips)):
+            visible[i] += bool(clip.any())
+            assert np.array_equal(combined[clip], single[clip]), (kind, camera, i)
+            changed[i] += int(np.any(single[clip] != plain[clip], axis=-1).sum())
+        assert np.all(combined[~(clips[0] | clips[1])] == 0)
+    assert all(n >= 3 for n in visible)
+    assert all(n >= 1000 for n in changed), changed
+    assert np.array_equal(both["repeat"], both["case0"])
+    if memory:
+        assert bool(both["l1_reason"])
+        assert all(bool(v["l1_reason"]) for v in singles)
+
+
+@_GPU
+@pytest.mark.parametrize("kind", ["overlapping_bbox", "distant"])
+def test_masks_are_clipped_to_their_roi(multiroi_project, tmp_path, kind):
+    _compare_mask_views(multiroi_project, tmp_path, kind)
+
+
+@_GPU
+def test_hidden_roi_has_no_mask_pixels(multiroi_project, tmp_path):
+    root, store, rois, paths = _mask_project(multiroi_project, tmp_path, "distant")
+    # both ROIs with their masks first, then ROI 2 is hidden
+    shown = _run_viewer(root, store, rois, -1, "overlay", tmp_path / "shown.npz", masks=paths,
+                        hide_second=True)
+    single = _run_viewer(root, store, rois, 0, "overlay", tmp_path / "single.npz", masks=paths)
+    hidden_area = _run_viewer(root, store, rois, 1, "overlay", tmp_path / "hidden.npz")
+    changed = 0
+    plain = _run_viewer(root, store, rois, 0, "overlay", tmp_path / "plain.npz")
+    for camera in range(7):
+        image = shown[f"case{camera}"]
+        clip = hidden_area[f"case{camera}"][..., 3] != 0
+        assert np.all(image[clip] == 0)
+        assert np.array_equal(image, single[f"case{camera}"]), camera
+        changed += int(np.any(image != plain[f"case{camera}"], axis=-1).sum())
+    assert changed >= 1000
+    grouped, first = shown["grouped"], hidden_area["case0"]
+    clip = first[..., 3] != 0
+    assert np.any(grouped[clip] != first[clip], axis=-1).sum() >= 1000      # its masks were there
+
+
+@_GPU
+@pytest.mark.parametrize("kind", ["overlapping_bbox", "distant"])
+def test_python_read_masks_are_clipped_too(multiroi_project, tmp_path, kind):
+    _compare_mask_views(multiroi_project, tmp_path, kind, memory=True)
+
+
 if __name__ == "__main__":
     cfg = json.loads(sys.argv[1])
     sys.path.insert(0, str(_ROOT / "scripts"))
@@ -439,13 +530,16 @@ if __name__ == "__main__":
     def _busy(rig):
         r = rig.mount.gpu_layer.last_report or {}
         st = rig.mount.gpu_binding.stats()
+        labels = rig.mount.label_binding
+        label_stats = labels.stats() if cfg.get("masks") and labels is not None else {}
         return (not rig.mount.gpu_binding.idle() or r.get("deferred", 1) or r.get("reserving") or st["coarse_pending"]
+                or label_stats.get("reading") or label_stats.get("queued") or label_stats.get("building")
                 or (index >= 0 and r.get("shown", 0) < r.get("wanted", 0)))
     sraw_rig.busy = _busy
     rois, index = cfg["rois"], cfg["index"]
     selected = rois[max(0, index)]
     rig = open_rig("rust", cfg["slide"], channels=["a", "b", "d", "f"],
-                   roi=selected["bbox"], polygon=selected["polygon"], labels=index < 0,
+                   roi=selected["bbox"], polygon=selected["polygon"], labels=index < 0 or bool(cfg.get("masks")),
                    decisions={"a":"original", "b":"cucim", "d":"cucim", "f":"original"},
                    zarr=cfg["store"], size=700,
                    gpu_bytes=2 * 1024 * 1024 if cfg.get("action") == "insufficient" else None)
@@ -497,6 +591,35 @@ if __name__ == "__main__":
         from block01.ui.step1_viewer_mount import LEGACY_FUSION
         mount.set_mode(LEGACY_FUSION)
     assert type(mount.gpu_binding).__name__ == "Step1CoreBinding"
+    if cfg.get("masks"):
+        from block01.core import step3_masks as sm, label_pyramid as lp
+        from block01.ui.step3_label_binding import MaskStyle
+        import zarr
+        slots = []
+        for i in (range(2) if index < 0 else [index]):
+            path, bbox = cfg["masks"][i], tuple(rois[i]["bbox"])
+            shapes = mount.label_binding.level_shapes
+            if cfg.get("memory"):
+                group = lp.build_in_memory(path, shapes, bbox, "cell")
+                pyramid = sm.Pyramid(group, dict(group.attrs), "memory")
+                pyrpath = path + "_pyramid"
+            else:
+                pyrpath = path + "_pyramid"
+                if not os.path.exists(pyrpath):
+                    lp.build(path, pyrpath, shapes, bbox, "cell")
+                group = zarr.open_group(pyrpath, mode="r")
+                pyramid = sm.Pyramid(group, dict(group.attrs), "disk")
+            source = sm.MaskSource("cell", path, bbox, pyrpath, "cell", pyramid)
+            slots.append((f"roi{i}", source, MaskStyle(color=(1., 0., 0.) if i == 0 else (0., 1., 1.))))
+        def apply_masks():
+            binding = mount.label_binding
+            if index < 0:
+                binding.slot_groups = {f"roi{i}": i for i in range(2)}
+            mount.set_mask_slots(slots)
+        apply_masks()
+        if cfg.get("memory"):
+            assert mount.label_binding.l1_reason
+        rig.pump(2)
     box = mount.host.stack.view.view_box
     cameras = [(0,5000,0,6000), (900.3,3700.8,700.6,3501.1), (1850.4,2550.4,900.7,1600.7), (4600,5300,5200,5900), (2060.2,2170.2,1050.3,1160.3), (-900,8000,-900,8000), (1500.5,4000.5,1500.5,4000.5)]
     shots = {}
@@ -511,6 +634,7 @@ if __name__ == "__main__":
                                  _step3=SimpleNamespace(viewer_notice=lambda: label))
         window.loader = SimpleNamespace(filepath="slide")
         window._step3_whole_slide = lambda: mount
+        window._step3_refresh_masks = lambda: None
         assert MainWindow._step3_follow_step(window, 3)
         rig.pump(.2)
         assert mount.paused and not mount.host.isVisible()
@@ -543,11 +667,66 @@ if __name__ == "__main__":
         np.savez(cfg["out"], **shots)
         mount.close()
         os._exit(0)
+    def camera_image():
+        # stable() reads the unlabelled final texture.  Step3 displays the
+        # separate shown texture, which includes the masks.
+        import time
+        image, settled = stable(rig, timeout=15)
+        if not settled or not cfg.get("masks"):
+            return image, settled
+        deadline = time.monotonic() + 15
+        previous = None
+        while time.monotonic() < deadline:
+            mount.gpu_layer.update()
+            rig.pump(.35)
+            if sraw_rig.busy(rig):
+                previous = None
+                continue
+            stats = mount.label_binding.stats()
+            if stats.get("pending_bytes"):
+                previous = None
+                continue
+            if mount.label_binding.l1_reason is None:
+                core = mount.label_binding._core_stats()
+                if not set(map(tuple, core.get("wanted_keys", []))) <= set(map(tuple, core.get("held_keys", []))):
+                    previous = None
+                    continue
+                if (mount.gpu_layer.last_report or {}).get("label_deferred", 0):
+                    previous = None
+                    continue
+            image = mount.gpu_layer.readback_shown_for_test()
+            if previous is not None and np.array_equal(image, previous):
+                return image, True
+            previous = image
+        return previous, False
+
+    if cfg.get("hide_second"):
+        x0, x1, y0, y1 = cameras[0]
+        box.setRange(xRange=(x0, x1), yRange=(y0, y1), padding=0)
+        shots["grouped"], ok = camera_image()
+        assert ok
+        mount.viewer.roi_sources = lambda: None
+        mount._gpu_source_changed("visibility")
+        mount.label_binding.slot_groups = {}
+        mount.set_mask_slots(slots[:1])
+        rig.pump(2)
+        box = mount.host.stack.view.view_box
     for i, (x0,x1,y0,y1) in enumerate(cameras):
         box.setRange(xRange=(x0,x1), yRange=(y0,y1), padding=0)
-        image, settled = stable(rig, timeout=15)
+        image, settled = camera_image()
         assert settled, f"camera {i} did not settle"
         shots[f"case{i}"] = image
+    if cfg.get("repeat"):
+        mount._gpu_source_changed("test")
+        apply_masks()
+        rig.pump(2)
+        x0, x1, y0, y1 = cameras[0]
+        box = mount.host.stack.view.view_box
+        box.setRange(xRange=(x0, x1), yRange=(y0, y1), padding=0)
+        shots["repeat"], ok = camera_image()
+        assert ok
+    if cfg.get("memory"):
+        shots["l1_reason"] = np.array(mount.label_binding.l1_reason or "")
     np.savez(cfg["out"], **shots)
     mount.close()
     os._exit(0)

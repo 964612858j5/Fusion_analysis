@@ -147,6 +147,7 @@ impl Render {
                     gl.clear(glow::STENCIL_BUFFER_BIT);
                     if let Some(points) = &clip.polygon {
                         crate::stencil::write_polygon(gl, self.progs.mask, self.progs.mask_vao, self.progs.mask_vbo, points, view);
+                        gl.bind_vertex_array(Some(self.vao));    // the polygon's own was bound last
                     }
                 }
                 if clip.polygon.is_some() {

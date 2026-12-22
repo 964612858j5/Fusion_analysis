@@ -1828,6 +1828,9 @@ class MainWindow(QMainWindow):
         strip = PatchStrip(self)
         strip.chosen.connect(lambda idx: self._select_step3_patch(idx))
         self._step3_patch_strip = strip
+        self._step3_roi_strip = RoiStrip(self)
+        self._step3_roi_strip.chosen.connect(self._choose_roi)
+        self._step3_roi_strip.visibility_changed.connect(self._toggle_roi)
 
         page.assemble(
             title_bar=title_bar, metrics=self._frame_metrics, free_tab_bar=_free_the_tab_bar,
@@ -1836,7 +1839,9 @@ class MainWindow(QMainWindow):
             mode_widgets=(self._tma_cores_button("step3"), self._exclusions_button("step3"),
                           self._btn_step3_mode_overlay,
                           self._btn_step3_mode_fusion),
-            mask_widgets=(strip.holder(),), mask_hint=None, corner_widget=corner)
+            mask_widgets=(strip.holder(), self._step3_roi_strip), mask_hint=None, corner_widget=corner)
+        self._step3_roi_strip.parentWidget().layout().setStretchFactor(self._step3_roi_strip, 1)
+        self._refresh_roi_strip()
         self._rebuild_step3_patch_strip()
 
     def _load_weights_dialog(self, parent):
@@ -2197,7 +2202,39 @@ class MainWindow(QMainWindow):
         """Step3: the chosen run's frozen exclusions."""
         from ..core.regions import analysis as RA
         from ..core.regions import display as RD
+        self._step3_exclusion_snapshot_failures = set()
         run_dir = self.__dict__.get("_step3_core_run_dir")
+        entry = next((e for e in (self.__dict__.get("_step3_entries") or {}).values()
+                      if e.run.run_dir == self.__dict__.get("_step3_core_run_dir")), None)
+        records = entry.run.meta.get("rois", []) if entry else []
+        if len([r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]) >= 2 and any(isinstance(r, dict) and "regions_snapshot" in r for r in records):
+            items = []
+            shown = [r for r in self._rois if self._roi_id(r) not in self._disabled_region_ids]
+            home = self.__dict__.get("_step3_mask_roi_dir")
+            own = bool(home and entry.run.workspace and
+                       os.path.realpath(entry.run.workspace) == os.path.realpath(home))
+            for record in records:
+                if not isinstance(record, dict) or not record.get("regions_snapshot"):
+                    continue
+                # another workspace's run follows the current ROI, as its masks do
+                roi = (step3_masks.match_live_roi(record, shown, self._roi_id) if own
+                       else next((r for r in shown if r is self._active_roi), None))
+                if roi is None:
+                    continue
+                mount = self.__dict__.get("_step3_mount")
+                stack = getattr(getattr(mount, "host", None), "stack", None)
+                if stack is not None and not getattr(stack.provider, "_roi_sources", None) and roi is not self._active_roi:
+                    continue
+                try:
+                    found = RD.exclusion_items(RA.load_snapshot(os.path.join(run_dir, record["regions_snapshot"])))
+                    for item in found:
+                        y0, y1, x0, x1 = roi["bbox_fullres"]
+                        item["clip"] = roi.get("polygon_fullres") or [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                    items.extend(found)
+                except Exception as exc:
+                    self._step3_exclusion_snapshot_failures.add((run_dir, record.get("roi_name")))
+                    print(f"[Exclusions] step3: snapshot cannot be read ({exc})")
+            return items
         path = os.path.join(run_dir, "regions_snapshot.json") if run_dir else ""
         if not path or not os.path.isfile(path):
             return []
@@ -2462,7 +2499,64 @@ class MainWindow(QMainWindow):
         """Step3: the chosen run's frozen cores, as at its freeze."""
         from ..core.regions import analysis as RA
         from ..core.regions import display as RD
+        self._step3_core_snapshot_failures = set()
         run_dir = self.__dict__.get("_step3_core_run_dir")
+        entry = next((e for e in (self.__dict__.get("_step3_entries") or {}).values()
+                      if e.run.run_dir == self.__dict__.get("_step3_core_run_dir")), None)
+        records = entry.run.meta.get("rois", []) if entry else []
+        if len([r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]) >= 2 and any(isinstance(r, dict) and "regions_snapshot" in r for r in records):
+            items = []
+            shown = [r for r in self._rois if self._roi_id(r) not in self._disabled_region_ids]
+            home = self.__dict__.get("_step3_mask_roi_dir")
+            own = bool(home and entry.run.workspace and
+                       os.path.realpath(entry.run.workspace) == os.path.realpath(home))
+            for record in records:
+                if not isinstance(record, dict) or not record.get("regions_snapshot"):
+                    continue
+                # another workspace's run follows the current ROI, as its masks do
+                roi = (step3_masks.match_live_roi(record, shown, self._roi_id) if own
+                       else next((r for r in shown if r is self._active_roi), None))
+                if roi is None:
+                    continue
+                mount = self.__dict__.get("_step3_mount")
+                stack = getattr(getattr(mount, "host", None), "stack", None)
+                if stack is not None and not getattr(stack.provider, "_roi_sources", None) and roi is not self._active_roi:
+                    continue
+                try:
+                    found = RD.snapshot_items(RA.load_snapshot(os.path.join(run_dir, record["regions_snapshot"])))
+                    for item in found:
+                        y0, y1, x0, x1 = roi["bbox_fullres"]
+                        item["clip"] = roi.get("polygon_fullres") or [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                    items.extend(found)
+                except Exception as exc:
+                    self._step3_core_snapshot_failures.add((run_dir, record.get("roi_name")))
+                    print(f"[TMA cores] step3: snapshot cannot be read ({exc})")
+            labelled = {}
+            for item in items:
+                if not item.get("label"):
+                    continue
+                poly = item.get("polygon") or []
+                clip = item.get("clip") or []
+                if not poly or not clip:
+                    continue
+                core_path = QtGui.QPainterPath()
+                core_path.addPolygon(QtGui.QPolygonF([QtCore.QPointF(float(x), float(y)) for x, y in poly]))
+                core_path.closeSubpath()
+                roi_path = QtGui.QPainterPath()
+                roi_path.addPolygon(QtGui.QPolygonF([QtCore.QPointF(float(x), float(y)) for x, y in clip]))
+                roi_path.closeSubpath()
+                score = 2 if roi_path.contains(core_path.boundingRect().center()) else int(roi_path.intersects(core_path))
+                if not score:                       # not in a Shown ROI
+                    item.pop("label", None)
+                    continue
+                previous = labelled.get(item["id"])
+                if previous is None or score > previous[0]:
+                    if previous is not None:
+                        previous[1].pop("label", None)
+                    labelled[item["id"]] = (score, item)
+                else:
+                    item.pop("label", None)
+            return items
         path = os.path.join(run_dir, "regions_snapshot.json") if run_dir else ""
         if not path or not os.path.isfile(path):
             return []
@@ -2482,8 +2576,22 @@ class MainWindow(QMainWindow):
                                          labels=True)
             mount.camera_sink = self._on_step3_camera
             mount.camera_jump_sink = self._on_step3_jump
-            mount.mask_status_changed.connect(self._step3_update_mask_hint)
             self._step3_mount = mount
+            def mask_status_changed():
+                binding = mount.label_binding
+                stack = getattr(mount.host, "stack", None)
+                if binding is not None and not hasattr(binding, "slot_groups") and stack is not None:
+                    self._step3_apply_masks()
+                    live = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi" and self._roi_id(r) not in self._disabled_region_ids]
+                    if len(live) >= 2 and not getattr(stack.provider, "_roi_sources", None):
+                        self._refresh_core_outlines("step3")
+                        table = getattr(stack.provider, "source_table", None)
+                        current = self._active_roi or {}
+                        if table is not None and current and (table._roi_name, tuple(table._roi_bbox or ())) != (
+                                current.get("name") or "", tuple(current.get("bbox_fullres") or ())):
+                            QTimer.singleShot(0, lambda: self._step3_sync_whole_slide_source("fallback"))
+                self._step3_update_mask_hint()
+            mount.mask_status_changed.connect(mask_status_changed)
             def shown_rois():
                 from .step1_display_types import sanitize_roi_polygon
                 rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi" and self._roi_id(r) not in self._disabled_region_ids]
@@ -2495,9 +2603,19 @@ class MainWindow(QMainWindow):
                 result.sort(key=lambda r: not refused(r))
                 return result if len(result) >= 2 else None
             mount.viewer.roi_sources = shown_rois
-            for strip in (self._roi_strip, self._step0._roi_strip):
-                strip.visibility_changed.connect(
-                    lambda *_: QTimer.singleShot(0, lambda: self._step3_sync_whole_slide_source("visibility")))
+            for strip in (self._roi_strip, self._step0._roi_strip, self.__dict__.get("_step3_roi_strip")):
+                if strip is None:
+                    continue
+                def refresh_visibility(*_):
+                    def refresh():
+                        if self.__dict__.get("_current_step") == 3:
+                            self._step3_sync_whole_slide_source("visibility")
+                            self._step3_apply_masks()
+                            # after the outlines the sync has queued
+                            QTimer.singleShot(0, self._step3_update_mask_hint)
+                    if self.__dict__.get("_current_step") == 3:
+                        QTimer.singleShot(0, refresh)
+                strip.visibility_changed.connect(refresh_visibility)
             # THE NAVIGATOR CLICK must not depend on Step1's viewer having
             # been built: a restart that goes straight to Step3 never builds
             # it. One connection (UniqueConnection), wired here as well.
@@ -2560,6 +2678,7 @@ class MainWindow(QMainWindow):
             notice.setText("")
             notice.setStyleSheet("background: black;")
             notice.show()
+            self._step3_refresh_masks()
             return True
         if hasattr(notice, "_step3_original_style"):
             notice.setStyleSheet(notice._step3_original_style)
@@ -2812,7 +2931,9 @@ class MainWindow(QMainWindow):
         # (`Use` ends the wait for it first: it never ticks, codex review 3)
         if entry is not None and shapes is not None and not self.__dict__.get("_step3_ticks_started"):
             self._step3_ticks_started = True
-            win.tick_default(entry.key)
+            rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+            for item in (e for e in items if e.run.run_dir == entry.run.run_dir) if len(rois) >= 2 else (entry,):
+                win.tick_default(item.key)
         self._step3_roi_bbox = roi_bbox
         self._step3_apply_masks()
         return entry
@@ -2826,24 +2947,58 @@ class MainWindow(QMainWindow):
         mount = self.__dict__.get("_step3_mount")
         stack = getattr(getattr(mount, "host", None), "stack", None) if mount else None
         slots = []
+        groups = {}
         if win is not None and stack is not None:
             provider = stack.provider
             shapes = [provider.level_shape(level) for level in range(provider.num_levels)]
             ticked = set(win.ticked())
             entries = self.__dict__.get("_step3_entries") or {}
+            live = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+            sources = getattr(provider, "_roi_sources", None) or []
+            paths = {e.run.workspace for e in entries.values() if e.run.workspace}
+            paths.add(self.__dict__.get("_step3_mask_roi_dir"))
+            paths = {p: os.path.realpath(p) for p in paths if p}
             for key in reversed(win.keys()):
                 entry = entries.get(key)
                 if entry is None:
                     continue
+                group = None
+                if len(live) >= 2:
+                    record = next((r for r in entry.run.meta.get("rois", [])
+                                   if isinstance(r, dict) and r.get("roi_name") == entry.roi_name), {})
+                    same_workspace = bool(entry.run.workspace and self.__dict__.get("_step3_mask_roi_dir") and
+                                          paths.get(entry.run.workspace) == paths.get(self._step3_mask_roi_dir))
+                    own = step3_masks.match_live_roi(record, live, self._roi_id, entry.bbox) if same_workspace else None
+                    if own is None and same_workspace:
+                        continue
+                    target = own if own is not None else self._active_roi
+                    if target is None or self._roi_id(target) in self._disabled_region_ids:
+                        continue
+                    if sources:
+                        group = next((i for i, source in enumerate(sources)
+                                      if source.get("name") == target.get("name") and
+                                      tuple(source.get("bbox") or ()) == tuple(target.get("bbox_fullres") or ())), None)
+                        if group is None:
+                            continue
+                    elif target is not self._active_roi:
+                        continue
                 resolved = self._step3_resolved(entry, shapes)
                 for kind in KINDS:
                     if (key, kind) in ticked and resolved.get(kind) is not None:
-                        slots.append((self._step3_slot_key(key, kind), resolved[kind],
+                        slot_key = self._step3_slot_key(key, kind)
+                        if group is not None:
+                            groups[slot_key] = group
+                        slots.append((slot_key, resolved[kind],
                                       win.style(key, kind)))
         if mount is not None:
             def ident(items):
                 return [(k, src.mask_path, tuple(src.bbox), src.pyramid_path) for k, src, _st in items or []]
-            if ident(slots) != ident(mount.mask_slots()):
+            binding = getattr(mount, "label_binding", None)
+            old_groups = getattr(binding, "slot_groups", {}) if binding is not None else {}
+            changed_groups = binding is not None and groups != old_groups
+            if binding is not None:
+                binding.slot_groups = groups
+            if ident(slots) != ident(mount.mask_slots()) or changed_groups:
                 mount.set_mask_slots(slots or None)
         self._step3_update_mask_hint()
 
@@ -2937,6 +3092,8 @@ class MainWindow(QMainWindow):
         self._step3_mask_runs = []
         self._step3_entries = {}
         self._step3_mask_key = None
+        self._step3_core_snapshot_failures = set()
+        self._step3_exclusion_snapshot_failures = set()
         self._project_state.clear_segmentation_run()      # block A8
         self._step3_loaded_runs = []            # loaded for the old dataset's slide
         self._step3_mask_roi_dir = None
@@ -2976,6 +3133,14 @@ class MainWindow(QMainWindow):
             return f"Masks: {status['error']}"
         if status.get("budget"):
             return "Mask memory is full: part of the view has no mask"
+        entry = next((e for e in (self.__dict__.get("_step3_entries") or {}).values()
+                      if e.run.run_dir == self.__dict__.get("_step3_core_run_dir")), None)
+        if entry is not None and len([r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]) >= 2:
+            skipped = entry.run.meta.get("skipped_rois") or []
+            messages = [f"{r.get('roi_name')} was skipped in this run: {r.get('reason')}"
+                        for r in skipped if isinstance(r, dict)]
+            if messages:
+                return "; ".join(messages)
         return ""
 
     def _step3_row_statuses(self):
@@ -2995,12 +3160,29 @@ class MainWindow(QMainWindow):
             provider = stack.provider
             shapes = [provider.level_shape(level) for level in range(provider.num_levels)]
         out = {}
+        live = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+        paths = {e.run.workspace for e in entries.values() if e.run.workspace}
+        paths.add(self.__dict__.get("_step3_mask_roi_dir"))
+        paths = {p: os.path.realpath(p) for p in paths if p}
         for key in win.keys():
             entry = entries.get(key)
             text, warn = "", False
+            own = None
+            if entry is not None and len(live) >= 2:
+                record = next((r for r in entry.run.meta.get("rois", [])
+                               if isinstance(r, dict) and r.get("roi_name") == entry.roi_name), {})
+                same_workspace = bool(entry.run.workspace and self.__dict__.get("_step3_mask_roi_dir") and
+                                      paths.get(entry.run.workspace) == paths.get(self._step3_mask_roi_dir))
+                own = step3_masks.match_live_roi(record, live, self._roi_id, entry.bbox) if same_workspace else None
+                if own is None and same_workspace:
+                    text, warn = f"{entry.roi_name} — its outline has changed since this run.", True
+                failed = (self.__dict__.get("_step3_core_snapshot_failures", set()) |
+                          self.__dict__.get("_step3_exclusion_snapshot_failures", set()))
+                if not text and (entry.run.run_dir, entry.roi_name) in failed:
+                    text, warn = f"{entry.roi_name} — the run's Regions snapshot cannot be read. Re-run Step2.", True
             if entry is not None and shapes is not None:
                 resolved = self._step3_resolved(entry, shapes)
-                if resolved["cell"] is None and resolved["nucleus"] is None:
+                if not text and resolved["cell"] is None and resolved["nucleus"] is None:
                     why = resolved["reasons"].get("cell") or resolved["reasons"].get("nucleus") or ""
                     text, warn = f"Mask not shown: {why} — re-run Step2", True
             slots = [status.get(self._step3_slot_key(key, kind)) or {} for kind in KINDS]
@@ -3014,7 +3196,7 @@ class MainWindow(QMainWindow):
                     here = [s.get("coarse_unavailable") for s in slots if s.get("unavailable_here")]
                     if here:
                         text, warn = f"Zoomed out, masks cannot be shown: {here[0]}", True
-            if not text and entry is not None and not step3_masks.inside(entry.bbox, roi_bbox):
+            if not text and entry is not None and own is None and not step3_masks.inside(entry.bbox, roi_bbox):
                 text = "Part of this result lies outside the current ROI; it is not shown there"
             out[key] = (text, warn)
             win.set_row_status(key, text, warn)
@@ -3476,7 +3658,8 @@ class MainWindow(QMainWindow):
             return False
         try:
             moved = bool(mount.sync_source(reason))
-            QTimer.singleShot(0, lambda: self._refresh_core_outlines("step3"))   # its view may be new
+            if moved or reason != "visibility":
+                QTimer.singleShot(0, lambda: self._refresh_core_outlines("step3"))   # its view may be new
             return moved
         except Exception as exc:                            # noqa: BLE001
             path = str(getattr(getattr(self, "loader", None), "filepath", "") or "")
@@ -8682,6 +8865,10 @@ class MainWindow(QMainWindow):
         enabled = [self._roi_id(r) not in self._disabled_region_ids for r in rois]
         active = next((i for i, r in enumerate(rois) if r is self._active_roi), -1)
         strip.rebuild(rois, enabled, active)
+        step3_strip = self.__dict__.get("_step3_roi_strip")
+        if step3_strip is not None:
+            step3_strip.rebuild(rois, enabled, active)
+            step3_strip.setVisible(bool(rois))
         self._refresh_roi_lock()
 
     def _refresh_roi_lock(self):
@@ -8689,6 +8876,9 @@ class MainWindow(QMainWindow):
         enabled = not bool(self._busy_reason())
         if strip is not None:
             strip.setEnabled(enabled)
+        step3_strip = self.__dict__.get("_step3_roi_strip")
+        if step3_strip is not None:
+            step3_strip.setEnabled(enabled)
         page = self.__dict__.get("_step0")
         if page is not None:
             page._roi_strip.setEnabled(enabled)
@@ -8700,6 +8890,25 @@ class MainWindow(QMainWindow):
         if self._roi_id(roi) in self._disabled_region_ids or roi is self._active_roi:
             return
         self._set_edit_roi(roi)
+        if self.__dict__.get("_current_step") == 3:
+            mount = self.__dict__.get("_step3_mount")
+            stack = getattr(getattr(mount, "host", None), "stack", None) if mount else None
+            self._step3_roi_bbox = roi.get("bbox_fullres")
+            if stack is not None and not getattr(stack.provider, "_roi_sources", None):
+                self._step3_sync_whole_slide_source("editing ROI")
+            elif stack is not None:
+                run = next((e.run for e in (self.__dict__.get("_step3_entries") or {}).values()
+                            if e.run.run_dir == self.__dict__.get("_step3_core_run_dir")), None)
+                if run is not None and os.path.realpath(run.workspace or "") != os.path.realpath(
+                        self.__dict__.get("_step3_mask_roi_dir") or ""):
+                    self._refresh_core_outlines("step3")     # its artwork follows the current ROI
+            self._step3_apply_masks()
+            if stack is not None:
+                bbox = roi.get("bbox_fullres")
+                if bbox and len(bbox) == 4:
+                    y0, y1, x0, x1 = bbox
+                    mount.jump_to_point((y0 + y1) / 2, (x0 + x1) / 2,
+                                        max(y1 - y0, x1 - x0))
 
     def _set_edit_roi(self, roi):
         self._active_roi = roi
@@ -8774,7 +8983,10 @@ class MainWindow(QMainWindow):
         match = next((r for r in self._rois if self._roi_id(r) == current), None)
         if self._rois and (match is not None or current is None):
             if match is not self._active_roi:
-                self._set_edit_roi(match)
+                if match is not None and self.__dict__.get("_current_step") == 3:
+                    self._choose_roi(self._rois.index(match))
+                else:
+                    self._set_edit_roi(match)
             else:
                 self._refresh_roi_strip()
                 self._sync_step0_roi_blocks()

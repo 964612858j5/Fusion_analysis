@@ -419,6 +419,14 @@ class RegionsOverlay(QtWidgets.QWidget):
                 continue
             poly = QtGui.QPolygonF([QtCore.QPointF(px, py)
                                     for px, py in zip(sx.tolist(), sy.tolist())])
+            clip = it.get("clip")
+            if clip:
+                p.save()
+                path = QtGui.QPainterPath()
+                path.addPolygon(QtGui.QPolygonF([tr.map(QtCore.QPointF(float(x), float(y)))
+                                                  for x, y in clip]))
+                path.closeSubpath()
+                p.setClipPath(path, Qt.IntersectClip)
             pen = QtGui.QPen(QtGui.QColor(it["color"]))
             width = it.get("width")                       # optional: Step2's tiles and cores, bound cores
             width = float(width) if width is not None else 1.5
@@ -452,6 +460,8 @@ class RegionsOverlay(QtWidgets.QWidget):
             else:
                 p.setBrush(Qt.NoBrush)
             p.drawPolygon(poly)
+            if clip:
+                p.restore()
             if labels:
                 self._label(p, it, br, fm, tr, view)
 

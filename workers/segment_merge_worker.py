@@ -534,33 +534,67 @@ class SegmentMergeWorker(QThread):
             reg, source = request, "step2"
         if not reg:
             return None
-        snap = reg["snapshot"]
-        if RA.identity(snap) != snap.get("identity") or reg.get("identity") != snap.get("identity"):
-            raise RuntimeError("the Regions snapshot does not match its identity")
-        kind = preseg_input.INPUT_KIND.get(self.method)
-        if kind is None:
-            raise RuntimeError(f"the method {self.method} cannot follow TMA cores "
-                               "(no per-cell core rules on its path)")
-        if self._contract is not None and self._contract["method"] != self.method:
-            raise RuntimeError(f"the hand-over is for {self._contract['method']}, "
-                               f"this run is {self.method}")
-        if kind != reg.get("input_kind"):
-            raise RuntimeError(f"the Regions snapshot is for the {reg.get('input_kind')} input, "
-                               f"the method reads {kind}")
-        if len(self.rois or []) > 1:
+        def check(reg, joint=False):
+            snap = reg["snapshot"]
+            if RA.identity(snap) != snap.get("identity") or reg.get("identity") != snap.get("identity"):
+                raise RuntimeError("the Regions snapshot does not match its identity")
+            kind = preseg_input.INPUT_KIND.get(self.method)
+            if kind is None:
+                raise RuntimeError(f"the method {self.method} cannot follow TMA cores "
+                                   "(no per-cell core rules on its path)")
+            if self._contract is not None and self._contract["method"] != self.method:
+                raise RuntimeError(f"the hand-over is for {self._contract['method']}, "
+                                   f"this run is {self.method}")
+            if kind != reg.get("input_kind"):
+                raise RuntimeError(f"the Regions snapshot is for the {reg.get('input_kind')} input, "
+                                   f"the method reads {kind}")
+            if not joint and len(self.rois or []) > 1:
+                raise RuntimeError("a run with a Regions result covers one region; this run has "
+                                   f"{len(self.rois)} ROIs")
+            sid = self._workspace_slide_id()
+            if sid is None:
+                raise RuntimeError("the workspace's slide cannot be read, so the Regions result "
+                                   "cannot be checked against it; reconnect the slide")
+            if sid != snap["slide_id"]:
+                raise RuntimeError(f"the Regions snapshot is for slide {snap['slide_id']}, "
+                                   f"this workspace's slide is {sid}")
+            meas = [i for i, e in enumerate(snap["exclusions"]) if not e["seg_invalid"]]
+            if len(meas) > self.REGIONS_MAX_MEASUREMENT_EXCLUSIONS:
+                raise RuntimeError(f"{len(meas)} measurement-only exclusions: at most "
+                                   f"{self.REGIONS_MAX_MEASUREMENT_EXCLUSIONS} are supported")
+            return snap, kind, meas
+
+        if reg.get("joint"):
+            from ..core.project_identity import region_id_of_roi
+            entries = reg.get("entries") or []
+            rois = self.rois or []
+            if len(entries) != len(rois):
+                raise RuntimeError("the Regions entries do not match the run's ROIs")
+            sid = self._workspace_slide_id()
+            if sid is None:
+                raise RuntimeError("the workspace's slide cannot be read, so the Regions result cannot be checked against it; reconnect the slide")
+            shared = None
+            for entry, roi in zip(entries, rois):
+                if (entry.get("roi_name") != roi.get("name") or
+                    entry.get("bbox_fullres") != roi.get("bbox_fullres") or
+                    entry.get("polygon_fullres") != roi.get("polygon_fullres") or
+                    entry.get("region_id") != region_id_of_roi(sid, roi)):
+                    raise RuntimeError("the Regions entries do not match the run's ROIs")
+                candidate = entry.get("request")
+                if candidate:
+                    snap, _, _ = check(candidate, joint=True)
+                    bbox = roi["bbox_fullres"]
+                    self._regions_for(roi.get("name"), (), bbox[1] - bbox[0], bbox[3] - bbox[2],
+                                      bbox=bbox, poly=roi.get("polygon_fullres"), check_parent=snap)
+                    identity = ((snap.get("regions") or {}).get("content_sha256"),
+                                candidate.get("fusion_settings_hash"))
+                    if identity[0] != reg.get("content_sha256") or (shared is not None and shared != identity):
+                        raise RuntimeError("the Regions entries do not share the same Save and fusion settings")
+                    shared = identity
+            # C4 opens execution after all entries have been checked.
             raise RuntimeError("a run with a Regions result covers one region; this run has "
-                               f"{len(self.rois)} ROIs")
-        sid = self._workspace_slide_id()
-        if sid is None:
-            raise RuntimeError("the workspace's slide cannot be read, so the Regions result "
-                               "cannot be checked against it; reconnect the slide")
-        if sid != snap["slide_id"]:
-            raise RuntimeError(f"the Regions snapshot is for slide {snap['slide_id']}, "
-                               f"this workspace's slide is {sid}")
-        meas = [i for i, e in enumerate(snap["exclusions"]) if not e["seg_invalid"]]
-        if len(meas) > self.REGIONS_MAX_MEASUREMENT_EXCLUSIONS:
-            raise RuntimeError(f"{len(meas)} measurement-only exclusions: at most "
-                               f"{self.REGIONS_MAX_MEASUREMENT_EXCLUSIONS} are supported")
+                               f"{len(rois)} ROIs")
+        snap, kind, meas = check(reg)
         RA.save_snapshot(os.path.join(self.output_dir, self.REGIONS_SNAPSHOT_FILE), snap)
         self._regions_skipped = {}
         return {"snapshot": snap, "identity": reg["identity"], "raster": AnalysisRaster(snap),
@@ -672,15 +706,15 @@ class SegmentMergeWorker(QThread):
         log.info(f"  DAPI image completed over the region ({n} blocks)")
         return True
 
-    def _regions_for(self, out_prefix, tiles, full_h, full_w, bbox=None, poly=None):
+    def _regions_for(self, out_prefix, tiles, full_h, full_w, bbox=None, poly=None, *, check_parent=None):
         """(judge, skip set) of one region: the Regions verdict of each tile's
         objects (`SeamMerger` judge) and the tiles whose read window holds no
         selected-core pixel. (None, empty) without Regions. The region must
         be the snapshot's parent: the whole image (origin 0, 0) or this ROI."""
         R = getattr(self, "_regions", None)
-        if R is None:
+        if R is None and check_parent is None:
             return None, frozenset()
-        par = R["snapshot"]["parent"]
+        par = (check_parent if check_parent is not None else R["snapshot"])["parent"]
         oy, ox = (int(bbox[0]), int(bbox[2])) if bbox else (0, 0)
         region = [oy, oy + int(full_h), ox, ox + int(full_w)]
         if bbox and [int(v) for v in bbox] != region:
@@ -691,6 +725,8 @@ class SegmentMergeWorker(QThread):
         if [int(v) for v in par["bbox_fullres"]] != region or want_poly != got_poly:
             raise RuntimeError(f"the Regions result was frozen for the region {par['bbox_fullres']}, "
                                f"this run segments {region}: run Step1 on this region again")
+        if check_parent is not None:
+            return None, frozenset()
         raster = R["raster"]
 
         def win(t):

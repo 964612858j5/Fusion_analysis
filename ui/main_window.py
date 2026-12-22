@@ -2352,7 +2352,7 @@ class MainWindow(QMainWindow):
             self._refresh_core_outlines("step1")
         return True
 
-    def _step2_manual_regions(self, method, fused_path, rois, ask):
+    def _step2_manual_regions(self, method, fused_path, rois, ask, joint=False):
         """docs/f5_tma_display_plan.md 9.2: the Regions snapshot a Step2 run
         with manual parameters follows, frozen now from the last Save, on the
         chosen fused input's own region and fusion settings.
@@ -2394,6 +2394,94 @@ class MainWindow(QMainWindow):
             return None, ""
         doc = saved["document"]
         from ..core.regions.document import classified_exclusions
+        def freeze(parent, study_used, select=RA.SELECT_TICKED):
+            frozen_study = study_used if study_used is not None or not joint else {"slide_id": ""}
+            return RA.build_snapshot(pd, sid, seg, study=frozen_study, parent=parent,
+                                     saved=saved, select=select)
+        if joint and len(rois or []) > 1:
+            from ..core.project_identity import region_id_of_roi
+            parents = [{"region_id": None, "bbox_fullres": [int(v) for v in roi["bbox_fullres"]],
+                        "polygon_fullres": roi.get("polygon_fullres") or None} for roi in rois]
+            modes = [RA.analysis_mode(doc, study, parent) for parent in parents]
+            has_exclusions = any(classified_exclusions(doc))
+            if not RK.table_matches(pd, saved):
+                return None, f"ROI “{rois[0].get('name')}” cannot run. the last Regions Save was interrupted: Save again in Regions. No ROI was started."
+            if all(mode == "roi" for mode in modes) and not has_exclusions:
+                return None, ""
+            kind = preseg_input.INPUT_KIND.get(method)
+            if kind is None:
+                mode = next((m for m in modes if m != "roi"), "roi")
+                what = "the TMA cores" if mode == "tma" else ("the Regions cores" if mode == "cores" else "the Regions exclusions")
+                return None, f"{method} cannot follow {what} (it has no per-cell rules): choose another method"
+            try:
+                with open(os.path.join(os.path.dirname(os.path.abspath(fused_path)), "params.json"), encoding="utf-8") as f:
+                    fusion = (json.load(f) or {}).get("fusion_settings") or {}
+            except (OSError, ValueError) as exc:
+                return None, f"the fused input cannot say where it lies or how it was made ({exc})"
+            fcfg = fusion.get("fusion_config")
+            if not fcfg:
+                return None, "the fused input records no fusion settings: generate fused.zarr again in Step1"
+            seg = preseg_input.seg_channels(method, fcfg)
+            entries, states = [], []
+            def request(snap):
+                return {"snapshot": snap, "identity": snap["identity"], "input_kind": kind,
+                        "selection_mode": snap["selection_mode"], "fusion_settings_hash": fusion.get("hash")}
+            for roi, parent, mode in zip(rois, parents, modes):
+                entry = {"roi_name": roi.get("name"), "roi_id": ctx.get("workspace_id"),
+                         "region_id": region_id_of_roi(sid, roi), "bbox_fullres": roi.get("bbox_fullres"),
+                         "polygon_fullres": roi.get("polygon_fullres"), "request": None, "skip": ""}
+                entries.append(entry)
+                if mode == "roi" and not has_exclusions:
+                    states.append("grid")
+                    continue
+                try:
+                    snap = freeze(parent, study if mode == "tma" else None)
+                    entry["request"] = request(snap)
+                    states.append("grid" if mode == "roi" else "run")
+                except RA.NothingTicked:
+                    states.append("not ticked")
+                except RA.AnalysisError as exc:
+                    if exc.omitted:
+                        keys = {o.get("position_key") for o in exc.omitted if o.get("position_key") is not None}
+                        uids = {o.get("uid") for o in exc.omitted if o.get("uid") is not None}
+                        subset = dict(doc, cores={uid: core for uid, core in doc.get("cores", {}).items()
+                                                  if (core.get("position_key") in keys if doc.get("map_sha256") else uid in uids)})
+                        states.append("not eligible" if RA.analysis_mode(subset, study, parent) != "roi" else "not ticked")
+                    else:
+                        return None, f"ROI “{entry['roi_name']}” cannot run. {str(exc).rstrip('.')}. No ROI was started."
+                except RegionsError as exc:
+                    return None, f"ROI “{entry['roi_name']}” cannot run. {str(exc).rstrip('.')}. No ROI was started."
+            cored = [i for i, mode in enumerate(modes) if mode != "roi"]
+            if cored and all(states[i] == "not ticked" for i in cored):
+                for i in cored:
+                    try:
+                        entries[i]["request"] = request(freeze(parents[i], study if modes[i] == "tma" else None, RA.SELECT_ALL_ELIGIBLE))
+                        states[i] = "run"
+                    except RA.AnalysisError as exc:
+                        if exc.omitted or str(exc).startswith("no core can run"):
+                            states[i] = "not eligible"
+                        else:
+                            return None, f"ROI “{entries[i]['roi_name']}” cannot run. {str(exc).rstrip('.')}. No ROI was started."
+                    except RegionsError as exc:
+                        return None, f"ROI “{entries[i]['roi_name']}” cannot run. {str(exc).rstrip('.')}. No ROI was started."
+                lines = [f"{e['roi_name']} — " + (f"{len(e['request']['snapshot']['cores'])} cores" if state == "run" else "grid" if state == "grid" else "no core is eligible (check numbering and QC in Regions)") for e, state in zip(entries, states)]
+                if any(state in ("run", "grid") for state in states):
+                    if not ask("No core is selected in Regions. Run all eligible cores for this run only?\n" + "\n".join(lines)):
+                        return None, None
+                else:
+                    return None, "These ROIs cannot run:\n" + "\n".join(lines)
+            else:
+                lines = [f"{e['roi_name']} — " + ("no core is eligible (check numbering and QC in Regions)" if state == "not eligible" else "no core is ticked to run") for e, state in zip(entries, states) if state in ("not eligible", "not ticked")]
+                if lines:
+                    listing = "These ROIs cannot run:\n" + "\n".join(lines)
+                    if not any(state in ("run", "grid") for state in states):
+                        return None, listing
+                    if not ask(listing + "\nContinue with the other ROIs?"):
+                        return None, None
+            for entry, state in zip(entries, states):
+                if state in ("not eligible", "not ticked"):
+                    entry["skip"] = "no core is eligible (check numbering and QC in Regions)" if state == "not eligible" else "no core is ticked to run"
+            return {"joint": True, "entries": entries, "content_sha256": saved["content_sha256"]}, ""
         if len(rois or []) > 1 and (doc.get("cores") or any(classified_exclusions(doc))):
             return None, ("multiple ROIs cannot run with saved Regions cores or exclusions; "
                           "put the ROIs in separate workspaces")
@@ -2424,9 +2512,10 @@ class MainWindow(QMainWindow):
         if not fcfg:
             return None, "the fused input records no fusion settings: generate fused.zarr again in Step1"
         seg = preseg_input.seg_channels(method, fcfg)
+
         if not tma and not cored:
             try:
-                snap = RA.build_snapshot(pd, sid, seg, study=None, parent=parent, saved=saved)
+                snap = freeze(parent, None)
             except RegionsError as exc:
                 return None, str(exc)
             stop = sum(1 for e in snap["exclusions"] if e["seg_invalid"])
@@ -2438,11 +2527,10 @@ class MainWindow(QMainWindow):
         study_used = study if tma else None
         try:
             try:
-                snap = RA.build_snapshot(pd, sid, seg, study=study_used, parent=parent, saved=saved)
+                snap = freeze(parent, study_used)
             except RA.NothingTicked:
                 # the candidate is built BEFORE the question, and that one is what runs
-                snap = RA.build_snapshot(pd, sid, seg, study=study_used, parent=parent, saved=saved,
-                                         select=RA.SELECT_ALL_ELIGIBLE)
+                snap = freeze(parent, study_used, RA.SELECT_ALL_ELIGIBLE)
                 left_out = ("Cores whose numbering awaits review, QC-excluded cores and cores outside this "
                             "region are still left out." if tma else
                             "Cores without an outline and cores outside this region are still left out.")

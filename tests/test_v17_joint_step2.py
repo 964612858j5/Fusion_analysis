@@ -373,3 +373,325 @@ def test_worker_refusal_publishes_nothing_in_the_workspace(joint, monkeypatch):
     assert not finished
     assert not run_store.list_runs(str(workspace), 'segment')
     assert not list(Path(worker.output_dir).rglob('.done'))
+
+# C2 exercises real, synthetic Regions Saves through the Step2 freeze.
+from test_regions_r1 import project, _finished, SID  # noqa: F401
+from test_f5_manual_regions import _window
+from block01.core.regions import document as RD, lock as RK
+
+
+@pytest.fixture
+def c2(project, monkeypatch, tmp_path):
+    study, doc = _finished()
+    rois = [dict(name='R1', bbox_fullres=[100, 400, 100, 400], polygon_fullres=None),
+            dict(name='R2', bbox_fullres=[100, 400, 400, 700], polygon_fullres=None),
+            dict(name='R3', bbox_fullres=[0, 100, 0, 100], polygon_fullres=None)]
+    _, fused = _window(project, monkeypatch, tmp_path, study)
+    from block01.ui.main_window import MainWindow
+    w = SimpleNamespace(_regions_files_present=lambda: True,
+                        _regions_context=lambda: {'workspace_dir': project, 'slide_id': SID,
+                                                  'workspace_id': 'workspace'})
+    def run(ask=lambda _: True, joint=True):
+        return MainWindow._step2_manual_regions(w, 'stardist_nuclei_expansion', fused, rois, ask, joint=joint)
+    return study, doc, rois, run
+
+
+def test_public_path_still_refuses_several_rois(c2, project):
+    study, doc, _, run = c2
+    RK.save(project, doc, study)
+    assert 'separate workspaces' in run(joint=False)[1]
+
+
+def test_joint_reads_the_save_once(c2, project, monkeypatch):
+    study, doc, _, run = c2
+    RK.save(project, doc, study)
+    from block01.core.tma import study as st
+    original_study = st.load_study
+    study_reads = []
+    def load_study(*args, **kwargs):
+        study_reads.append(1)
+        return original_study(*args, **kwargs)
+    monkeypatch.setattr(st, 'load_study', load_study)
+    original = RK.load_saved
+    reads = []
+    def load(*args, **kwargs):
+        reads.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(RK, 'load_saved', load)
+    result, why = run()
+    assert why == '' and result['joint'] and len(reads) == 1 and len(study_reads) == 1
+    assert result['content_sha256'] == RK.load_saved(project, SID)['content_sha256']
+    assert len({e['request']['snapshot']['regions']['content_sha256'] for e in result['entries'] if e['request']}) == 1
+
+
+def test_nothing_ticked_asks_once_and_runs_those_snapshots(c2, project, monkeypatch):
+    study, doc, _, run = c2
+    RK.save(project, doc, study)
+    from block01.core.regions import analysis as RA
+    original = RA.build_snapshot
+    built, questions = [], []
+    def build(*args, **kwargs):
+        assert not questions
+        snap = original(*args, **kwargs)
+        built.append(snap)
+        return snap
+    monkeypatch.setattr(RA, 'build_snapshot', build)
+    result, why = run(lambda text: questions.append(text) or True)
+    assert why == '' and len(questions) == 1
+    assert all(any(e['request']['snapshot'] is snap for snap in built) for e in result['entries'] if e['request'])
+    assert questions[0].startswith('No core is selected in Regions. Run all eligible cores for this run only?')
+    assert [e['request']['selection_mode'] for e in result['entries'] if e['request']] == ['all_eligible', 'all_eligible']
+    assert 'R3 — grid' in questions[0]
+
+
+def test_nothing_ticked_no_starts_nothing(c2, project):
+    study, doc, _, run = c2
+    RK.save(project, doc, study)
+    asked = []
+    assert run(lambda text: asked.append(text) and False) == (None, None)
+    assert len(asked) == 1
+
+
+def test_empty_and_unclassified_saves_stay_plain(c2, project):
+    study, doc, _, run = c2
+    for pid in list(doc['pieces']):
+        RD.delete_pieces(doc, [pid])
+    RK.save(project, doc, study)
+    assert run() == (None, '')
+    RD.add_exclusion(doc, [[1, 1], [1, 10], [10, 10], [10, 1]], [], 'all', '')
+    RK.save(project, doc, study)
+    assert run() == (None, '')
+
+
+def test_exclusions_alone_give_roi_requests(c2, project):
+    study, doc, _, run = c2
+    for pid in list(doc['pieces']):
+        RD.delete_pieces(doc, [pid])
+    RD.add_exclusion(doc, [[1, 1], [1, 10], [10, 10], [10, 1]], ['fold'], 'all', '')
+    RK.save(project, doc, study)
+    result, why = run()
+    assert why == '' and len(result['entries']) == 3
+    assert all(len(e['request']['snapshot']['exclusions']) == 1 for e in result['entries'])
+
+
+@pytest.mark.parametrize("mapless", [False, True])
+def test_joint_requests_equal_each_single_run(c2, project, monkeypatch, mapless):
+    from block01.core import tile_tissue
+    from block01.ui.main_window import MainWindow
+    study, doc, rois, run = c2
+    if mapless:
+        from test_cores_mode_step2_step4 import _map_less_save
+        from block01.core.tma import study as study_module
+        _map_less_save(project)
+        study = None
+        rois[1]['bbox_fullres'] = [100, 400, 400, 850]
+        monkeypatch.setattr(study_module, 'load_study', lambda _: None)
+    else:
+        for key in doc['positions']:
+            RD.set_run(doc, key, True)
+        RK.save(project, doc, study)
+    result, why = run()
+    assert why == ''
+    _, fused = _window(project, monkeypatch, __import__('pathlib').Path(project).parent, study)
+    w = SimpleNamespace(_regions_files_present=lambda: True,
+                        _regions_context=lambda: {'workspace_dir': project, 'slide_id': SID})
+    assert len(result['entries']) == len(rois)
+    assert [e['roi_name'] for e in result['entries']] == [r['name'] for r in rois]
+    for roi, entry in zip(rois, result['entries']):
+        monkeypatch.setattr(tile_tissue, 'fused_region', lambda p, b=roi['bbox_fullres']: (b, 's', 'DAPI'))
+        single, why = MainWindow._step2_manual_regions(w, 'stardist_nuclei_expansion', fused, [roi], lambda _: True)
+        assert why == ''
+        assert (single is None) == (entry['request'] is None)
+        if single:
+            assert single == entry['request']
+
+
+def test_only_another_roi_is_ticked(c2, project):
+    from test_regions_r1 import _key
+    study, doc, _, run = c2
+    RD.set_run(doc, _key(1, 1), True)
+    RK.save(project, doc, study)
+    asked = []
+    result, why = run(lambda text: asked.append(text) or True)
+    assert why == '' and len(asked) == 1
+    assert 'R2 — no core is ticked to run' in asked[0]
+    assert result['entries'][1]['skip'] == 'no core is ticked to run'
+
+
+def test_missing_study_refuses_a_cored_roi(c2, project, monkeypatch):
+    from block01.core.tma import study as st
+    study, doc, _, run = c2
+    RK.save(project, doc, study)
+    monkeypatch.setattr(st, 'load_study', lambda _: None)
+    result, why = run()
+    assert result is None and 'ROI “R1” cannot run.' in why
+
+
+def test_worker_still_refuses_a_valid_joint_request(c2, project, tmp_path, monkeypatch):
+    study, doc, rois, run = c2
+    RK.save(project, doc, study)
+    req, why = run()
+    assert why == ''
+    worker = SegmentMergeWorker('unused', rois=rois, output_dir=str(tmp_path))
+    worker.method = 'stardist_nuclei_expansion'
+    worker._regions_request = req
+    monkeypatch.setattr(worker, '_workspace_slide_id', lambda: SID)
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*'))
+    with pytest.raises(RuntimeError, match='covers one region'):
+        worker._regions_begin()
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*')) == before
+
+
+def test_unrunnable_roi_is_named_and_skipped_on_yes(c2, project):
+    from test_regions_r1 import _key
+    study, doc, _, run = c2
+    RD.set_run(doc, _key(1, 1), True)
+    RD.set_run(doc, _key(2, 1), True)
+    RD.set_qc(doc, _key(2, 1), 'excluded', ['torn'])
+    RK.save(project, doc, study)
+    questions = []
+    result, why = run(lambda text: questions.append(text) or True)
+    assert why == '' and len(questions) == 1
+    assert 'R2 — no core is eligible (check numbering and QC in Regions)' in questions[0]
+    assert result['entries'][1]['skip'] == 'no core is eligible (check numbering and QC in Regions)'
+    assert result['entries'][0]['request']
+
+
+def test_unrunnable_roi_no_starts_nothing(c2, project):
+    from test_regions_r1 import _key
+    study, doc, _, run = c2
+    RD.set_run(doc, _key(1, 1), True)
+    RD.set_run(doc, _key(2, 1), True)
+    RD.set_qc(doc, _key(2, 1), 'excluded', ['torn'])
+    RK.save(project, doc, study)
+    questions = []
+    assert run(lambda text: questions.append(text) and False) == (None, None)
+    assert len(questions) == 1 and 'R2' in questions[0]
+
+
+def test_no_roi_can_run_is_a_refusal_without_a_question(c2, project):
+    from test_regions_r1 import _key
+    study, doc, rois, run = c2
+    del rois[2:]
+    for key in (_key(1, 1), _key(2, 1)):
+        RD.set_run(doc, key, True)
+        RD.set_qc(doc, key, 'excluded', ['torn'])
+    RK.save(project, doc, study)
+    questions = []
+    result, why = run(lambda text: questions.append(text) or True)
+    assert result is None and not questions
+    assert 'R1 — no core is eligible' in why and 'R2 — no core is eligible' in why
+    assert 'Continue' not in why
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_interrupted_save_refuses(c2, project, empty, monkeypatch):
+    import os
+    study, doc, _, run = c2
+    if empty:
+        for pid in list(doc['pieces']):
+            RD.delete_pieces(doc, [pid])
+    RK.save(project, doc, study)
+    RD.add_exclusion(doc, [[150, 150], [150, 250], [250, 250], [250, 150]], ['fold'], 'all', '')
+    from block01.core import provenance as prov
+    def interrupted(*args, **kwargs):
+        raise OSError('interrupted')
+    monkeypatch.setattr(prov, 'write_json_atomic', interrupted)
+    with pytest.raises(OSError, match='interrupted'):
+        RK.save(project, doc, study)
+    assert not RK.table_matches(project, RK.load_saved(project, SID))
+    result, why = run()
+    assert result is None and why == 'ROI “R1” cannot run. the last Regions Save was interrupted: Save again in Regions. No ROI was started.'
+
+
+def test_core_crossing_two_rois_is_in_both(c2, project):
+    from test_regions_r1 import _key
+    study, doc, rois, run = c2
+    rois[0]['bbox_fullres'] = [100, 400, 100, 250]
+    rois[1]['bbox_fullres'] = [100, 400, 250, 400]
+    RD.set_run(doc, _key(1, 1), True)
+    RK.save(project, doc, study)
+    result, why = run()
+    assert why == ''
+    cores = [e['request']['snapshot']['cores'] for e in result['entries'][:2]]
+    assert {c['position_key'] for c in cores[0]} & {c['position_key'] for c in cores[1]} == {_key(1, 1)}
+
+
+@pytest.mark.parametrize('defect', ['name', 'bbox', 'polygon', 'region_id', 'identity', 'kind', 'slide', 'parent', 'save', 'fusion'])
+def test_worker_checks_every_entry_before_writing(c2, project, tmp_path, monkeypatch, defect):
+    import copy
+    from block01.core.regions import analysis as RA
+    study, doc, rois, run = c2
+    RK.save(project, doc, study)
+    req, why = run()
+    assert why == ''
+    req = copy.deepcopy(req)
+    entry = req['entries'][1]
+    candidate = entry['request']
+    snap = candidate['snapshot']
+    if defect == 'name': entry['roi_name'] = 'wrong'
+    elif defect == 'bbox': entry['bbox_fullres'] = [1, 2, 3, 4]
+    elif defect == 'polygon': entry['polygon_fullres'] = [[0, 0], [1, 0], [0, 1]]
+    elif defect == 'region_id': entry['region_id'] = 'wrong'
+    elif defect == 'identity': candidate['identity'] = 'wrong'
+    elif defect == 'kind': candidate['input_kind'] = 'wrong'
+    elif defect == 'slide': snap['slide_id'] = 'wrong'
+    elif defect == 'parent': snap['parent']['bbox_fullres'] = [0, 10, 0, 10]
+    elif defect == 'save': snap['regions']['content_sha256'] = 'wrong'
+    elif defect == 'fusion': candidate['fusion_settings_hash'] = 'wrong'
+    if defect in ('slide', 'parent'):
+        candidate['identity'] = snap['identity'] = RA.identity(snap)
+    worker = SegmentMergeWorker('unused', rois=rois, output_dir=str(tmp_path))
+    worker.method = 'stardist_nuclei_expansion'
+    worker._regions_request = req
+    monkeypatch.setattr(worker, '_workspace_slide_id', lambda: SID)
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*'))
+    from block01.core.regions import raster
+    def unexpected(*args, **kwargs):
+        pytest.fail('AnalysisRaster was built')
+    monkeypatch.setattr(raster, 'AnalysisRaster', unexpected)
+    messages = {'name': 'entries do not match', 'bbox': 'entries do not match',
+                'polygon': 'entries do not match', 'region_id': 'entries do not match',
+                'identity': 'does not match its identity', 'kind': 'snapshot is for the wrong input',
+                'slide': 'snapshot is for slide wrong', 'parent': 'frozen for the region',
+                'save': 'do not share the same Save', 'fusion': 'do not share the same Save'}
+    with pytest.raises(RuntimeError, match=messages[defect]):
+        worker._regions_begin()
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob('*')) == before
+
+
+@pytest.mark.parametrize('case', ['qc', 'review', 'unbound', 'mapless_degenerate'])
+def test_ineligible_tick_in_another_roi_is_not_this_rois(c2, project, monkeypatch, case):
+    from test_regions_r1 import _key
+    from block01.core.tma import study as st
+    study, doc, rois, run = c2
+    if case == 'mapless_degenerate':
+        from test_cores_mode_step2_step4 import _map_less_save
+        doc = _map_less_save(project, 2)
+        uid = next(iter(doc['cores']))
+        RD.set_core_runs(doc, [u for u in doc['cores'] if u != uid], False)
+        RD.translate_shape(doc, doc['cores'][uid]['pieces'][0], 0, -10000)
+        rois[1]['bbox_fullres'] = [100, 400, 400, 850]
+        RK.save(project, doc, None)
+        monkeypatch.setattr(st, 'load_study', lambda _: None)
+    else:
+        key = _key(1, 1)
+        uid = next(u for u, core in doc['cores'].items() if core['position_key'] == key)
+        if case == 'unbound':
+            RD.delete_pieces(doc, list(doc['cores'][uid]['pieces']))
+        elif case == 'review':
+            doc['cores'][uid]['mapping'] = 'review'
+        else:
+            RD.set_qc(doc, key, 'excluded', ['torn'])
+        RD.set_run(doc, key, True)
+        RK.save(project, doc, study)
+    questions = []
+    result, why = run(lambda text: questions.append(text) or True)
+    assert why == '' and result is not None
+    assert len(questions) == 1
+    if case == 'unbound':
+        assert questions[0].startswith('No core is selected in Regions.')
+        assert result['entries'][1]['request']['selection_mode'] == 'all_eligible'
+    else:
+        assert 'R2 — no core is ticked to run' in questions[0]
+        assert result['entries'][1]['skip'] == 'no core is ticked to run'

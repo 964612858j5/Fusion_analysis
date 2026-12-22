@@ -1190,8 +1190,21 @@ class SegmentMergeWorker(QThread):
                       {"n_rows": self.n_rows, "n_cols": self.n_cols, "overlap_px": self.overlap_px}),
             "input_zarr_path": os.path.abspath(self.zarr_path),
         }
+        request = getattr(self, "_regions_request", None) or {}
+        if request.get("joint"):
+            with open(os.path.join(self.output_dir, "segmentation_meta.json"), encoding="utf-8") as fh:
+                layout = json.load(fh)["tile_strategy"]["layout"]
+            if layout == "cores":
+                params["tiles"] = {"layout": "cores", "part_overlap_px": self._part_overlap()}
+            elif layout == "mixed":
+                params["tiles"] = {"layout": "mixed", "n_rows": self.n_rows, "n_cols": self.n_cols,
+                                   "overlap_px": self.overlap_px, "part_overlap_px": self._part_overlap()}
+            else:
+                params["tiles"] = {"n_rows": self.n_rows, "n_cols": self.n_cols, "overlap_px": self.overlap_px}
         run_store.write_params(self.output_dir, run_store.to_records(params, project))
         run_store.write_inputs(self.output_dir, upstream)
+        if self._stop and len(self.rois or []) > 1:
+            raise _ContractStopped()
         run_store.publish(self.output_dir)
 
     def _make_alias(self, source_path, alias_name):
@@ -3015,6 +3028,8 @@ class SegmentMergeWorker(QThread):
                 skipped_rois = []
                 running_count = sum(not bool(e.get("skip")) for e in entries) if entries else len(self.rois)
                 running_index = 0
+                joint_strategies = {}
+                joint_regions = []
                 for roi_i, roi in enumerate(self.rois):
                     if self._stop:
                         break
@@ -3104,6 +3119,13 @@ class SegmentMergeWorker(QThread):
                     })
                     if entries:
                         rid = entries[roi_i]["region_id"]
+                        joint_strategies[roi_name] = region_meta.get("tile_strategy") or self._step2_engine_meta()
+                        record = self._regions_run_meta()
+                        if record:
+                            joint_regions.append({"roi_name": roi_name, "region_id": rid, **record})
+                        store = roi_meta_all[-1].get("label_store")
+                        if isinstance(store, dict) and isinstance(store.get("regions"), dict) and record:
+                            store["regions"]["source"] = record.get("source", "step2")
                         roi_meta_all[-1].update({"region_id": rid, "polygon_fullres": roi.get("polygon_fullres"),
                                                  "regions_snapshot": self._regions.get("snapshot_file") if self._regions else None,
                                                  "layout": "cores" if self._cores_run() else "grid"})
@@ -3117,6 +3139,17 @@ class SegmentMergeWorker(QThread):
                 if self._stop:
                     # A stopped run, hand-over or not: no summary, no registered result.
                     raise _ContractStopped()
+
+                if joint and len(roi_meta_all) != running_count:
+                    missing = next((r["name"] for i, r in enumerate(self.rois) if (not entries or not entries[i].get("skip")) and r["name"] not in [m["roi_name"] for m in roi_meta_all]), self.rois[-1]["name"])
+                    user_error = f'Segmentation failed in ROI “{missing}”. No result was published.'
+                    raise RuntimeError(user_error)
+
+                if joint:
+                    for record in roi_meta_all:
+                        if not os.path.isfile(record.get("mask_path") or ""):
+                            user_error = f'Segmentation failed in ROI “{record["roi_name"]}”. No result was published.'
+                            raise RuntimeError(user_error)
 
                 if model is not None:
                     del model
@@ -3169,6 +3202,15 @@ class SegmentMergeWorker(QThread):
                     "tile_strategy": self._step2_engine_meta(),
                     **({"regions_run": self._regions_run_meta()} if getattr(self, "_regions", None) else {}),
                 }
+                if entries:
+                    layouts = {m["layout"] for m in roi_meta_all}
+                    layout = next(iter(layouts)) if len(layouts) == 1 else "mixed"
+                    summary_meta["tile_strategy"] = {"layout": layout, "regions": joint_strategies}
+                    # also when every ROI with cores was skipped: the Save decided that
+                    summary_meta["regions_run"] = {"joint": True, "source": "step2",
+                        "content_sha256": self._regions_request.get("content_sha256"),
+                        "fusion_settings_hash": joint_regions[0].get("fusion_settings_hash") if joint_regions else None,
+                        "rois": joint_regions}
                 runtime_meta = self._finish_runtime_monitor()
                 summary_meta["runtime"] = runtime_meta
                 summary_meta["seg_engine"] = self._engine_meta

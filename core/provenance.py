@@ -470,6 +470,9 @@ def register_segmentation_run(run_dir, meta):
         scope, flags, deps, unresolved = [], [], [], []
         for roi in rois:
             s, f = _scope(regions, roi.get("roi_name"), roi.get("bbox_fullres"))
+            if roi.get("region_id"):
+                # Joint runs freeze the region geometry and identity at Run.
+                s = [roi["region_id"]]
             scope += s
             flags += f
             fpath = roi.get("fused_zarr_path") or meta.get("fused_zarr_path")
@@ -529,6 +532,9 @@ def register_segmentation_run(run_dir, meta):
                 unresolved.append({"role": "regions_layout", "content_sha256": token})
             regions_params = {k: run_reg.get(k) for k in ("identity", "input_kind", "position_keys", "source",
                                                          "selection_mode", "fusion_settings_hash")}
+            if run_reg.get("joint"):
+                regions_params = [{k: v for k, v in r.items() if k != "snapshot"}
+                                  for r in run_reg.get("rois", [])]
             if "core_uids" in run_reg:                 # cores found without a map sheet (backlog 11)
                 regions_params["core_uids"] = list(run_reg["core_uids"] or [])
         return safe_register(
@@ -538,7 +544,9 @@ def register_segmentation_run(run_dir, meta):
             parameters={"segmentation_run_id": run_id, "method": meta.get("method"),
                         "engine": engine.get("engine"), "engine_identity": engine.get("identity"),
                         "preseg_contract": contract,
-                        **({"regions": regions_params} if regions_params else {}),
+                        **({"regions": regions_params} if regions_params is not None else {}),
+                        **({"skipped_rois": [{k: r.get(k) for k in ("roi_name", "region_id", "reason")}
+                                              for r in meta["skipped_rois"]]} if meta.get("skipped_rois") else {}),
                         "files": {"segmentation_meta": "segmentation_meta.json",
                                   "label_store": meta.get("label_store")}},
             software={"git_commit": git_commit(), "engine_provenance": engine.get("provenance")})

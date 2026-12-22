@@ -1127,7 +1127,9 @@ def test_skipped_roi_is_recorded_and_not_computed(c2, project, tmp_path, monkeyp
     calls = []
     def segment(**kwargs):
         calls.append(kwargs['out_prefix'])
-        worker._last_region_meta = {}
+        mask = Path(worker.output_dir, kwargs["out_prefix"] + ".tiff")
+        mask.write_bytes(b"synthetic mask")
+        worker._last_region_meta = {"mask_path": str(mask)}
         return 0
     monkeypatch.setattr(worker, '_segment_one_zarr', segment)
     errors = []
@@ -1625,4 +1627,341 @@ def test_single_roi_stop_and_error_match_head(joint, tmp_path, monkeypatch, case
             s = re.sub(r'File "[^"]+", line \d+', 'File <path>, line <n>', s)
             return s.replace(str(tmp_path / name), '<output>')
         outputs.append((progress, [normalize(s) for s in errors]))
+    assert outputs[0] == outputs[1]
+
+
+def test_missing_record_publishes_nothing(joint, tmp_path, monkeypatch):
+    from pathlib import Path
+    from test_step2_ownership_move import _fake_result
+    run, rois, _ = joint
+    worker = SegmentMergeWorker(f'{run}/R1.zarr', rois=rois, output_dir=str(tmp_path / 'out'),
+                                seg_config={'method': 'cellpose_wholecell_fusion'}, overlap_px=0)
+    worker.seg_config['region_fused_paths'] = {r['name']: f"{run}/{r['name']}.zarr" for r in rois}
+    monkeypatch.setattr(worker, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(worker, '_init_segmentation_backend', lambda *args: None)
+    monkeypatch.setattr(worker, '_segment_tile', lambda tile, *a, **k: _fake_result(worker.method, tile))
+    original = worker._segment_one_zarr
+    def segment(**kwargs):
+        n = original(**kwargs)
+        if kwargs['out_prefix'] == 'R2':
+            Path(worker._last_region_meta['mask_path']).unlink()
+        return n
+    monkeypatch.setattr(worker, '_segment_one_zarr', segment)
+    errors, finished = [], []
+    worker.error.connect(errors.append)
+    worker.job_finished.connect(lambda *a: finished.append(a))
+    worker.run()
+    assert errors == ['Segmentation failed in ROI “R2”. No result was published.']
+    assert not finished and not Path(worker.output_dir, '.done').exists()
+    assert not Path(worker.output_dir, 'segmentation_meta.json').exists()
+
+
+@pytest.fixture
+def c5_published_joint(joint, monkeypatch):
+    import json
+    from pathlib import Path
+    from test_step2_ownership_move import _fake_result
+    fuse, rois, _ = joint
+    workspace = Path(run_store.roi_dir_of(fuse))
+    (workspace / 'roi_manifest.json').write_text(json.dumps({'roi_id': 'workspace', 'display_name': 'Workspace'}))
+    worker = SegmentMergeWorker(f'{fuse}/R1.zarr', rois=rois, output_dir=str(workspace / 'step2'),
+                                seg_config={'method': 'cellpose_wholecell_fusion'}, overlap_px=0)
+    worker.seg_config['region_fused_paths'] = {r['name']: f"{fuse}/{r['name']}.zarr" for r in rois}
+    monkeypatch.setattr(worker, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(worker, '_init_segmentation_backend', lambda *args: None)
+    monkeypatch.setattr(worker, '_segment_tile', lambda tile, *a, **k: _fake_result(worker.method, tile))
+    errors, finished = [], []
+    worker.error.connect(errors.append)
+    worker.job_finished.connect(lambda *a: finished.append(a))
+    worker.run()
+    assert not errors, errors
+    return worker, workspace, rois, finished
+
+
+def test_joint_run_is_published_once_and_complete(c5_published_joint):
+    import json
+    from pathlib import Path
+    worker, workspace, rois, finished = c5_published_joint
+    runs = run_store.list_runs(str(workspace), 'segment')
+    assert len(runs) == 1 and len(finished) == 1
+    assert Path(runs[0], '.done').is_file()
+    meta = json.loads(Path(runs[0], 'segmentation_meta.json').read_text())
+    assert [r['roi_name'] for r in meta['rois']] == [r['name'] for r in rois]
+    assert all(Path(r['mask_path']).is_file() for r in meta['rois'])
+
+
+def test_existing_readers_accept_a_joint_run(c5_published_joint):
+    from block01.core import step3_masks, quant_sources
+    worker, workspace, rois, _ = c5_published_joint
+    runs = step3_masks.list_runs(str(workspace))
+    assert len(runs) == 1 and runs[0].display
+    assert [e.roi_name for e in step3_masks.entries(runs)] == [r['name'] for r in rois]
+    for roi in rois:
+        try:
+            job = quant_sources.resolve_quant_job(runs[0], roi['name'])
+        except quant_sources.QuantSourceError as exc:
+            assert str(exc)
+        else:
+            assert job.roi_name == roi['name']
+
+
+@pytest.fixture
+def c5_joint_regions(c2, project, tmp_path, monkeypatch, request):
+    import json
+    from pathlib import Path
+    from block01.core import preseg_input
+    from test_step2_ownership_move import _fake_result
+    mode = getattr(request, "param", "mixed")
+    study, doc, rois, prepare = c2
+    if mode == "cores":
+        rois[2]["bbox_fullres"] = [400, 700, 100, 400]
+    if mode == "skipped":
+        from test_regions_r1 import _key
+        RD.set_run(doc, _key(1, 1), True)
+    RK.save(project, doc, study)
+    request, why = prepare()
+    assert not why
+    if mode == "only_skipped":
+        for entry in request["entries"]:
+            if entry.get("request") and entry["request"]["snapshot"]["cores"]:
+                entry["skip"] = "no core of this ROI can run"
+                entry["request"] = None
+    if mode == "grid":
+        for entry in request["entries"]:
+            entry["request"] = None
+            entry["skip"] = None
+    for entry in request['entries']:
+        if entry.get('request'):
+            entry['request']['input_kind'] = preseg_input.INPUT_KIND['cellpose_wholecell_fusion']
+    workspace = Path(tmp_path, 'newproject', 'rois', 'workspace')
+    workspace.mkdir(parents=True)
+    import tifffile
+    from block01.core import provenance as prov
+    project_root = workspace.parent.parent
+    (project_root / 'project_manifest.json').write_text(json.dumps({'version': 1, 'project_schema_version': 1}))
+    slide = project_root / 'slide.ome.tif'
+    tifffile.imwrite(str(slide), np.zeros((2, 32, 32), dtype=np.uint16), ome=True, metadata={'axes': 'CYX'})
+    (workspace / 'roi_manifest.json').write_text(json.dumps({'roi_id': 'workspace', 'source_ome': str(slide)}))
+    settings = workspace / 'settings' / 'step0'
+    settings.mkdir(parents=True)
+    (settings / 'roi_config.json').write_text(json.dumps(rois))
+    correct = run_store.new_run(str(workspace), 'correct')
+    run_store.write_params(correct, {'kind': 'correct'})
+    run_store.write_inputs(correct, None)
+    run_store.publish(correct)
+    fuse = run_store.new_run(str(workspace), 'fuse')
+    identity = {'artifact_kind': 'step1_dapi_input_zarr', 'fusion_formula_version': 'v', 'config_hash': 'hash'}
+    for r in rois:
+        y0, y1, x0, x1 = r['bbox_fullres']
+        a = zarr.open(str(Path(fuse, r['name'] + '.zarr')), mode='w', shape=(y1-y0, x1-x0, 2), dtype='uint16')
+        a.attrs.update(dict(identity, roi_name=r['name'], bbox_fullres=r['bbox_fullres'], complete=True))
+    run_store.write_params(fuse, {'kind': 'fuse', 'identity': identity,
+        'geometry': {'regions': [dict(roi_name=r['name'], bbox_fullres=r['bbox_fullres'], polygon_fullres=r['polygon_fullres']) for r in rois]},
+        'regions': [{'roi_name': r['name'], 'zarr_name': r['name'] + '.zarr'} for r in rois]})
+    run_store.write_inputs(fuse, correct)
+    run_store.publish(fuse)
+    sid = prov.ensure_raw_slide(str(project_root), str(slide))
+    for r in rois:
+        assert prov.register_fused(str(Path(fuse, r['name'] + '.zarr')), str(slide), r)
+    assert prov.register(str(project_root), 'regions_layout', prov.location(str(project_root), RK.saved_path(str(workspace))),
+                         request['content_sha256'], slide_id=sid, workspace_id='workspace')
+    w = SegmentMergeWorker(str(Path(fuse, 'R1.zarr')), rois=rois, regions_request=request,
+        output_dir=str(workspace / 'step2'), seg_config={'method': 'cellpose_wholecell_fusion',
+        'region_fused_paths': {r['name']: str(Path(fuse, r['name'] + '.zarr')) for r in rois}}, overlap_px=0)
+    monkeypatch.setattr(w, '_workspace_slide_id', lambda: SID)
+    monkeypatch.setattr(w, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(w, '_init_segmentation_backend', lambda *args: None)
+    monkeypatch.setattr(w, '_segment_tile', lambda tile, *a, **k: _fake_result(w.method, tile))
+    errors = []
+    w.error.connect(errors.append)
+    w.run()
+    assert not errors, errors
+    return w, request, json.loads(Path(w.output_dir, 'segmentation_meta.json').read_text())
+
+
+def test_joint_regions_run_lists_each_roi(c5_joint_regions):
+    from pathlib import Path
+    worker, request, meta = c5_joint_regions
+    rr = meta['regions_run']
+    assert rr['joint'] is True and rr['source'] == 'step2'
+    expected = [e for e in request['entries'] if e.get('request') and not e.get('skip')]
+    assert [(r['roi_name'], r['region_id']) for r in rr['rois']] == [(e['roi_name'], e['region_id']) for e in expected]
+    assert all(r['content_sha256'] == rr['content_sha256'] and Path(r['snapshot']).is_file() for r in rr['rois'])
+    assert [r['region_id'] for r in meta['rois']] == [e['region_id'] for e in request['entries'] if not e.get('skip')]
+    from block01.core import step3_masks, quant_sources
+    run = step3_masks.load_run(worker.output_dir)
+    assert not isinstance(run, str)
+    entries = step3_masks.entries([run])
+    assert [e.roi_name for e in entries] == [r['roi_name'] for r in meta['rois']]
+    for entry in entries:
+        try:
+            job = quant_sources.resolve_quant_job(run, entry.roi_name)
+        except quant_sources.QuantSourceError as exc:
+            assert str(exc)
+        else:
+            assert job.roi_name == entry.roi_name
+
+
+@pytest.mark.parametrize('c5_joint_regions', ['cores', 'grid', 'mixed'], indirect=True)
+def test_joint_summary_layouts(c5_joint_regions, request):
+    import json
+    from pathlib import Path
+    worker, req, meta = c5_joint_regions
+    layouts = [r['layout'] for r in meta['rois']]
+    mode = layouts[0] if len(set(layouts)) == 1 else 'mixed'
+    assert mode == request.node.callspec.params['c5_joint_regions']
+    strategy = meta['tile_strategy']
+    assert strategy['layout'] == mode
+    assert set(strategy['regions']) == {r['roi_name'] for r in meta['rois']}
+    for r in meta['rois']:
+        per_roi = json.loads(Path(worker.output_dir, 'segmentation_meta_' + r['roi_name'] + '.json').read_text())
+        assert strategy['regions'][r['roi_name']] == per_roi['tile_strategy']
+    tiles = run_store.read_params(worker.output_dir)['tiles']
+    if mode == 'cores':
+        assert tiles == {'layout': 'cores', 'part_overlap_px': worker._part_overlap()}
+    elif mode == 'grid':
+        assert tiles == {'n_rows': worker.n_rows, 'n_cols': worker.n_cols, 'overlap_px': worker.overlap_px}
+    else:
+        assert tiles == {'layout': 'mixed', 'n_rows': worker.n_rows, 'n_cols': worker.n_cols,
+                         'overlap_px': worker.overlap_px, 'part_overlap_px': worker._part_overlap()}
+
+
+def test_joint_provenance_names_every_roi_and_one_save(c5_joint_regions):
+    from block01.core import provenance as prov
+    worker, req, meta = c5_joint_regions
+    root = prov.find_workspace(worker.output_dir)[0]
+    entries = prov.load_entries(root)
+    result = next(e for e in entries if e['kind'] == 'segmentation_run' and e['token'] == worker.result_id)
+    by_id = {e['artifact_id']: e for e in entries}
+    dependencies = [by_id[x] for x in result['depends_on']]
+    assert sorted(e['kind'] for e in dependencies) == ['fused'] * len(meta['rois']) + ['regions_layout']
+    assert set(result['operates_on']) == {r['region_id'] for r in meta['rois']}
+    assert result['parameters']['regions'] == [{k: v for k, v in r.items() if k != 'snapshot'} for r in meta['regions_run']['rois']]
+
+
+def test_later_save_does_not_change_joint_provenance(c5_joint_regions, c2):
+    import copy
+    from block01.core import provenance as prov
+    worker, req, meta = c5_joint_regions
+    root, ws = prov.find_workspace(worker.output_dir)
+    study, doc, _, _ = c2
+    RD.add_exclusion(doc, [[10, 10], [10, 30], [30, 30], [30, 10]], ['fold'], 'all', '')
+    RK.save(ws, doc, study)
+    new_token = RK.load_saved(ws, SID)['content_sha256']
+    assert new_token != req['content_sha256']
+    later = prov.register(root, 'regions_layout', prov.location(root, RK.saved_path(ws)), new_token)
+    again = copy.deepcopy(meta)
+    again['run_id'] += '_registration_after_save'
+    aid = prov.register_segmentation_run(worker.output_dir, again)
+    entries = prov.load_entries(root)
+    record = next(e for e in entries if e['artifact_id'] == aid)
+    layouts = [e for e in entries if e['artifact_id'] in record['depends_on'] and e['kind'] == 'regions_layout']
+    assert len(layouts) == 1 and layouts[0]['token'] == req['content_sha256']
+    assert later not in record['depends_on']
+
+
+@pytest.mark.parametrize('c5_joint_regions', ['skipped'], indirect=True)
+def test_skipped_roi_in_provenance(c5_joint_regions):
+    from block01.core import provenance as prov
+    worker, req, meta = c5_joint_regions
+    root = prov.find_workspace(worker.output_dir)[0]
+    entries = prov.load_entries(root)
+    record = next(e for e in entries if e['kind'] == 'segmentation_run' and e['token'] == worker.result_id)
+    skipped = [e for e in req['entries'] if e.get('skip')]
+    assert skipped
+    assert record['parameters']['skipped_rois'] == [{'roi_name': e['roi_name'], 'region_id': e['region_id'], 'reason': e['skip']} for e in skipped]
+    assert not ({e['region_id'] for e in skipped} & set(record['operates_on']))
+    fused = [e for e in entries if e['artifact_id'] in record['depends_on'] and e['kind'] == 'fused']
+    assert {e['parameters']['roi_name'] for e in fused} == {r['roi_name'] for r in meta['rois']}
+
+
+@pytest.mark.parametrize('c5_joint_regions', ['only_skipped'], indirect=True)
+def test_save_is_recorded_when_every_cored_roi_was_skipped(c5_joint_regions):
+    from block01.core import provenance as prov
+    worker, req, meta = c5_joint_regions
+    assert meta['regions_run'] == {'joint': True, 'source': 'step2', 'content_sha256': req['content_sha256'],
+                                   'fusion_settings_hash': None, 'rois': []}
+    root = prov.find_workspace(worker.output_dir)[0]
+    entries = prov.load_entries(root)
+    record = next(e for e in entries if e['kind'] == 'segmentation_run' and e['token'] == worker.result_id)
+    layouts = [e for e in entries if e['artifact_id'] in record['depends_on'] and e['kind'] == 'regions_layout']
+    assert [e['token'] for e in layouts] == [req['content_sha256']]
+    assert record['parameters']['regions'] == [] and record['parameters']['skipped_rois']
+
+
+def test_stop_while_publishing_publishes_nothing(c5_published_joint, monkeypatch):
+    from pathlib import Path
+    from test_step2_ownership_move import _fake_result
+    seed, workspace, rois, _ = c5_published_joint
+    before = run_store.list_runs(str(workspace), 'segment')
+    w = SegmentMergeWorker(seed.zarr_path, rois=rois, output_dir=seed.project_output_dir,
+                           seg_config=dict(seed.seg_config), overlap_px=0)
+    monkeypatch.setattr(w, '_uses_torch_backend', lambda: False)
+    monkeypatch.setattr(w, '_init_segmentation_backend', lambda *args: None)
+    monkeypatch.setattr(w, '_segment_tile', lambda tile, *a, **k: _fake_result(w.method, tile))
+    original = run_store.write_inputs
+    def stop_here(*args):
+        w._stop = True
+        return original(*args)
+    monkeypatch.setattr(run_store, 'write_inputs', stop_here)
+    errors, finished = [], []
+    w.error.connect(errors.append)
+    w.job_finished.connect(lambda *a: finished.append(a))
+    w.run()
+    assert errors == ['Stopped by user.'] and not finished
+    assert not Path(w.output_dir, '.done').exists()
+    assert run_store.list_runs(str(workspace), 'segment') == before
+
+
+@pytest.mark.parametrize('case', ['cores', 'plain_single', 'plain_joint'])
+def test_single_run_summary_params_and_provenance_match_head(c5_joint_regions, tmp_path, monkeypatch, case):
+    import importlib.util
+    import json
+    import subprocess
+    from pathlib import Path
+    from block01.core import provenance as prov
+    from block01.workers import segment_merge_worker as current
+    from test_step2_ownership_move import _fake_result
+    source = subprocess.check_output(['git', 'show', 'c9c509f:workers/segment_merge_worker.py'])
+    path = tmp_path / 'head_worker.py'
+    path.write_bytes(source)
+    spec = importlib.util.spec_from_file_location('block01.workers._c5_head', path)
+    baseline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(baseline)
+    head_prov_path = tmp_path / 'head_provenance.py'
+    head_prov_path.write_bytes(subprocess.check_output(['git', 'show', 'c9c509f:core/provenance.py']))
+    spec = importlib.util.spec_from_file_location('block01.core._c5_head_provenance', head_prov_path)
+    head_prov = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(head_prov)
+    baseline.register_segmentation_run = head_prov.register_segmentation_run
+    seed, req, _ = c5_joint_regions
+    rois = seed.rois if case == 'plain_joint' else seed.rois[:1]
+    regions = req['entries'][0]['request'] if case == 'cores' else None
+    outputs = []
+    for module in (baseline, current):
+        w = module.SegmentMergeWorker(seed.zarr_path, rois=rois, regions_request=regions,
+            output_dir=seed.project_output_dir, seg_config=dict(seed.seg_config), overlap_px=0)
+        monkeypatch.setattr(w, '_workspace_slide_id', lambda: SID)
+        monkeypatch.setattr(w, '_uses_torch_backend', lambda: False)
+        monkeypatch.setattr(w, '_init_segmentation_backend', lambda *args: None)
+        monkeypatch.setattr(w, '_segment_tile', lambda tile, *a, **k: _fake_result(w.method, tile))
+        errors = []
+        w.error.connect(errors.append)
+        w.run()
+        assert not errors, errors
+        root = prov.find_workspace(w.output_dir)[0]
+        record = next(e for e in prov.load_entries(root) if e['kind'] == 'segmentation_run' and e['token'] == w.result_id)
+        summary = json.loads(Path(w.output_dir, 'segmentation_meta.json').read_text())
+        params = run_store.read_params(w.output_dir)
+        def normalize(value):
+            if isinstance(value, dict):
+                return {k: normalize(v) for k, v in value.items() if k not in
+                        ('created_at', 'run_id', 'result_id', 'segmentation_run_id', 'artifact_id', 'token',
+                         'runtime', 'channel_cache', 'software')}
+            if isinstance(value, list):
+                return [normalize(v) for v in value]
+            if isinstance(value, str):
+                return value.replace(w.output_dir, '<run>').replace(w.result_id, '<id>')
+            return value
+        outputs.append(normalize({'summary': summary, 'params': params, 'provenance': record}))
     assert outputs[0] == outputs[1]

@@ -45,13 +45,17 @@ impl Planner {
     /// within the slide and the ROI's box); `rects`: the valid world rects
     /// of `c`'s candidate tiles now on the GPU.
     pub fn shown(&mut self, c: Ch, region: [f64; 4], rects: &dyn Fn() -> Vec<[f64; 4]>) -> bool {
+        self.shown_regions(c, &[region], &|_| rects())
+    }
+
+    pub fn shown_regions(&mut self, c: Ch, regions: &[[f64; 4]], rects: &dyn Fn(usize) -> Vec<[f64; 4]>) -> bool {
         match self.order {
             Order::Cur | Order::Odon => true,
             Order::Hybrid => {
                 if self.opened.contains(&c) {
                     return true;
                 }
-                let open = covered(region, &rects());
+                let open = regions.iter().enumerate().all(|(i, region)| covered(*region, &rects(i)));
                 if open {
                     self.opened.insert(c);
                 }

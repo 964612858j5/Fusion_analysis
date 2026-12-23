@@ -148,10 +148,16 @@ impl ViewerCore {
         let chunk_cache = (chunk_bytes > 0).then(|| Arc::new(crate::chunk_cache::ChunkCache::new(chunk_bytes)));
         if let Some(cc) = &chunk_cache {
             for src in sources.channels.values_mut() {
-                if let crate::corrected::Source::Corrected { region, planes, .. } = src {
+                if let crate::corrected::Source::Corrected { region, planes, products, .. } = src {
                     region.array.cache = Some(Arc::clone(cc));
                     for p in planes.values_mut() {
                         p.array.cache = Some(Arc::clone(cc));
+                    }
+                    for product in products.iter_mut().flatten() {
+                        product.region.array.cache = Some(Arc::clone(cc));
+                        for plane in product.planes.values_mut() {
+                            plane.array.cache = Some(Arc::clone(cc));
+                        }
                     }
                 }
             }
@@ -165,28 +171,6 @@ impl ViewerCore {
                                 max_coarse_bytes: cfg.max_coarse_bytes_per_channel };
         let planner = Planner::new(pyr.clone(), budgets, cfg.max_coarse_tiles);
         let mut planner = planner;
-        planner.groups = sources.groups.iter().map(|g| (g.channels.clone(), g.bbox)).collect();
-        if !sources.groups.is_empty() {
-            use crate::family::{Format, ALL};
-            use crate::corrected::Source;
-            use crate::step1_tile::RawKind;
-            let raw = match raw_kind { RawKind::U8 => Format::U8, RawKind::U16 => Format::U16, _ => Format::F32 };
-            let mut formats = HashMap::new();
-            for (&c, name) in &sources.names {
-                let format = match sources.channels.get(name) {
-                    Some(Source::Corrected { u16: true, .. }) => Some(Format::U16),
-                    Some(Source::Corrected { .. }) => Some(Format::F32),
-                    Some(Source::DisplayTiff { kind, .. }) => Some(match kind { RawKind::U8 => Format::U8, RawKind::U16 => Format::U16, _ => Format::F32 }),
-                    _ => None,
-                };
-                if let Some(f) = format { formats.insert(c, f.bytes() as u64); }
-            }
-            // Every block holds at most 256 layers, below the GL minimum.
-            let blocks = ALL.iter().map(|f| (f.bytes() as u64,
-                crate::gpu_block::block_layers(cfg.max_raw_texture_bytes, 2048, *f) as u64
-                * crate::gpu_block::SLOT_PIXELS as u64 * f.bytes() as u64)).collect();
-            planner.group_budget = Some((cfg.max_raw_texture_bytes as u64, raw.bytes() as u64, formats, blocks));
-        }
         planner.unavailable.extend(missing);              // drawn by nobody, read by nobody
         planner.prefetch = crate::plan::prefetch::Mode::from_env();      // R7c step 2
         planner.tune = crate::plan::prefetch::Tune::from_env();

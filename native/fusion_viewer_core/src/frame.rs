@@ -276,8 +276,12 @@ fn paint_now(core: &mut ViewerCore, fbo: u32, w: i32, h: i32, view: [f64; 4]) ->
     }
     rep.uploads = prep.uploaded.len();
     rep.capacity_exceeded = prep.capacity;
-    rep.deferred = prep.deferred;
-    rep.deferred_growth = prep.deferred_growth;
+    // several ROIs stay on this core when the blocks are full: only work
+    // that a later paint can finish asks for one
+    if core.groups.is_empty() || !prep.capacity || !prep.uploaded.is_empty() || prep.deferred_growth > 0 {
+        rep.deferred = prep.deferred;
+        rep.deferred_growth = prep.deferred_growth;
+    }
     if let Some(e) = prep.error {
         rep.error = e.clone();
         core.last_error = e;

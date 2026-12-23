@@ -198,8 +198,8 @@ pub fn read_tile(s: &Shared, (c, t): Key, wanted: &dyn Fn() -> bool)
     if let crate::corrected::Source::Missing { reason } = source {
         return Err(CoreError::Bounds(format!("channel {c} is missing: {reason}")));
     }
-    let Some(read) = crate::step1_tile::read(source, &s.source, s.raw_kind, s.sources.roi_of(c), t.level as usize, rect,
-                                             s.pyr.ds_planning(t.level) as usize, TILE, s.budget, wanted)?
+    let Some(read) = crate::step1_tile::read(source, &s.source, s.raw_kind, s.sources.roi, t.level as usize, rect,
+                                             s.pyr.ds_planning(t.level) as usize, TILE, s.budget, wanted, &s.sources.groups, s.pyr.ds_yx(t.level))?
     else { return Ok(None) };
     let (format, data) = match read.values {
         Values::U8(v) => (crate::family::Format::U8, v),

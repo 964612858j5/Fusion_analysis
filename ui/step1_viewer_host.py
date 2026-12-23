@@ -97,7 +97,7 @@ class Step1TileProvider:
             dataset_path=base.dataset_path,
             dataset_fingerprint=base.dataset_fingerprint,
             stage="step1",
-            corrected_artifact=(repr((self._table.identity_token(), [(t.identity_token(), r["bbox"], r["polygon"])
+            corrected_artifact=(repr((self._roi_tables[0].identity_token(), [(t.identity_token(), r["bbox"], r["polygon"])
                                       for t, r in zip(self._roi_tables, self._roi_sources)]))
                                 if getattr(self, "_roi_tables", None) else self._table.identity_token()))
 
@@ -378,7 +378,8 @@ class Step1ViewerHost(QtWidgets.QWidget):
                     for r in roi_sources]
             self._dataset_path = dataset_path
             self._channel = channel
-            self.missing_notice = list(self._table.missing())
+            tables = getattr(getattr(self._stack, "provider", None), "_roi_tables", None) or [self._table]
+            self.missing_notice = list({item.channel: item for table in tables for item in table.missing()}.values())
             with perf_trace.span("step1.entry.stack_show"):
                 self._show(self._stack.view)
             self.refresh_status()

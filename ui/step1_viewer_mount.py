@@ -517,11 +517,8 @@ class Step1WholeSlideMount(QtCore.QObject):
             return False
         stack = self.host.stack
         provider = getattr(stack, "provider", None)
-        if getattr(provider, "_roi_tables", None):
-            provider._groups_failure = why
         _log.warning("Step1 Rust backend hands over to the Python GPU path: %s", why)
-        if not getattr(provider, "_roi_tables", None):
-            self._rust_refused = why
+        self._rust_refused = why
         self._adopt_label_sources()
         stack = self.host.stack
         was_active, paused = self._active, self._paused
@@ -629,6 +626,15 @@ class Step1WholeSlideMount(QtCore.QObject):
         return Step1GpuLayer(max_raw_texture_bytes=self._raw_texture_bytes,
                              require_hardware=True, labels=self._labels_wanted)
 
+    def set_group_visibility(self):
+        sources = self.viewer.roi_sources() if self.viewer.roi_sources else None
+        binding = self.gpu_binding
+        changed = bool(sources is not None and binding is not None and
+                       getattr(binding, "set_group_visibility", lambda _: False)(sources))
+        if changed:
+            self._refresh_notice()
+        return changed
+
     def _start_gpu_backend(self, stack):
         """Put the G1 layer on the EXISTING view and feed it from G2.
 
@@ -640,17 +646,17 @@ class Step1WholeSlideMount(QtCore.QObject):
         if not self._gpu_wanted or self.gpu_binding is not None:
             return False
         provider = getattr(stack, "provider", None)
-        grouped_failure = getattr(provider, "_groups_failure", "")
-        if not grouped_failure and self._rust_wanted and not self._rust_refused and self._start_rust_backend(stack):
+        if self._rust_wanted and not self._rust_refused and self._start_rust_backend(stack):
+            if getattr(provider, "_roi_tables", None):
+                self.viewer._single_roi_fallback = False
             return True
         provider = getattr(stack, "provider", None)
         if getattr(provider, "_roi_tables", None):
-            why = getattr(provider, "_groups_failure", "") or grouped_failure or self._rust_refused or "unsupported"
-            self._groups_notice = ("Not enough graphics memory to show all ROIs. Only the current ROI is shown."
-                                   if "groups_insufficient" in str(why) else
-                                   "Showing all ROIs needs a newer viewer core. Only the current ROI is shown.")
+            self._groups_notice = "Showing all ROIs needs a newer viewer core. Only the current ROI is shown."
             del provider._roi_tables
             del provider._roi_sources
+            self.viewer._token = provider.source_identity()
+            self.viewer._single_roi_fallback = True
             self._rust_refused = ""
             if self._rust_wanted and self._start_rust_backend(stack):
                 return True
@@ -1328,7 +1334,7 @@ class Step1WholeSlideMount(QtCore.QObject):
             return self._gpu_source_changed(reason)
         if self._display_filter is not None:
             return None                               # closed: never a CPU picture
-        stack = self.viewer.open()
+        stack = self.viewer.open(single_roi=getattr(self.viewer, "_single_roi_fallback", False))
         if stack is None:
             return None
         # A mount that wanted the GPU and never got it rebuilds its stack
@@ -1400,7 +1406,8 @@ class Step1WholeSlideMount(QtCore.QObject):
             return False
         if not self.viewer.source_moved():
             return False
-        self._groups_notice = ""
+        if self.gpu_binding is not None or not getattr(self.viewer, "_single_roi_fallback", False):
+            self._groups_notice = ""
         result = self.source_changed(reason)
         return result is not None
 
@@ -1556,6 +1563,8 @@ class Step1WholeSlideMount(QtCore.QObject):
         `_on_user_range` and the jumps through their own entries (A7)."""
         self._keep_camera_unless_resizing()
         self.publish_view_rect()
+        if getattr(self.gpu_binding, "_roi_tables", None):
+            self._refresh_notice()                    # inside or outside the shown ROIs
 
     def _on_user_range(self, *_args):
         self.publish_camera(self._camera_reason)
@@ -1662,15 +1671,16 @@ class Step1WholeSlideMount(QtCore.QObject):
             lines.append(self._groups_notice)
         elif stack is not None and self.gpu_binding is None and getattr(provider, "_roi_tables", None):
             lines.append("Showing all ROIs needs a newer viewer core. Only the current ROI is shown.")
-        if status and getattr(self.gpu_binding, "_roi_tables", None):
+        if getattr(self.gpu_binding, "_roi_tables", None):
             from .step1_viewer_host import STATUS_OUTSIDE_ROI
-            if status == STATUS_OUTSIDE_ROI:
+            if not status or status == STATUS_OUTSIDE_ROI:
                 rect = stack.view.view_box.viewRect()
                 x0, x1 = rect.x(), rect.x() + rect.width()
                 y0, y1 = rect.y(), rect.y() + rect.height()
-                if any(y1 > r["bbox"][0] and y0 < r["bbox"][1] and x1 > r["bbox"][2] and x0 < r["bbox"][3]
-                       for r in provider._roi_sources):
-                    status = ""
+                sources = getattr(getattr(self, "viewer", None), "roi_sources", None)
+                rois = sources() if sources else provider._roi_sources
+                status = "" if any(y1 > r["bbox"][0] and y0 < r["bbox"][1] and x1 > r["bbox"][2] and x0 < r["bbox"][3]
+                                   for r in (rois or ()) if r.get("visible", True)) else STATUS_OUTSIDE_ROI
         if status:
             lines.append(status)
         missing = list(self.host.missing_notice or ())
@@ -1715,7 +1725,7 @@ class Step1WholeSlideMount(QtCore.QObject):
                 f"{self._raw_texture_bytes // (1024 * 1024)} MiB has no "
                 f"room for them. Nothing is shown from partial data.")
         error = str(stats.get("last_error") or "")
-        if "budget" in error or "working set" in error:
+        if "budget" in error or "working set" in error or "GPU blocks" in error:
             lines.append(f"The display could not be composed: {error}")
         if stats.get("base_overflow_channels"):
             # block A9 S2b, delegated decision 2026-10-09 (codex astra high)

@@ -4,7 +4,7 @@
 //! .build_corrected_manifest`.
 
 use crate::cancel::Cancel;
-use crate::corrected::{ArraySpec, Group, Source, Step1Sources};
+use crate::corrected::{ArraySpec, Group, Product, Source, Step1Sources};
 use crate::fileid::FileId;
 use crate::py::to_py_err;
 use crate::reader::RawSource;
@@ -47,9 +47,7 @@ type DisplayTiff = Option<(std::sync::Arc<crate::reader::RawSource>, RawKind)>;
 fn source(d: &Bound<'_, PyDict>, tiff: &DisplayTiff) -> PyResult<Source> {
     let kind: String = item(d, "source")?.extract()?;
     match kind.as_str() {
-        "raw" => Ok(Source::Raw { index: match d.get_item("raw_channel")? {
-            Some(v) => v.extract()?, None => item(d, "index")?.extract()?,
-        } }),
+        "raw" => Ok(Source::Raw { index: item(d, "index")?.extract()? }),
         "display_tiff" => {
             let (src, kind) = tiff.as_ref()
                 .ok_or_else(|| PyValueError::new_err("display_tiff channel without a display_tiff manifest"))?;
@@ -58,6 +56,26 @@ fn source(d: &Bound<'_, PyDict>, tiff: &DisplayTiff) -> PyResult<Source> {
         }
         "missing" => Ok(Source::Missing { reason: item(d, "reason")?.extract()? }),
         "corrected" => {
+            if let Some(list) = d.get_item("products")? {
+                let mut products = Vec::new();
+                for entry in list.cast::<PyList>()?.iter() {
+                    if entry.is_none() {
+                        products.push(None);
+                    } else if let Source::Corrected { region, planes, u16, .. } = source(entry.cast::<PyDict>()?, tiff)? {
+                        products.push(Some(Product { region, planes, u16 }));
+                    } else {
+                        return Err(PyValueError::new_err("invalid corrected product"));
+                    }
+                }
+                let first = products.iter().flatten().next()
+                    .ok_or_else(|| PyValueError::new_err("corrected channel has no products"))?;
+                let region = crate::reduce::CorrectedRegion { array: first.region.array.clone(), bbox: first.region.bbox };
+                let planes = first.planes.iter().map(|(&stride, plane)| (stride, crate::corrected::Plane {
+                    array: plane.array.clone(), origin: plane.origin, display: plane.display,
+                })).collect();
+                let u16 = products.iter().flatten().all(|product| product.u16);
+                return Ok(Source::Corrected { region, planes, u16, products });
+            }
             let product = spec(item(d, "product")?.cast::<PyDict>()?)?;
             let mut planes = Vec::new();
             for p in item(d, "planes")?.cast_into::<PyList>()?.iter() {
@@ -103,13 +121,12 @@ pub(crate) fn parse(raw: &Bound<'_, PyDict>, sources: &Bound<'_, PyDict>)
     if let Some(value) = sources.get_item("groups")? {
         for value in value.cast::<PyList>()?.iter() {
             let d = value.cast::<PyDict>()?;
-            let members: Vec<u16> = item(d, "channels")?.extract()?;
             let bbox: [i64; 4] = item(d, "bbox")?.extract()?;
             let p = item(d, "polygon")?;
             let polygon: Option<Vec<[f32; 2]>> = if p.is_none() { None } else { Some(p.extract()?) };
-            groups.push(Group { channels: members, bbox, polygon, visible: true });
+            groups.push(Group { bbox, polygon, visible: true });
         }
-        crate::corrected::validate_groups(names.keys().copied(), &groups).map_err(PyValueError::new_err)?;
+        crate::corrected::validate_groups(&groups).map_err(PyValueError::new_err)?;
     }
     let roi = item(sources, "roi")?;
     Ok((raw_kind,
@@ -165,6 +182,15 @@ pub struct Step1Reader {
     budget: usize,
 }
 
+impl Step1Reader {
+    fn downsample(&self, level: usize) -> (f64, f64) {
+        let levels = &self.raw.manifest().levels;
+        let Some((first, current)) = levels.first().zip(levels.get(level)) else { return (1.0, 1.0) };
+        (first.height as f64 / current.height.max(1) as f64,
+         first.width as f64 / current.width.max(1) as f64)
+    }
+}
+
 #[pymethods]
 impl Step1Reader {
     /// `raw`: `build_raw_manifest`; `sources`: `build_corrected_manifest`.
@@ -194,9 +220,9 @@ impl Step1Reader {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(j) = jobs.get(i) else { return };
                     let src = &self.sources.channels[&j.0];
-                    let roi = self.sources.names.iter().find(|(_, n)| *n == &j.0).and_then(|(c, _)| self.sources.roi_of(*c));
+                    let roi = self.sources.roi;
                     match crate::step1_tile::read(src, &self.raw, self.raw_kind, roi, j.1,
-                                                  [j.2, j.3, j.4, j.5], j.6, j.7, self.budget, &|| true) {
+                                                  [j.2, j.3, j.4, j.5], j.6, j.7, self.budget, &|| true, &self.sources.groups, self.downsample(j.1)) {
                         Ok(_) => { done.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
                         Err(e) => { failure.lock().unwrap().get_or_insert(e); }
                     }
@@ -224,10 +250,10 @@ impl Step1Reader {
         let src = self.sources.channels.get(channel)
             .ok_or_else(|| PyValueError::new_err(format!("unknown channel {channel:?}")))?;
         let token = cancel.map(|c| c.inner.clone()).unwrap_or_default();
-        let roi = self.sources.names.iter().find(|(_, n)| *n == channel).and_then(|(c, _)| self.sources.roi_of(*c));
+        let roi = self.sources.roi;
         let tile = py.detach(|| crate::step1_tile::read(src, &self.raw, self.raw_kind, roi, level,
                                                         [y0, y1, x0, x1], stride, tile_size, self.budget,
-                                                        &|| token.wanted()))
+                                                        &|| token.wanted(), &self.sources.groups, self.downsample(level)))
             .map_err(to_py_err)?;
         let Some(t) = tile else { return Ok(None) };
         let d = PyDict::new(py);

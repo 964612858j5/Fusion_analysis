@@ -230,15 +230,128 @@ fn corrected_u16_tile(region: &CorrectedRegion, planes: &std::collections::HashM
     Ok(Some(Tile { rows, cols, values: Values::U16(values), valid }))
 }
 
+fn row_crossings(polygon: &[[f32; 2]], y: f64) -> Vec<f64> {
+    let mut crossings = Vec::new();
+    for i in 0..polygon.len() {
+        let a = polygon[i];
+        let b = polygon[(i + 1) % polygon.len()];
+        if (a[1] as f64 > y) != (b[1] as f64 > y) {
+            crossings.push((b[0] - a[0]) as f64 * (y - a[1] as f64)
+                / (b[1] - a[1]) as f64 + a[0] as f64);
+        }
+    }
+    crossings.sort_by(f64::total_cmp);
+    crossings
+}
+
+fn fill_neighbours(values: &mut [f32], rows: usize, cols: usize, bounds: [usize; 4]) {
+    let original = values.to_vec();
+    for y in bounds[0]..bounds[1] {
+        for x in bounds[2]..bounds[3] {
+            let i = y * cols + x;
+            if original[i].is_finite() { continue; }
+            for (dy, dx) in [(0, -1), (0, 1), (-1, 0), (1, 0),
+                             (-1, -1), (-1, 1), (1, -1), (1, 1)] {
+                let yy = y as isize + dy;
+                let xx = x as isize + dx;
+                if yy >= 0 && yy < rows as isize && xx >= 0 && xx < cols as isize {
+                    let v = original[yy as usize * cols + xx as usize];
+                    if v.is_finite() { values[i] = v; break; }
+                }
+            }
+        }
+    }
+}
+
+fn shared(products: &[Option<crate::corrected::Product>], groups: &[crate::corrected::Group],
+          rect: [i64; 4], stride: usize, ds: (f64, f64), u16_output: bool, budget: usize,
+          wanted: &dyn Fn() -> bool) -> Result<Option<Tile>> {
+    let (rows, cols) = ((rect[1]-rect[0]) as usize, (rect[3]-rect[2]) as usize);
+    let mut values = vec![f32::NAN; rows*cols];
+    let mut chosen = vec![false; rows*cols];
+    let mut coverage = vec![0u8; rows*cols];
+    for p in products.iter().flatten() {
+        if let Some(sub) = clip_to_roi(rect, stride, Some(p.region.bbox)) {
+            for y in sub[0]..sub[1] { for x in sub[2]..sub[3] {
+                let i = (y-rect[0]) as usize*cols + (x-rect[2]) as usize;
+                coverage[i] = coverage[i].saturating_add(1);
+            }}
+        }
+    }
+    for (n, product) in products.iter().enumerate() {
+        let Some(p) = product else { continue };
+        let Some(sub) = clip_to_roi(rect, stride, Some(p.region.bbox)) else { continue };
+        let tile = if p.u16 { corrected_u16_tile(&p.region, &p.planes, sub, stride, budget, wanted)? }
+                   else { corrected_tile(&p.region, &p.planes, sub, stride, budget, wanted)? };
+        let Some(tile) = tile else { return Ok(None) };
+        for y in 0..tile.rows {
+            let start = (sub[0]-rect[0]) as usize*cols + y*cols + (sub[2]-rect[2]) as usize;
+            if coverage[start..start+tile.cols].iter().all(|count| *count == 1) {
+                match &tile.values {
+                    Values::F32(v) => values[start..start+tile.cols].copy_from_slice(&v[y*tile.cols..(y+1)*tile.cols]),
+                    Values::U16(v) => if let Valid::Rect([a,b,c,d]) = tile.valid {
+                        if y >= a && y < b { for x in c..d { values[start+x] = v[y*tile.cols+x] as f32; } }
+                    },
+                    _ => {},
+                }
+                continue;
+            }
+            let group = groups.get(n);
+            let py = (sub[0] as f64 + y as f64 + 0.5) * ds.0;
+            let crossings = group.and_then(|g| g.polygon.as_ref())
+                .map(|poly| row_crossings(poly, py));
+            for x in 0..tile.cols {
+                let j = y * tile.cols + x;
+                let value = match &tile.values {
+                    Values::U16(v) => if matches!(tile.valid, Valid::Rect([a,b,c,d]) if y>=a && y<b && x>=c && x<d) { v[j] as f32 } else { f32::NAN },
+                    Values::F32(v) => v[j], _ => f32::NAN,
+                };
+                let i = start + x;
+                if coverage[i] == 1 { values[i] = value; continue; }
+                let px = (sub[2] as f64 + x as f64 + 0.5) * ds.1;
+                let inside = group.is_some_and(|g| match &crossings {
+                    Some(xs) => (xs.len() - xs.partition_point(|crossing| *crossing <= px)) % 2 == 1,
+                    None => px >= g.bbox[2] as f64 && px < g.bbox[3] as f64 &&
+                        py >= g.bbox[0] as f64 && py < g.bbox[1] as f64,
+                });
+                if inside || (!chosen[i] && value.is_finite() && (!values[i].is_finite() || value > values[i])) {
+                    values[i] = value;
+                }
+                chosen[i] |= inside;
+            }
+        }
+    }
+    if !wanted() { return Ok(None) }
+    if !u16_output { return Ok(Some(Tile { rows, cols, values: Values::F32(values), valid: Valid::Finite })) }
+    let mut bounds = [rows,0,cols,0];
+    for i in 0..values.len() { if values[i].is_finite() { let (y,x)=(i/cols,i%cols); bounds=[bounds[0].min(y),bounds[1].max(y+1),bounds[2].min(x),bounds[3].max(x+1)]; } }
+    if bounds[1]==0 { return Ok(Some(Tile { rows, cols, values: Values::U16(vec![0;rows*cols]), valid: Valid::Nothing })) }
+    fill_neighbours(&mut values, rows, cols, bounds);
+    Ok(Some(Tile { rows, cols, values: Values::U16(values.iter().map(|v| *v as u16).collect()), valid: Valid::Rect(bounds) }))
+}
+
 /// One tile; None when `wanted` turned false on the way (cancelled).
 #[allow(clippy::too_many_arguments)]
 pub fn read(source: &Source, raw: &RawSource, raw_kind: RawKind, roi: Option<[i64; 4]>, level: usize,
             rect: [i64; 4], stride: usize, tile_size: usize, budget: usize,
-            wanted: &dyn Fn() -> bool) -> Result<Option<Tile>> {
+            wanted: &dyn Fn() -> bool, groups: &[crate::corrected::Group], ds: (f64, f64)) -> Result<Option<Tile>> {
+    if !groups.is_empty() && matches!(source, Source::Raw { .. } | Source::DisplayTiff { .. })
+        && !groups.iter().any(|g| clip_to_roi(rect, stride, Some(g.bbox)).is_some()) {
+        let (rows, cols) = ((rect[1] - rect[0]) as usize, (rect[3] - rect[2]) as usize);
+        let kind = match source { Source::DisplayTiff { kind, .. } => *kind, _ => raw_kind };
+        let values = match kind {
+            RawKind::U8 => Values::U8(vec![0; rows * cols]),
+            RawKind::U16 => Values::U16(vec![0; rows * cols]),
+            _ => Values::F32(vec![0.0; rows * cols]),
+        };
+        return Ok(Some(Tile { rows, cols, values, valid: Valid::Nothing }));
+    }
     match source {
         Source::Raw { index } => raw_tile(raw, raw_kind, *index, level, rect, stride, roi).map(Some),
-        Source::Corrected { region, planes, u16: false } => corrected_tile(region, planes, rect, stride, budget, wanted),
-        Source::Corrected { region, planes, u16: true } => corrected_u16_tile(region, planes, rect, stride, budget, wanted),
+        Source::Corrected { products, u16, .. } if !products.is_empty() =>
+            shared(products, groups, rect, stride, ds, *u16, budget, wanted),
+        Source::Corrected { region, planes, u16: false, .. } => corrected_tile(region, planes, rect, stride, budget, wanted),
+        Source::Corrected { region, planes, u16: true, .. } => corrected_u16_tile(region, planes, rect, stride, budget, wanted),
         Source::DisplayTiff { src, kind, index } => raw_tile(src, *kind, *index, level, rect, stride, roi).map(Some),
         Source::Missing { .. } => Ok(Some(Tile { rows: tile_size, cols: tile_size,
                                                   values: Values::F32(vec![f32::NAN; tile_size * tile_size]),

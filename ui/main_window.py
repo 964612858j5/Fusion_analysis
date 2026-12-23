@@ -2670,7 +2670,7 @@ class MainWindow(QMainWindow):
                 if binding is not None and not hasattr(binding, "slot_groups") and stack is not None:
                     self._step3_apply_masks()
                     live = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi" and self._roi_id(r) not in self._disabled_region_ids]
-                    if len(live) >= 2 and not getattr(stack.provider, "_roi_sources", None):
+                    if live and not getattr(stack.provider, "_roi_sources", None):
                         self._refresh_core_outlines("step3")
                         table = getattr(stack.provider, "source_table", None)
                         current = self._active_roi or {}
@@ -2681,8 +2681,10 @@ class MainWindow(QMainWindow):
             mount.mask_status_changed.connect(mask_status_changed)
             def shown_rois():
                 from .step1_display_types import sanitize_roi_polygon
-                rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi" and self._roi_id(r) not in self._disabled_region_ids]
-                result = [{"name": r.get("name") or "", "bbox": r.get("bbox_fullres"), "polygon": r.get("polygon_fullres")} for r in rois]
+                rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+                result = [{"name": r.get("name") or "", "bbox": r.get("bbox_fullres"),
+                           "polygon": r.get("polygon_fullres"),
+                           "visible": self._roi_id(r) not in self._disabled_region_ids} for r in rois]
                 # Rectangular fallbacks draw first so valid polygons retain their pixels.
                 def refused(r):
                     y0, y1, x0, x1 = r["bbox"]
@@ -2696,8 +2698,13 @@ class MainWindow(QMainWindow):
                 def refresh_visibility(*_):
                     def refresh():
                         if self.__dict__.get("_current_step") == 3:
+                            notice = self._step3.viewer_notice()
+                            black = hasattr(notice, "_step3_original_style")
+                            rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+                            all_hidden = bool(rois) and all(self._roi_id(r) in self._disabled_region_ids for r in rois)
                             self._step3_sync_whole_slide_source("visibility")
-                            self._step3_apply_masks()
+                            if not (black or all_hidden):
+                                self._step3_apply_masks()
                             # after the outlines the sync has queued
                             QTimer.singleShot(0, self._step3_update_mask_hint)
                     if self.__dict__.get("_current_step") == 3:
@@ -2776,6 +2783,7 @@ class MainWindow(QMainWindow):
         if mount.host.stack is not None:
             try:
                 mount.sync_source("handoff")
+                getattr(mount, "set_group_visibility", lambda: False)()
                 mount.set_mode(self._step1_preview_mode)   # as Step1's entry
                 if mount.paused:
                     mount.resume_requests()
@@ -3746,9 +3754,13 @@ class MainWindow(QMainWindow):
         if mount is None or mount.host.stack is None:
             return False
         try:
+            if reason == "visibility":
+                if mount.set_group_visibility():
+                    QTimer.singleShot(0, lambda: self._refresh_core_outlines("step3"))
+                    return False
             moved = bool(mount.sync_source(reason))
-            if moved or reason != "visibility":
-                QTimer.singleShot(0, lambda: self._refresh_core_outlines("step3"))   # its view may be new
+            if moved or reason != "visibility" or len(self._rois) >= 2:
+                QTimer.singleShot(0, lambda: self._refresh_core_outlines("step3"))
             return moved
         except Exception as exc:                            # noqa: BLE001
             path = str(getattr(getattr(self, "loader", None), "filepath", "") or "")

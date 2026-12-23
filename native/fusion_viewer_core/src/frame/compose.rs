@@ -43,20 +43,9 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
                    view: [f64; 4], base_overflow: bool, pc: &mut PhaseClock)
                    -> Option<(Vec<(Ch, Vec<TileAt>)>, bool)> {
     // R7c step 3: the candidates, less the channels the gate keeps back
-    let mut group_rows = Vec::new();
-    let rows = if base_overflow { Vec::new() } else if core.groups.is_empty() {
-        let r = drawn_rows(core); shown_rows(core, r, view)
-    } else {
-        let all = drawn_rows(core);
-        let saved = core.roi_world;
-        for g in core.groups.clone().iter().filter(|g| g.visible) {
-            let [y0, y1, x0, x1] = g.bbox;
-            core.roi_world = Some([x0 as f64, x1 as f64, y0 as f64, y1 as f64]);
-            let selected = all.iter().filter(|(c, _)| g.channels.contains(c)).cloned().collect();
-            group_rows.push((g.clone(), shown_rows(core, selected, view)));
-        }
-        core.roi_world = saved;
-        group_rows.iter().flat_map(|(_, r)| r.iter().cloned()).collect()
+    let rows = if base_overflow { Vec::new() } else {
+        let candidates = drawn_rows(core);
+        shown_rows(core, candidates, view)
     };
     // S0-B: rows being prepared are fetched and uploaded, not composed
     let display = super::composed_display(core);
@@ -75,7 +64,11 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
     // the display's rows in order (a channel may have several, Fusion
     // groups), those of channels drawn now
     let drawn: std::collections::HashSet<_> = rows.iter().map(|(c, _)| *c).collect();
-    let params_rows: Vec<_> = display.iter().filter(|(c, _)| drawn.contains(c)).copied().collect();
+    let params_rows: Vec<_> = if base_overflow && !core.groups.is_empty() {
+        gpu.composed.as_ref().map(|key| key.params.clone()).unwrap_or_default()
+    } else {
+        display.iter().filter(|(c, _)| drawn.contains(c)).copied().collect()
+    };
     let (gl, render, timers) = (&gpu.gl, &mut gpu.render, &mut gpu.timers);
     unsafe { pc.begin(gl, timers, pt::TARGETS) };
     let made = unsafe { render.ensure_targets(gl, w.max(1), h.max(1)) };
@@ -111,17 +104,17 @@ pub(super) fn draw(core: &mut ViewerCore, rep: &mut FrameReport, fbo: u32, w: i3
                 }
             }
             pc.begin(gl, timers, pt::COMPOSE);
-            let done = if core.groups.is_empty() || base_overflow {
+            let done = if core.groups.is_empty() {
                 render.compose(gl, &gpu.vt, &gpu.store, rows_drawn, v32, core.smooth, core.fusion, &clip, true)
             } else {
                 let mut result = Ok(());
-                if group_rows.is_empty() {
+                let visible: Vec<_> = core.groups.iter().enumerate().filter(|(_, g)| g.visible).collect();
+                if visible.is_empty() || (base_overflow && params_rows.is_empty()) {
                     let empty = crate::render::Clip { scissor: Some([0, 0, 0, 0]), polygon: None };
                     result = render.compose(gl, &gpu.vt, &gpu.store, 0, v32, core.smooth, core.fusion, &empty, true);
                 }
-                for (i, (g, gr)) in group_rows.iter().enumerate() {
-                    let selected: std::collections::HashSet<_> = gr.iter().map(|(c, _)| *c).collect();
-                    let gp: Vec<_> = params_rows.iter().filter(|(c, _)| selected.contains(c)).copied().collect();
+                for (i, (group_index, g)) in visible.iter().enumerate().filter(|_| !base_overflow || !params_rows.is_empty()) {
+                    let gp: Vec<_> = params_rows.iter().filter(|(ch, _)| core.sources.of(*ch).is_none_or(|source| source.has_group_product(*group_index))).copied().collect();
                     let params = gpu.vt.params(&gp);
                     if let Err(e) = render.upload(gl, &mut gpu.vt, &params) { result = Err(e); break; }
                     let [y0, y1, x0, x1] = g.bbox;

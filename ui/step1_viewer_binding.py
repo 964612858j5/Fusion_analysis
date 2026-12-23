@@ -114,7 +114,7 @@ class Step1ViewerBinding(QtCore.QObject):
             return str(state.selected_channel() or "")
 
     # ── opening and rebinding ─────────────────────────────────────────
-    def open(self, channel=""):
+    def open(self, channel="", single_roi=False):
         """Show the current channel of the current handoff.
 
         Rebinds when the source identity moved -- a republished handoff, a
@@ -129,7 +129,7 @@ class Step1ViewerBinding(QtCore.QObject):
                       corrected_zarr_path=self.corrected_zarr_path(),
                       roi_name=self.roi_name(), roi_bbox=self.roi_bbox(),
                       handoff_revision=self.handoff_revision())
-        if self.roi_sources is not None:
+        if self.roi_sources is not None and not single_roi:
             kwargs["roi_sources"] = self.roi_sources()
 
         keep = None
@@ -172,12 +172,16 @@ class Step1ViewerBinding(QtCore.QObject):
         table = Step1SourceTable(**kwargs)
         current = getattr(self._token, "corrected_artifact", None)
         token = table.identity_token()
-        if rois is not None and len(rois) >= 2:
+        if getattr(self, "_single_roi_fallback", False):
+            shown = getattr(getattr(self.host.stack, "provider", None), "source_table", None)
+            if shown is not None and shown._roi_name != str(kwargs.get("roi_name") or ""):
+                return True
+        if rois is not None and len(rois) >= 2 and not getattr(self, "_single_roi_fallback", False):
             parts = []
             for roi in rois:
                 local = dict(kwargs, roi_name=roi["name"], roi_bbox=roi["bbox"])
                 parts.append((Step1SourceTable(**local).identity_token(), roi["bbox"], roi["polygon"]))
-            token = repr((token, parts))
+            token = repr((parts[0][0], parts))
         return token != current
 
     def _viewport(self):

@@ -39,9 +39,6 @@ struct FinePlan {
 
 pub struct Planner {
     pub pyr: Pyramid,
-    pub groups: Vec<(Vec<Ch>, [i64; 4])>,
-    pub insufficient: bool,
-    pub group_budget: Option<(u64, u64, HashMap<Ch, u64>, HashMap<u64, u64>)>,
     budgets: Budgets,
     max_coarse_tiles: usize,
     active: Vec<Ch>,
@@ -70,7 +67,7 @@ pub struct Planner {
 
 impl Planner {
     pub fn new(pyr: Pyramid, budgets: Budgets, max_coarse_tiles: usize) -> Self {
-        Planner { pyr, groups: Vec::new(), insufficient: false, group_budget: None, budgets, max_coarse_tiles, active: Vec::new(), coarse: HashMap::new(),
+        Planner { pyr, budgets, max_coarse_tiles, active: Vec::new(), coarse: HashMap::new(),
                   fine: HashMap::new(), plans: HashMap::new(), view: None, consumed: None,
                   epoch: 0, admission: None, texels: HashMap::new(), unavailable: HashSet::new(),
                   prefetch: prefetch::Mode::Off, tune: prefetch::Tune::default(),
@@ -108,44 +105,7 @@ impl Planner {
             .map(|c| self.texel(*c)).collect();
         let stale = !matches!(&self.admission, Some((v, k, _)) if *v == Some(view) && *k == texels);
         if stale {
-            let mut a = admit(&self.pyr, view.level, view.bbox_l0, &texels, &self.budgets);
-            if !self.groups.is_empty() {
-                let per: Vec<_> = self.groups.iter().filter_map(|(channels, _)| {
-                    let t: Vec<_> = channels.iter().filter(|c| self.active.contains(c) && !self.unavailable.contains(c)).map(|c| self.texel(*c)).collect();
-                    if t.is_empty() { None } else {
-                        let mut budget = self.budgets.clone();
-                        if let Some((full, raw, formats, blocks)) = &self.group_budget {
-                            let mut used = HashSet::new();
-                            used.insert(*raw);
-                            for c in channels.iter().filter(|c| self.active.contains(c)) {
-                                if let Some(f) = formats.get(c) { used.insert(*f); }
-                            }
-                            let reserve = used.iter().map(|f| blocks.get(f).copied().unwrap_or(0)).sum::<u64>();
-                            budget.total = Some(full.saturating_sub(reserve));
-                        }
-                        Some(admit(&self.pyr, view.level, view.bbox_l0, &t, &budget))
-                    }
-                }).collect();
-                self.insufficient = false;
-                if let Some(first) = per.first() {
-                    a = first.clone();
-                    self.insufficient = per.iter().any(|v| v.level != a.level || v.coarse_only != a.coarse_only || v.base_overflow);
-                    let (across, down) = self.pyr.grid(self.pyr.coarsest());
-                    let slot = (crate::geom::TILE * crate::geom::TILE) as u64;
-                    let coarse = across as u64 * down as u64 * slot * texels.iter().sum::<u64>();
-                    let mut fine = 0u64;
-                    if a.level != self.pyr.coarsest() {
-                        for (channels, bbox) in &self.groups {
-                            let rect = Some([bbox[2] as f64, bbox[3] as f64, bbox[0] as f64, bbox[1] as f64]);
-                            let n = a.tiles.iter().filter(|&&(tx, ty)| self.pyr.tile_world_rect(TileAt { level: a.level, tx, ty }).is_some_and(|r| overlaps(&r, &rect))).count() as u64;
-                            fine += n * slot * channels.iter().filter(|c| self.active.contains(c) && !self.unavailable.contains(c)).map(|c| self.texel(*c)).sum::<u64>();
-                        }
-                    }
-                    let used = coarse.saturating_add(fine);
-                    self.insufficient |= self.budgets.total.is_some_and(|t| used > t);
-                    a.share = self.budgets.total.map(|t| t.saturating_sub(used) / texels.len().max(1) as u64);
-                }
-            }
+            let a = admit(&self.pyr, view.level, view.bbox_l0, &texels, &self.budgets);
             self.admission = Some((Some(view), texels, a));
         }
         self.admission.as_ref().map(|(_, _, a)| a)
@@ -224,9 +184,7 @@ impl Planner {
         let view = self.view.unwrap();
         let a = self.admission().unwrap().clone();
         let level = a.level;
-        let roi = self.groups.iter().find(|(channels, _)| channels.contains(&c)).map(|(_, b)| Some([b[2] as f64, b[3] as f64, b[0] as f64, b[1] as f64]));
-        let keys: Vec<TileAt> = a.tiles.iter().map(|&(tx, ty)| TileAt { level, tx, ty })
-            .filter(|t| roi.is_none_or(|r| self.pyr.tile_world_rect(*t).is_some_and(|tr| overlaps(&tr, &r)))).collect();
+        let keys: Vec<TileAt> = a.tiles.iter().map(|&(tx, ty)| TileAt { level, tx, ty }).collect();
         let viewport = if !keys.is_empty() { a.rect } else {
             let ideal = self.pyr.cover(view.bbox_l0, view.level);
             self.pyr.tiles_world_rect(view.level, &ideal)
@@ -366,77 +324,3 @@ pub mod prefetch;
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod group_tests {
-    use super::*;
-
-    #[test]
-    fn groups_absent_plan_is_unchanged() {
-        let pyr = Pyramid { shapes: vec![(4096, 4096), (2048, 2048), (1024, 1024)] };
-        let budgets = Budgets { max_fine_tiles: 256, max_fine_bytes_per_channel: 48 << 20,
-                                total: Some(1 << 30), max_coarse_bytes: None };
-        let view = View { level: 0, bbox_l0: [0, 0, 1024, 1024], epoch: 1 };
-        let expected = admit(&pyr, view.level, view.bbox_l0, &[1, 1], &budgets);
-        let mut p = Planner::new(pyr, budgets, 1024);
-        p.set_active(vec![0, 1]);
-        p.set_view(view);
-        assert_eq!(p.admission(), Some(&expected));
-    }
-
-    fn grouped(total: u64) -> Planner {
-        let pyr = Pyramid { shapes: vec![(4096, 4096), (2048, 2048), (1024, 1024)] };
-        let b = Budgets { max_fine_tiles: 256, max_fine_bytes_per_channel: 48 << 20,
-                          total: Some(total), max_coarse_bytes: None };
-        let mut p = Planner::new(pyr, b, 1024);
-        p.groups = vec![(vec![0], [0, 512, 0, 512]), (vec![1], [512, 1024, 512, 1024])];
-        p.set_active(vec![0, 1]);
-        p.set_view(View { level: 0, bbox_l0: [0, 0, 1024, 1024], epoch: 1 });
-        p
-    }
-
-    #[test]
-    fn groups_plan_only_tiles_meeting_their_bbox() {
-        let p = grouped(1 << 30);
-        assert_eq!(p.plans[&0].expected, HashSet::from([TileAt { level: 0, tx: 0, ty: 0 }]));
-        assert_eq!(p.plans[&1].expected, HashSet::from([TileAt { level: 0, tx: 1, ty: 1 }]));
-    }
-
-    #[test]
-    fn groups_level_equals_each_roi_alone() {
-        let mut p = grouped(1 << 30);
-        let expected = admit(&p.pyr, 0, [0, 0, 1024, 1024], &[1], &p.budgets);
-        let actual = p.admission().unwrap();
-        assert_eq!((actual.level, actual.coarse_only), (expected.level, expected.coarse_only));
-        assert!(!p.insufficient);
-    }
-
-    #[test]
-    fn mixed_format_groups_never_silently_choose_coarser_than_alone() {
-        let mib = 1024 * 1024u64;
-        let pyr = Pyramid { shapes: vec![(3072, 3072), (1536, 1536)] };
-        let budgets = Budgets { max_fine_tiles: 256, max_fine_bytes_per_channel: 64 * mib,
-            total: Some(1408 * mib), max_coarse_bytes: None };
-        let alone_budget = Budgets { total: Some(1472 * mib), ..budgets.clone() };
-        let view = View { level: 0, bbox_l0: [0, 0, 3072, 3072], epoch: 1 };
-        let alone = admit(&pyr, 0, view.bbox_l0, &vec![2; 64], &alone_budget);
-        assert_eq!(alone.level, 0);
-        let reduced = admit(&pyr, 0, view.bbox_l0, &vec![2; 64], &budgets);
-        assert!(reduced.level > alone.level || reduced.coarse_only);
-        let mut p = Planner::new(pyr, budgets, 1024);
-        p.groups = vec![((0..64).collect(), [0, 3072, 0, 3072]), (vec![64], [0, 3072, 0, 3072])];
-        p.group_budget = Some((1536 * mib, 2, HashMap::from([(0, 2), (64, 4)]), HashMap::from([(2, 64*mib), (4, 64*mib)])));
-        p.set_texels((0..65).map(|c| (c, if c == 64 { 4 } else { 2 })).collect());
-        p.set_active((0..65).collect());
-        p.set_view(view);
-        let level = p.admission().unwrap().level;
-        assert!(p.insufficient || level == alone.level);
-    }
-
-    #[test]
-    fn groups_over_budget_are_insufficient() {
-        let mut p = grouped(5 * 512 * 512);
-        p.admission();
-        assert!(p.insufficient);
-    }
-}

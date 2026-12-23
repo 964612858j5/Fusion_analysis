@@ -129,6 +129,7 @@ class Step1CoreBinding(QtCore.QObject):
         self._ahead = False
         self._disposed = False
         self._unsupported = ""
+        self._capacity_error = ""
         self._active: Tuple[str, ...] = ()
         self._display = None
         self._missing_windows: Tuple[str, ...] = ()
@@ -142,11 +143,34 @@ class Step1CoreBinding(QtCore.QObject):
         layer.channel_names = self._names
         layer.expected_channels = lambda: len(self._active)
         layer.on_smooth_changed = self.refresh_display
-        layer.on_capacity = lambda: self._fallback(
-            "groups_insufficient" if self._roi_tables else
-            "the drawn channels need more GPU blocks of one format than one pass can bind")
+        layer.on_capacity = self._capacity
+        if hasattr(layer, "frameSwapped"):
+            layer.frameSwapped.connect(self._capacity_recovered)
         layer.on_failure = self._fallback
         self._connect_controller()
+
+    def set_group_visibility(self, sources):
+        if not self._roi_tables:
+            return False
+        for index, roi in enumerate(sources):
+            self.core.set_group_visible(index, bool(roi.get("visible", True)))
+        self.layer.update()
+        return True
+
+    def _capacity(self):
+        error = "the drawn channels need more GPU blocks of one format than one pass can bind"
+        if not self._roi_tables:
+            self._fallback(error)
+        elif self._capacity_error != error:
+            self._capacity_error = error
+            if self.on_status_changed is not None:
+                self.on_status_changed()
+
+    def _capacity_recovered(self):
+        if self._capacity_error and self.layer.last_report and not self.layer.last_report.get("capacity_exceeded"):
+            self._capacity_error = ""
+            if self.on_status_changed is not None:
+                self.on_status_changed()
 
     # ── the mount's lifecycle calls ───────────────────────────────────
     def source_changed(self) -> None:
@@ -258,6 +282,8 @@ class Step1CoreBinding(QtCore.QObject):
             return {"already_disposed": True, "published_channels": 0, "generations": 0}
         self._disposed = True
         self._disconnect_controller()
+        if hasattr(self.layer, "frameSwapped"):
+            self.layer.frameSwapped.disconnect(self._capacity_recovered)
         return {"already_disposed": False, "published_channels": 0, "generations": 0}
 
     # ── what the mount, the main window and the A9 tools read ─────────
@@ -276,8 +302,7 @@ class Step1CoreBinding(QtCore.QObject):
         missing = {m.channel: m.reason for m in (table.missing() if table is not None else ())}
         count = len(self._names)
         def names(indices):
-            limit = count * len(self._roi_tables) if self._roi_tables else count
-            return tuple(sorted({self._names[i % count] for i in indices if 0 <= i < limit})) if count else ()
+            return tuple(sorted({self._names[i] for i in indices if 0 <= i < count}))
         unavailable = {name: missing.get(name, "coarse budget refused")
                        for name in names(core.get("unavailable", ()))}
         return {
@@ -295,7 +320,7 @@ class Step1CoreBinding(QtCore.QObject):
             "resolution_limited": bool(core.get("resolution_limited", False)),
             "base_overflow_channels": int(core.get("base_overflow_channels", 0) or 0),
             "unavailable": unavailable,
-            "last_error": core.get("last_error") or None,
+            "last_error": core.get("last_error") or self._capacity_error or None,
             "descriptor_publications": self.publication_count,
             "deferred_uploads": int(report.get("deferred", 0) or 0),
             "unsupported": self._unsupported,
@@ -304,20 +329,8 @@ class Step1CoreBinding(QtCore.QObject):
             "core": core,
         }
 
-    def _channel_names(self, indices) -> Tuple[str, ...]:
-        return tuple(sorted(self._names[i] for i in indices if 0 <= i < len(self._names)))
-
     def idle(self) -> bool:
         return self._disposed or bool(self.core.idle())
-
-    # ── the rows the core draws ───────────────────────────────────────
-    def _drawable(self, channel) -> bool:
-        """In the slide and with a source (a missing product draws nothing,
-        as the Python path publishes no plane for it)."""
-        if channel not in self._index:
-            return False
-        table = getattr(self.stack.provider, "source_table", None)
-        return table is None or table.source_of(channel) != "missing"
 
     def _rows(self, display):
         """`(rows, active channels, missing windows)` as the Python layer
@@ -328,22 +341,19 @@ class Step1CoreBinding(QtCore.QObject):
         (group -1). A channel may be in several groups (several rows)."""
         rows, active, missing = [], [], []
         tables = self._roi_tables or (getattr(self.stack.provider, "source_table", None),)
-        roi_number = 0
 
         def row(channel, weight, color, group, group_weight):
             lo, hi, gamma = (float(v) for v in display.mappings[channel])
             r, g, b = (float(v) for v in color)
-            rows.append((roi_number * len(self._names) + self._index[channel], lo, hi, gamma, r, g, b, float(weight),
+            rows.append((self._index[channel], lo, hi, gamma, r, g, b, float(weight),
                          float(group), float(group_weight)))
             if channel not in active:
                 active.append(channel)
 
-        # Generate the ordinary row set independently for each table below.
         def ordinary():
-            nonlocal roi_number
-            table = tables[roi_number]
             def drawable(channel):
-                return channel in self._index and (table is None or table.source_of(channel) != "missing")
+                return channel in self._index and any(
+                    table is None or table.source_of(channel) != "missing" for table in tables)
             if display.mode == MODE_FUSION:
                 index = 0
                 for group, weights in display.groups.items():
@@ -376,8 +386,7 @@ class Step1CoreBinding(QtCore.QObject):
                         continue
                     row(channel, min(1.0, weight), display.colors.get(channel, (1.0, 1.0, 1.0)), 0, 0.0)
 
-        for roi_number in range(len(tables)):
-            ordinary()
+        ordinary()
         return rows, tuple(active), tuple(dict.fromkeys(missing))
 
     def _apply_polygon(self) -> None:
@@ -448,9 +457,6 @@ class Step1CoreBinding(QtCore.QObject):
 
     def _status_check(self) -> None:
         stats = self.core.stats()
-        if self._roi_tables and stats.get("groups_insufficient"):
-            self._fallback("groups_insufficient")
-            return
         limited = bool(stats.get("resolution_limited", False))
         if limited != self._limited:
             self._limited = limited
@@ -477,13 +483,14 @@ def build(mount, stack, budgets, *, legacy_order=None):
     table = getattr(stack.provider, "source_table", None)
     roi = table.roi_bbox() if table is not None else None
     sources = None
+    tables = None
     if table is not None:
         strides = [max(1, int(round(raw.level_downsample(level)))) for level in range(raw.num_levels)]
         tables = getattr(stack.provider, "_roi_tables", None)
         if tables:
-            if len(tables) * int(raw.num_channels) > 2048:
-                stack.provider._groups_failure = "groups_insufficient"
-                raise RuntimeError("groups_insufficient: too many texture layers")
+            why = adapter.core_unavailable_reason("0.3.1")
+            if why:
+                raise RuntimeError(why)
             if not getattr(fvc.ViewerCore, "SUPPORTS_GROUPS", False):
                 raise RuntimeError("viewer core does not support ROI groups")
             geometries = [(r["bbox"], r["polygon"]) for r in stack.provider._roi_sources]
@@ -502,6 +509,9 @@ def build(mount, stack, budgets, *, legacy_order=None):
         core = fvc.ViewerCore(manifest, config,
                               tuple(int(v) for v in roi) if roi else None,
                               sockets[1].fileno(), bool(tile_trace.ON), sources)
+        if tables:
+            for index, group in enumerate(stack.provider._roi_sources):
+                core.set_group_visible(index, bool(group.get("visible", True)))
     except CORE_ERRORS:
         for end in sockets:
             end.close()

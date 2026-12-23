@@ -778,7 +778,7 @@ def test_full_slide_has_no_strip_and_reads_files_once(app, tmp_path, monkeypatch
         w.close()
 
 
-def _runtime_fallback(app, tmp_path, monkeypatch, same_bbox=False):
+def _runtime_fallback(app, tmp_path, monkeypatch, same_bbox=False, follow=False):
     from block01.qt import QtCore
     from block01.ui.step1_core_binding import Step1CoreBinding
     from block01.ui.step3_core_labels import CoreLabelBinding
@@ -804,6 +804,7 @@ def _runtime_fallback(app, tmp_path, monkeypatch, same_bbox=False):
         assert getattr(provider, '_roi_sources', None)
         fake_gpu = Step1CoreBinding.__new__(Step1CoreBinding)
         QtCore.QObject.__init__(fake_gpu)
+        fake_gpu._roi_tables = None
         mount.gpu_binding = fake_gpu
         mount._gpu_wanted = True
         mount._rust_wanted = True
@@ -815,13 +816,21 @@ def _runtime_fallback(app, tmp_path, monkeypatch, same_bbox=False):
         monkeypatch.setattr(mount, '_stop_gpu_backend', stop)
         def start(stack):
             nonlocal binding
+            if follow and getattr(stack.provider, '_roi_tables', None):
+                return False
+            if follow:
+                mount.gpu_binding = fake_gpu
             binding = CoreLabelBinding(controller=stack.controller, layer=Layer(),
                                        level_shapes=[(2048, 2048)], tile_size=256)
             mount.label_binding = binding
             mount.mask_status_changed.emit()
             return True
         monkeypatch.setattr(mount, '_start_rust_backend', start)
-        monkeypatch.setattr(mount, 'activate', lambda: None)
+        def activate():
+            if follow and getattr(mount.host.stack.provider, '_roi_tables', None):
+                mount.gpu_binding = None
+                mount._start_gpu_backend(mount.host.stack)
+        monkeypatch.setattr(mount, 'activate', activate)
         calls = []
         original = w._step3_sync_whole_slide_source
         def sync(reason='handoff'):
@@ -831,13 +840,37 @@ def _runtime_fallback(app, tmp_path, monkeypatch, same_bbox=False):
         if same_bbox:                       # two triangles of one rectangle differ by name only
             provider.source_table._roi_bbox = tuple(w._rois[1]['bbox_fullres'])
             assert provider.source_table._roi_name == 'R1'
-        assert mount._rust_unsupported('groups_insufficient')
+        assert mount._rust_unsupported('GL error')
         viewer._pump(20)
         assert calls.count('fallback') == 1
         assert {w._step3_entries[k.partition('\x1e')[0]].roi_name
                 for k, _, _ in mount.mask_slots()} == {'R2'}
         viewer._pump(20)
         assert calls.count('fallback') == 1
+        if follow:
+            if getattr(mount.host.stack.provider, '_roi_tables', None):
+                mount.gpu_binding = None
+                assert mount._start_gpu_backend(mount.host.stack)
+            w._step3_roi_strip.chosen.emit(0)
+            viewer._pump(20)
+            assert w._active_roi['name'] == 'R1'
+            assert not getattr(mount.host.stack.provider, '_roi_sources', None)
+            assert mount.host.stack.provider.source_table._roi_name == 'R1'
+            w._step3_roi_strip.visibility_changed.emit(1, False)
+            viewer._pump(20)
+            assert mount.host.stack.provider.source_table._roi_name == 'R1'
+            w._step3_roi_strip.visibility_changed.emit(1, True)
+            w._step3_roi_strip.chosen.emit(1)
+            w._step3_roi_strip.visibility_changed.emit(0, False)
+            w._step3_roi_strip.visibility_changed.emit(2, False)
+            viewer._pump(20)
+            assert mount.host.stack.provider.source_table._roi_name == 'R2'
+            w._step3_roi_strip.visibility_changed.emit(0, True)
+            viewer._pump(20)
+            w._step3_roi_strip.chosen.emit(0)
+            w._step3_roi_strip.visibility_changed.emit(1, False)
+            viewer._pump(20)
+            assert mount.host.stack.provider.source_table._roi_name == 'R1'
     finally:
         if binding is not None:
             binding.dispose()
@@ -867,5 +900,125 @@ def test_each_visibility_change_reads_the_outlines_once(app, tmp_path, monkeypat
             w._step3_roi_strip.visibility_changed.emit(index, shown)
             viewer._pump(20)
             assert calls.count("step3") == 1, (shown, calls)
+    finally:
+        w.close()
+
+
+def test_group_capacity_keeps_the_binding_and_reports_once(monkeypatch):
+    from types import SimpleNamespace
+    from block01.ui import step1_core_binding as module
+    from block01.ui.step1_core_binding import Step1CoreBinding
+    monkeypatch.setattr(module, 'raw_provider_of', lambda provider: None)
+    monkeypatch.setattr(Step1CoreBinding, '_connect_controller', lambda self: None)
+    provider = SimpleNamespace(_roi_tables=[object(), object()], level_shape=lambda _: (10, 10))
+    layer = SimpleNamespace(last_report={})
+    errors, changes = [], []
+    binding = Step1CoreBinding(stack=SimpleNamespace(provider=provider, controller=None),
+        layer=layer, core=SimpleNamespace(stats=lambda: {}), channel_names=[],
+        build_display_snapshot=lambda: None, build_viewport_snapshot=lambda: None,
+        on_unsupported=errors.append)
+    binding.on_status_changed = lambda: changes.append(1)
+    layer.on_capacity()
+    layer.on_capacity()
+    assert not errors
+    assert changes == [1]
+    assert 'GPU blocks' in binding.stats()['last_error']
+
+
+def test_fallback_follows_a_newly_chosen_roi(app, tmp_path, monkeypatch):
+    _runtime_fallback(app, tmp_path, monkeypatch, follow=True)
+
+
+def test_fallback_same_bbox_rois_rebind(app, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from block01.ui.step1_viewer_binding import Step1ViewerBinding
+    from block01.viewer.step1_source import Step1SourceTable
+    bbox = (0, 100, 0, 100)
+    table = Step1SourceTable(roi_name='A', roi_bbox=bbox)
+    binding = SimpleNamespace(_single_roi_fallback=True,
+        host=SimpleNamespace(stack=SimpleNamespace(provider=SimpleNamespace(source_table=table))),
+        _token=SimpleNamespace(corrected_artifact=table.identity_token()))
+    assert not Step1ViewerBinding._source_moved(binding, roi_name='A', roi_bbox=bbox)
+    assert Step1ViewerBinding._source_moved(binding, roi_name='B', roi_bbox=bbox)
+
+
+def test_outside_notice_uses_shown_rois():
+    from types import SimpleNamespace
+    from block01.ui.step1_viewer_host import STATUS_OUTSIDE_ROI
+    from block01.ui.step1_viewer_mount import Step1WholeSlideMount
+    class Rect:
+        def x(self): return 0
+        def y(self): return 0
+        def width(self): return 10
+        def height(self): return 10
+    rois = [dict(bbox=(0, 10, 0, 10), visible=False), dict(bbox=(20, 30, 20, 30), visible=True)]
+    provider = SimpleNamespace(_roi_sources=rois)
+    stack = SimpleNamespace(provider=provider, view=SimpleNamespace(view_box=SimpleNamespace(viewRect=Rect)))
+    mount = SimpleNamespace(host=SimpleNamespace(status='', stack=stack, missing_notice=[]),
+        gpu_binding=SimpleNamespace(_roi_tables=[1, 2]), viewer=SimpleNamespace(roi_sources=lambda: rois),
+        _groups_notice='', _missing_windows=[], _gpu_refusals=lambda: '')
+    assert STATUS_OUTSIDE_ROI in Step1WholeSlideMount.notice(mount)
+    rois[0]['visible'] = True
+    assert STATUS_OUTSIDE_ROI not in Step1WholeSlideMount.notice(mount)
+    refreshed = []
+    mount._keep_camera_unless_resizing = mount.publish_view_rect = lambda: None
+    mount._refresh_notice = lambda: refreshed.append(True)
+    Step1WholeSlideMount._on_range_changed(mount)
+    assert refreshed == [True]
+
+
+def test_cpu_fallback_keeps_following_the_roi(app, tmp_path, monkeypatch):
+    rig, _ = _joint_window(app, tmp_path, monkeypatch)
+    w = rig.w
+    try:
+        viewer._enter(rig, 3)
+        mount = w._step3_mount
+        mount._gpu_wanted = mount._rust_wanted = True
+        monkeypatch.setattr(mount, '_start_rust_backend', lambda stack: False)
+        monkeypatch.setattr(mount, '_build_gpu_layer', lambda stack: None)
+        assert not mount._start_gpu_backend(mount.host.stack)
+        assert mount.viewer._single_roi_fallback
+        for index in (1, 2, 0):
+            w._step3_roi_strip.chosen.emit(index)
+            viewer._pump(10)
+            provider = mount.host.stack.provider
+            assert provider.source_table._roi_name == w._rois[index]['name']
+            assert not getattr(provider, '_roi_sources', None)
+        assert mount._groups_notice
+    finally:
+        w.close()
+
+
+def test_toggle_reaches_the_picture(app, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from block01.ui.step1_core_binding import Step1CoreBinding
+    for name in ('information', 'critical', 'warning'):
+        monkeypatch.setattr(QtWidgets.QMessageBox, name, staticmethod(lambda *args, **kwargs: None))
+    rig, _ = _joint_window(app, tmp_path, monkeypatch, names=('A', 'B'))
+    w = rig.w
+    try:
+        viewer._enter(rig, 3)
+        mount = w._step3_mount
+        calls = []
+        core = SimpleNamespace(set_group_visible=lambda i, shown: calls.append((i, shown)))
+        binding = SimpleNamespace(_roi_tables=[1, 2], core=core, layer=SimpleNamespace(update=lambda: None))
+        def set_visibility():
+            return Step1CoreBinding.set_group_visibility(binding, mount.viewer.roi_sources())
+        monkeypatch.setattr(mount, 'set_group_visibility', set_visibility)
+        from block01.ui import roi_strip
+        class Menu(QtWidgets.QMenu):
+            def exec(self, pos):
+                self.actions()[0].trigger()
+        monkeypatch.setattr(roi_strip, 'QMenu', Menu)
+        strip = w._step3_roi_strip
+        def toggle(i):
+            calls.clear()
+            strip._show_visibility_menu(i, strip.mapToGlobal(strip.rect().center()))
+            viewer._pump(10)
+        toggle(0)
+        assert calls[-2:] == [(0, False), (1, True)]
+        toggle(1)
+        toggle(0)
+        assert calls[-2:] == [(0, True), (1, False)]
     finally:
         w.close()

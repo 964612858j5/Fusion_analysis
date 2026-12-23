@@ -291,7 +291,6 @@ impl ViewerCore {
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let mut core = self.inner.borrow_mut();
         let stats = super::stats::stats(py, &mut core)?;
-        stats.set_item("groups_insufficient", core.planner.insufficient)?;
         Ok(stats)
     }
 

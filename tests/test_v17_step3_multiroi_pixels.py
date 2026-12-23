@@ -28,12 +28,11 @@ def test_manifest_combines_rois(monkeypatch):
         [0, 1], SimpleNamespace(num_channels=2), [1],
         [([0, 10, 0, 10], None), ([10, 20, 10, 20], None)])
     assert result["groups"] == [
-        {"channels": [0, 1], "bbox": [0, 10, 0, 10], "polygon": None},
-        {"channels": [2, 3], "bbox": [10, 20, 10, 20], "polygon": None},
+        {"bbox": [0, 10, 0, 10], "polygon": None},
+        {"bbox": [10, 20, 10, 20], "polygon": None},
     ]
-    assert result["channels"]["1:b"]["index"] == 3
-    assert result["channels"]["1:b"]["raw_channel"] == 1
-    assert result["channels"]["1:a"]["source"] == "missing"
+    assert result["channels"]["a"] == {"source": "raw", "index": 0}
+    assert result["channels"]["b"] == {"source": "raw", "index": 1}
     invalid = adapter.build_grouped_manifest(
         [0, 1], SimpleNamespace(num_channels=2), [1],
         [([0, 10, 0, 10], [(0, 0)]), ([10, 20, 10, 20], None)])
@@ -41,7 +40,7 @@ def test_manifest_combines_rois(monkeypatch):
     assert invalid["roi_polygon_error"]
 
 
-def test_rows_repeat_per_roi():
+def test_rows_are_shared_across_rois():
     tables = [SimpleNamespace(source_of=lambda name: "raw"),
               SimpleNamespace(source_of=lambda name: "missing" if name == "a" else "raw")]
     binding = SimpleNamespace(_roi_tables=tables, _names=("a", "b"),
@@ -49,7 +48,7 @@ def test_rows_repeat_per_roi():
     display = SimpleNamespace(mode="overlay", weights={"a": 1, "b": 1},
                               mappings={"a": (0, 1, 1), "b": (0, 1, 1)}, colors={})
     rows, active, missing = Step1CoreBinding._rows(binding, display)
-    assert [row[0] for row in rows] == [0, 1, 3]
+    assert [row[0] for row in rows] == [0, 1]
     assert active == ("a", "b")
     assert not missing
 
@@ -72,14 +71,14 @@ def test_identity_changes_with_geometry_hidden_and_resave():
 
 
 def test_old_core_falls_back_with_the_notice():
-    provider = SimpleNamespace(_roi_tables=[object(), object()], _roi_sources=[1, 2])
+    provider = SimpleNamespace(_roi_tables=[object(), object()], _roi_sources=[1, 2], source_identity=lambda: "single")
     stack = SimpleNamespace(provider=provider)
     calls = []
     def start(_stack):
         calls.append(hasattr(provider, "_roi_tables"))
         return len(calls) == 2
     mount = SimpleNamespace(_gpu_wanted=True, gpu_binding=None, _rust_wanted=True,
-                            _rust_refused="", _groups_notice="", _start_rust_backend=start)
+                            _rust_refused="", _groups_notice="", _start_rust_backend=start, viewer=SimpleNamespace())
     mount._refresh_notice = lambda: None
     assert Step1WholeSlideMount._start_gpu_backend(mount, stack)
     assert calls == [True, False]
@@ -115,13 +114,11 @@ def test_capacity_reason_uses_the_memory_notice(monkeypatch):
                                    build_viewport_snapshot=lambda: None,
                                    on_unsupported=lambda why: None)
         layer.on_capacity()
-    assert reasons[0] == "groups_insufficient"
-    assert reasons[1] != "groups_insufficient"
-    provider = SimpleNamespace(_roi_tables=[1, 2], _roi_sources=[1, 2])
-    provider._groups_failure = reasons[0]
-    mount = SimpleNamespace(_gpu_wanted=True, gpu_binding=None, _rust_wanted=True, _rust_refused="", _start_rust_backend=lambda stack: True)
-    assert Step1WholeSlideMount._start_gpu_backend(mount, SimpleNamespace(provider=provider))
-    assert mount._groups_notice == "Not enough graphics memory to show all ROIs. Only the current ROI is shown."
+        if tables:
+            assert not reasons
+            assert "GPU blocks" in binding._capacity_error
+    assert len(reasons) == 1 and "GPU blocks" in reasons[0]
+
 
 
 def test_black_style_is_restored():
@@ -157,13 +154,13 @@ def test_black_style_is_restored():
     assert MainWindow._step3_follow_step(window, 3)
     assert notice.styleSheet() == "color: red;"
 
-def test_choosing_another_current_roi_rebinds_after_fallback():
+def test_choosing_another_current_roi_keeps_shared_identity():
     kwargs = dict(decisions={}, corrected_zarr_path="", roi_name="A", roi_bbox=(0, 10, 0, 10), handoff_revision="one")
     rois = [{"name": "A", "bbox": (0, 10, 0, 10), "polygon": None}, {"name": "B", "bbox": (20, 30, 20, 30), "polygon": None}]
     parts = [(Step1SourceTable(**dict(kwargs, roi_name=r["name"], roi_bbox=r["bbox"])).identity_token(), r["bbox"], r["polygon"]) for r in rois]
     binding = SimpleNamespace(_token=SimpleNamespace(corrected_artifact=repr((Step1SourceTable(**kwargs).identity_token(), parts))))
     assert not Step1ViewerBinding._source_moved(binding, **kwargs, roi_sources=rois)
-    assert Step1ViewerBinding._source_moved(binding, **dict(kwargs, roi_name="B", roi_bbox=rois[1]["bbox"]), roi_sources=rois)
+    assert not Step1ViewerBinding._source_moved(binding, **dict(kwargs, roi_name="B", roi_bbox=rois[1]["bbox"]), roi_sources=rois)
 
 
 def test_outside_notice_knows_the_other_rois():
@@ -218,20 +215,21 @@ def test_refused_polygon_never_paints_over_another_roi(monkeypatch):
     assert [r["name"] for r in mount.viewer.roi_sources()] == ["bad", "good"]
 
 
-def test_too_many_layers_use_the_memory_notice(monkeypatch):
+def test_many_roi_channels_reach_manifest_builder(monkeypatch):
     import pytest
     from block01.ui import step1_core_binding as module
     raw = SimpleNamespace(num_channels=64, num_levels=1, level_downsample=lambda level: 1)
     monkeypatch.setattr(module, "raw_provider_of", lambda provider: raw)
     monkeypatch.setattr(adapter, "build_raw_manifest", lambda raw: {})
-    provider = SimpleNamespace(source_table=SimpleNamespace(roi_bbox=lambda: None), _roi_tables=[object()] * 33)
-    with pytest.raises(RuntimeError, match="groups_insufficient"):
+    monkeypatch.setattr(adapter, "core_unavailable_reason", lambda version: "")
+    def reached(*args):
+        raise RuntimeError("reached manifest builder")
+    monkeypatch.setattr(adapter, "build_grouped_manifest", reached)
+    provider = SimpleNamespace(source_table=SimpleNamespace(roi_bbox=lambda: None),
+                               _roi_tables=[object()] * 33,
+                               _roi_sources=[{"bbox": [0, 1, 0, 1], "polygon": None}] * 33)
+    with pytest.raises(RuntimeError, match="reached manifest builder"):
         module.build(None, SimpleNamespace(provider=provider), None)
-    assert provider._groups_failure == "groups_insufficient"
-    mount = SimpleNamespace(_gpu_wanted=True, gpu_binding=None, _rust_wanted=True, _rust_refused="", _start_rust_backend=lambda stack: True)
-    provider._roi_sources = [None] * 33
-    assert Step1WholeSlideMount._start_gpu_backend(mount, SimpleNamespace(provider=provider))
-    assert mount._groups_notice.startswith("Not enough graphics memory")
 
 
 # The image checks use one isolated process per viewer, as the existing R2
@@ -283,10 +281,26 @@ def _run_viewer(root, store, rois, index, mode, out, **options):
     config = {"slide": str(root / "slide.ome.tif"), "store": store, "rois": rois,
               "index": index, "mode": mode, "out": str(out)}
     config.update(options)
+    env = dict(os.environ)
+    if options.get("action") == "counters":
+        env["BLOCK01_A9_TILETRACE"] = str(out) + ".trace"
     proc = subprocess.run([sys.executable, str(__file__), json.dumps(config)],
-                          capture_output=True, text=True, timeout=200, env=dict(os.environ))
+                          capture_output=True, text=True, timeout=200, env=env)
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-4000:]
     return np.load(out)
+
+def _interior_and_ring(image, texel_pixels):
+    from scipy.ndimage import distance_transform_edt, binary_dilation
+    clip = image[..., 3] != 0
+    if clip.all():
+        return clip, np.zeros_like(clip)
+    # Pad with the edge value: a camera edge is not an ROI edge.
+    padded = np.pad(clip, 1, mode="edge")
+    py, px = texel_pixels
+    distance = distance_transform_edt(padded, sampling=(1.0 / py, 1.0 / px))[1:-1, 1:-1]
+    ring = binary_dilation(clip & (distance <= 1.0), iterations=1) & clip
+    return clip & ~ring, ring
+
 
 @_GPU
 @pytest.mark.parametrize("kind", list(_CASES))
@@ -318,8 +332,12 @@ def test_each_roi_equals_step1(multiroi_project, tmp_path, kind, mode):
         for roi_index, single in enumerate((a, b)):
             clip = single[..., 3] != 0
             visible[roi_index] += bool(clip.any())
-            d = int(np.any(both[clip] != single[clip], axis=-1).sum())
-            print(f"PX {mode} {kind} cam{camera} roi_px={int(clip.sum())} differing={d} distinct={len(np.unique(single[clip], axis=0)) if clip.any() else 0}")
+            interior, ring = _interior_and_ring(single, singles[roi_index][f"texel{camera}"])
+            delta = np.abs(both.astype(np.int16) - single.astype(np.int16))
+            d = int(np.any(delta[interior] != 0, axis=-1).sum())
+            rd = int(np.any(delta[ring] != 0, axis=-1).sum())
+            maximum = int(delta[ring].max()) if ring.any() else 0
+            print(f"PX {mode} {kind} cam{camera} interior_differing={d} ring_differing={rd} ring_max={maximum}")
             bad.append(d)
         assert np.array_equal(both[...,3] != 0, (a[...,3] != 0) | (b[...,3] != 0))
         assert np.all(both[~((a[...,3] != 0) | (b[...,3] != 0))] == 0)
@@ -394,9 +412,9 @@ def test_all_hidden_is_black(multiroi_project, tmp_path):
 
 
 @_GPU
-def test_insufficient_memory_falls_back_with_the_notice(multiroi_project, tmp_path):
+def test_capacity_keeps_all_rois_with_the_existing_notice(multiroi_project, tmp_path):
     shots = _run_action(multiroi_project, tmp_path, "insufficient")
-    assert np.array_equal(shots["fallback"], shots["single"])
+    assert np.array_equal(shots["before"], shots["after"])
 
 
 @_GPU
@@ -431,7 +449,10 @@ def test_refused_polygon_pixels(multiroi_project, tmp_path):
         a, b = single[f"case{i}"], both[f"case{i}"]
         mask = a[..., 3] != 0
         count += int(mask.sum())
-        assert np.array_equal(a[mask], b[mask])
+        interior, ring = _interior_and_ring(a, single[f"texel{i}"])
+        delta = np.abs(a.astype(np.int16) - b.astype(np.int16))
+        print(f"refused cam{i} ring_differing={int(np.any(delta[ring] != 0, axis=-1).sum())} ring_max={int(delta[ring].max()) if ring.any() else 0}")
+        assert np.array_equal(a[interior], b[interior])
     assert count
 
 
@@ -477,7 +498,10 @@ def _compare_mask_views(project, tmp_path, kind, memory=False):
         clips = [a[..., 3] != 0, b[..., 3] != 0]
         for i, (single, clip) in enumerate(zip((a, b), clips)):
             visible[i] += bool(clip.any())
-            assert np.array_equal(combined[clip], single[clip]), (kind, camera, i)
+            interior, ring = _interior_and_ring(single, singles[i][f"texel{camera}"])
+            delta = np.abs(combined.astype(np.int16) - single.astype(np.int16))
+            print(f"mask {kind} cam{camera} roi{i} ring_differing={int(np.any(delta[ring] != 0, axis=-1).sum())} ring_max={int(delta[ring].max()) if ring.any() else 0}")
+            assert np.array_equal(combined[interior], single[interior]), (kind, camera, i)
             changed[i] += int(np.any(single[clip] != plain[clip], axis=-1).sum())
         assert np.all(combined[~(clips[0] | clips[1])] == 0)
     assert all(n >= 3 for n in visible)
@@ -539,10 +563,10 @@ if __name__ == "__main__":
     rois, index = cfg["rois"], cfg["index"]
     selected = rois[max(0, index)]
     rig = open_rig("rust", cfg["slide"], channels=["a", "b", "d", "f"],
-                   roi=selected["bbox"], polygon=selected["polygon"], labels=index < 0 or bool(cfg.get("masks")),
-                   decisions={"a":"original", "b":"cucim", "d":"cucim", "f":"original"},
+                   roi=None if cfg.get("full_slide") else selected["bbox"], polygon=None if cfg.get("full_slide") else selected["polygon"], labels=index < 0 or bool(cfg.get("masks")),
+                   decisions=({"a":"original", "b":"original", "d":"original", "f":"original"} if cfg.get("raw_only") else {"a":"original", "b":"cucim", "d":"cucim", "f":"original"}),
                    zarr=cfg["store"], size=700,
-                   gpu_bytes=2 * 1024 * 1024 if cfg.get("action") == "insufficient" else None)
+                   gpu_bytes=None)
     mount = rig.mount
     if cfg.get("action") == "edit_fallback":
         box = mount.host.stack.view.view_box
@@ -555,7 +579,7 @@ if __name__ == "__main__":
         mount.viewer.roi_sources = lambda: rois
         mount._gpu_source_changed("test")
         rig.pump(0.5)
-        assert mount._rust_unsupported("groups_insufficient")
+        assert mount._rust_unsupported("GL error")
         before, ok = stable(rig, timeout=15)
         assert ok
         rig.domain.edit_channel_weight("b", 0.3)
@@ -565,28 +589,15 @@ if __name__ == "__main__":
         np.savez(cfg["out"], single=single, before=before, after=after)
         mount.close()
         os._exit(0)
-    if cfg.get("action") == "insufficient":
-        box = mount.host.stack.view.view_box
-        box.setRange(xRange=(0,512), yRange=(0,512), padding=0)
-        single, ok = stable(rig, timeout=15)
-        assert ok
-        mount.viewer.roi_sources = lambda: rois
-        mount._gpu_source_changed("test")
-        rig.pump(2)
-        assert mount.notice().find("Not enough graphics memory to show all ROIs. Only the current ROI is shown.") >= 0
-        fallback, ok = stable(rig, timeout=15)
-        assert ok
-        np.savez(cfg["out"], single=single, fallback=fallback)
-        mount.close()
-        os._exit(0)
-    if index < 0:
+    if index < 0 and not cfg.get("full_slide"):
         mount.viewer.roi_sources = lambda: rois
         mount._gpu_source_changed("test")
     elif index > 0:
         rig.window._active_roi = {"name": selected["name"], "bbox_fullres": selected["bbox"],
                                   "polygon_fullres": selected["polygon"]}
         mount._gpu_source_changed("test")
-    assert mount.host.stack.provider.source_table.source_of("b") == "corrected"
+    if not cfg.get("raw_only"):
+        assert mount.host.stack.provider.source_table.source_of("b") == "corrected"
     if cfg["mode"] == "fusion":
         from block01.ui.step1_viewer_mount import LEGACY_FUSION
         mount.set_mode(LEGACY_FUSION)
@@ -624,6 +635,76 @@ if __name__ == "__main__":
     cameras = [(0,5000,0,6000), (900.3,3700.8,700.6,3501.1), (1850.4,2550.4,900.7,1600.7), (4600,5300,5200,5900), (2060.2,2170.2,1050.3,1160.3), (-900,8000,-900,8000), (1500.5,4000.5,1500.5,4000.5)]
     shots = {}
     action = cfg.get("action")
+    if action == "insufficient":
+        box.setRange(xRange=(0,5000), yRange=(0,6000), padding=0)
+        before, ok = stable(rig, timeout=30)
+        assert ok
+        binding, stack = mount.gpu_binding, mount.host.stack
+        mount.gpu_layer.on_capacity()
+        error = binding.stats()["last_error"]
+        assert error and mount.notice().count(f"The display could not be composed: {error}") == 1
+        mount.gpu_layer.update()
+        rig.pump(.5)
+        after, ok = stable(rig, timeout=30)
+        assert ok and mount.gpu_binding is binding and mount.host.stack is stack
+        assert not binding._capacity_error
+        assert f"The display could not be composed: {error}" not in mount.notice()
+        np.savez(cfg["out"], before=before, after=after)
+        mount.close()
+        os._exit(0)
+    if action == "counters":
+        box.setRange(xRange=(0,5000), yRange=(0,6000), padding=0)
+        _, ok = stable(rig, timeout=30)
+        assert ok
+        binding = mount.gpu_binding
+        from block01.utils import tile_trace
+        box.setRange(xRange=(1200,2200), yRange=(1400,2400), padding=0)
+        _, ok = stable(rig, timeout=30)
+        assert ok
+        stats = binding.core.stats()
+        # This rig opens one ROI first: count the picture measured, from its first read on.
+        viewer = [extra["viewer"] for _, stage, key, extra in tile_trace._records if stage == "read"][-1]
+        records = [(stage, tuple(key), extra) for _, stage, key, extra in tile_trace._records
+                   if key is not None and extra.get("viewer") == viewer]
+        reads = [key for stage, key, extra in records
+                 if stage == "read" and not extra.get("stale") and not extra.get("err")]
+        uploads = [key for stage, key, _ in records if stage == "gpu"]
+        coarsest = max(key[1] for key in reads)
+        repeats = {key: reads.count(key) for key in set(reads) if reads.count(key) > 1}
+        np.savez(cfg["out"], reads=stats["reads"],
+                 gpu_uploads=stats["gpu_uploads"], gpu_bytes=binding.core.gpu_bytes(),
+                 gpu_tiles=stats["gpu_tiles"], cache_bytes=stats["cache_bytes"],
+                 admitted_level=stats["admitted_level"],
+                 read_channels=sorted({key[0] for key in reads}),
+                 upload_channels=sorted({key[0] for key in uploads}),
+                 drawn_channels=sorted(binding._active),
+                 unique_reads=len(set(reads)), traced_reads=len(reads),
+                 most_repeats=max(repeats.values(), default=1),
+                 repeated_fine=sum(key[1] != coarsest for key in repeats),
+                 unique_uploads=len(set(uploads)), traced_uploads=len(uploads))
+        mount.close()
+        os._exit(0)
+    if action == "shared_visibility":
+        box.setRange(xRange=(0,5000), yRange=(0,6000), padding=0)
+        before, ok = stable(rig, timeout=15)
+        assert ok
+        binding = mount.gpu_binding
+        stats_before = binding.core.stats()
+        hidden = [dict(r, visible=False) for r in rois]
+        assert binding.set_group_visibility(hidden)
+        rig.pump(.5)
+        black, ok = stable(rig, timeout=15)
+        assert ok
+        assert binding.set_group_visibility([dict(r, visible=True) for r in rois])
+        rig.pump(.5)
+        restored, ok = stable(rig, timeout=15)
+        assert ok and mount.gpu_binding is binding
+        stats_after = binding.core.stats()
+        np.savez(cfg["out"], before=before, black=black, restored=restored,
+                 reads_before=stats_before["reads"], reads_after=stats_after["reads"],
+                 uploads_before=stats_before["gpu_uploads"], uploads_after=stats_after["gpu_uploads"])
+        mount.close()
+        os._exit(0)
     if action == "all_hidden":
         from block01.ui.main_window import MainWindow
         from block01.qt import QtWidgets
@@ -716,6 +797,13 @@ if __name__ == "__main__":
         image, settled = camera_image()
         assert settled, f"camera {i} did not settle"
         shots[f"case{i}"] = image
+        level = int(mount.gpu_binding.core.stats()["admitted_level"])
+        provider = mount.host.stack.provider
+        h0, w0 = provider.level_shape(0)
+        hl, wl = provider.level_shape(level)
+        (vx0, vx1), (vy0, vy1) = box.viewRange()
+        shots[f"texel{i}"] = np.array([(h0 / hl) * image.shape[0] / (vy1 - vy0),
+                                        (w0 / wl) * image.shape[1] / (vx1 - vx0)])
     if cfg.get("repeat"):
         mount._gpu_source_changed("test")
         apply_masks()

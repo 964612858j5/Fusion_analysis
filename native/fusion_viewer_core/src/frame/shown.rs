@@ -10,6 +10,7 @@ use crate::viewer::ViewerCore;
 /// within `slack` (one coarsest-level pixel) of that OUTER edge counts as
 /// reaching it. The region itself is never shrunk, so it stays non-empty.
 pub(crate) fn reach(mut r: [f64; 4], outer: [f64; 4], slack: (f64, f64)) -> [f64; 4] {
+    if r[0] >= outer[1] || r[1] <= outer[0] || r[2] >= outer[3] || r[3] <= outer[2] { return r; }
     let (sx, sy) = slack;
     if (r[0] - outer[0]).abs() <= sx { r[0] = r[0].min(outer[0]); }
     if (r[1] - outer[1]).abs() <= sx { r[1] = r[1].max(outer[1]); }
@@ -32,11 +33,23 @@ pub(crate) fn shown_rows(core: &mut ViewerCore, rows: Vec<(Ch, Vec<TileAt>)>, vi
     let region = [view[0].max(outer[0]), view[1].min(outer[1]), view[2].max(outer[2]), view[3].min(outer[3])];
     let (ds_y, ds_x) = core.pyr.ds_yx(core.pyr.coarsest());
     let store = &gpu.store;
+    let groups = &core.groups;
+    let sources = &core.sources;
     let planner = &mut core.planner;
     rows.into_iter().filter(|(c, tiles)| {
-        let rects = || tiles.iter().filter_map(|t| store.meta.get(&(*c, *t)).and_then(|m| m.valid))
-            .map(|r| reach(r, outer, (ds_x, ds_y))).collect();
-        planner.shown(*c, region, &rects)
+        let regions: Vec<_> = if groups.is_empty() { vec![(region, outer)] } else {
+            groups.iter().enumerate().filter(|(i, _)| sources.of(*c).is_none_or(|source| source.has_group_product(*i))).filter_map(|(_, g)| {
+                let [y0, y1, x0, x1] = g.bbox;
+                let edge = [x0 as f64, x1 as f64, y0 as f64, y1 as f64];
+                let r = [region[0].max(edge[0]), region[1].min(edge[1]),
+                         region[2].max(edge[2]), region[3].min(edge[3])];
+                (r[0] < r[1] && r[2] < r[3]).then_some((r, edge))
+            }).collect()
+        };
+        let required: Vec<_> = regions.iter().map(|(r, _)| *r).collect();
+        let rects = |i: usize| tiles.iter().filter_map(|t| store.meta.get(&(*c, *t)).and_then(|m| m.valid))
+            .map(|r| reach(r, regions[i].1, (ds_x, ds_y))).collect();
+        planner.shown_regions(*c, &required, &rects)
     }).collect()
 }
 
@@ -59,5 +72,12 @@ mod tests {
         let r = reach([1000.0, 2000.0, 1000.0, 2000.0], OUTER, (8.0, 8.0));
         assert_eq!(r, [1000.0, 2000.0, 1000.0, 2000.0]);
         assert!(!covered([1000.0, 2004.0, 1000.0, 2000.0], &[r]));
+    }
+
+    #[test]
+    fn adjacent_tile_cannot_cover_another_roi() {
+        let roi = [16384.0, 16408.0, 0.0, 100.0];
+        let tile = [0.0, 16384.0, 0.0, 100.0];
+        assert!(!covered(roi, &[reach(tile, roi, (32.0, 32.0))]));
     }
 }

@@ -45,8 +45,11 @@ jobs:
           rec=.block01/install.env
           cp "$rec" "$rec.bak"
           sed -i '' 's|^BLOCK01_CHECKOUT=.*$|BLOCK01_CHECKOUT=/elsewhere|' "$rec"
-          out=$(/bin/bash scripts/block01 2>&1 < /dev/null || true)
+          # with no terminal the launcher writes to its log (route_output)
+          rm -f .block01/logs/latest.log
+          /bin/bash scripts/block01 < /dev/null > /dev/null 2>&1 && { echo "the launcher started"; exit 1; }
           mv -f "$rec.bak" "$rec"
+          out=$(cat .block01/logs/latest.log)
           echo "$out"
           echo "$out" | grep -q "names another checkout" || { echo "the launcher did not refuse"; exit 1; }
       - name: The static checks of the installers

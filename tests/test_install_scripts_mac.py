@@ -197,3 +197,47 @@ def test_the_spatialdata_conda_extras_are_linuxs():
     lock = (REPO / "envs" / "block01_spatialdata" / "conda-linux-64.lock").read_text()
     for name, version in (("packaging", "26.3"), ("wheel", "0.48.0"), ("python", "3.10")):
         assert re.search(r"/%s-%s[.-]" % (name, re.escape(version)), lock), name
+
+
+BASH_FOR_RECORD_TEST = "/bin/bash"
+INSTALLER_FOR_RECORD_TEST = "install_block01_mac.sh"
+
+
+@pytest.mark.parametrize("case", ["record", "explicit", "gone", "missing", "empty", "garbage", "quoted", "leak"])
+def test_checkout_record_selects_install_root(tmp_path, case):
+    import os
+    import shlex
+    import subprocess
+    import shutil
+
+    bash = BASH_FOR_RECORD_TEST
+    if not bash:
+        pytest.skip("required bash unavailable")
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    script = repo / "scripts" / INSTALLER_FOR_RECORD_TEST
+    shutil.copy(REPO / "scripts" / INSTALLER_FOR_RECORD_TEST, script)
+    home = tmp_path / "home"
+    home.mkdir()
+    root = tmp_path / ("root ' with space" if case == "quoted" else "recorded")
+    root.mkdir()
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    state = repo / ".block01"
+    state.mkdir()
+    if case != "missing":
+        value = tmp_path / "gone" if case == "gone" else root
+        content = "BLOCK01_ROOT=" + shlex.quote(str(value)) + "\n"
+        if case == "empty": content = "BLOCK01_PREFIX=ignored\n"
+        if case == "garbage": content = "this is not valid shell syntax !!!\n"
+        if case == "leak": content += "PATH=/bad\nBLOCK01_PREFIX=leaked\n"
+        (state / "install.env").write_text(content)
+    env = dict(os.environ, HOME=str(home), BLOCK01_INSTALL_SOURCED="1", BLOCK01_PREFIX="original")
+    body = '. "$1"; preflight() { printf "LEAK_CHECK=%s:%s\\n" "$PATH" "$BLOCK01_PREFIX"; }; shift; main "$@"'
+    args = [bash, "-c", body, "test", str(script), "--check-only"]
+    if case == "explicit": args += ["--root", str(explicit)]
+    result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    expected = explicit if case == "explicit" else root if case in ("record", "quoted", "leak") else home / ".local/share/block01"
+    assert any(line.strip() == "install to  " + str(expected) or line.strip() == "install to " + str(expected) for line in result.stdout.splitlines()), result.stdout
+    assert "LEAK_CHECK=" + env["PATH"] + ":original" in result.stdout

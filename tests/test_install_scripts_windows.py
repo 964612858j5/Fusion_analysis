@@ -259,3 +259,53 @@ def test_adding_mesmer_takes_the_install_lock():
     body = _fn("MesmerOnlyInstall")
     assert '[IO.File]::Open((Join-Path $script:Root ".install.lock")' in body and "is running" in body
     assert body.index(".install.lock") < body.index("EnsureMesmer")
+
+
+def test_record_root_selection_is_inline_and_guarded():
+    start = INSTALL.index('if (-not $Root) {')
+    end = INSTALL.index('$Root = [IO.Path]::GetFullPath($Root)', start)
+    block = INSTALL[start:end]
+    assert 'Get-Content -LiteralPath $record -Encoding UTF8 -ErrorAction Stop' in block and 'if (-not $MesmerOnly)' in block
+    assert "$l.IndexOf('=')" in block
+    assert '"BLOCK01_ROOT"' in block and '-PathType Container' in block
+    assert 'catch { }' in block
+
+
+def test_checkout_record_selects_install_root(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import pytest
+
+    powershell = shutil.which("powershell")
+    if os.name != "nt" or not powershell:
+        pytest.skip("Windows PowerShell is unavailable")
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    script = repo / "scripts" / "install_block01.ps1"
+    shutil.copy(REPO / "scripts" / script.name, script)
+    state = repo / ".block01"
+    state.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    root = tmp_path / "root with space = quote' \u00fc"
+    root.mkdir()
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home))
+    for case in ("record", "explicit", "gone", "missing", "empty", "garbage", "quoted", "leak"):
+        record = state / "install.env"
+        if record.exists(): record.unlink()
+        if case != "missing":
+            value = tmp_path / "gone" if case == "gone" else root
+            content = "BLOCK01_ROOT=" + str(value) + "\n"
+            if case == "empty": content = "BLOCK01_PREFIX=ignored\n"
+            if case == "garbage": content = "garbage\n"
+            if case == "leak": content += "PATH=bad\nBLOCK01_PREFIX=bad\n"
+            record.write_text(content, encoding="utf-8")
+        args = [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-CheckOnly"]
+        if case == "explicit": args += ["-Root", str(explicit)]
+        result = subprocess.run(args, env=env, capture_output=True, text=True, errors="replace", timeout=120)
+        expected = explicit if case == "explicit" else root if case in ("record", "quoted", "leak") else home / "block01"
+        want = "install to  " + str(expected).split("\u00fc")[0]      # the console's code page may lack it
+        assert any(line.strip().startswith(want) for line in result.stdout.splitlines()), result.stdout + result.stderr

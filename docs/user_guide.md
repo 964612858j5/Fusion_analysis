@@ -92,7 +92,9 @@ second one for Step 4's SpatialData export, the viewer core and the models, and 
   how to add it later.
 * Everything goes under one folder (Windows `%LOCALAPPDATA%\block01`, Mac and
   Linux `~/.local/share/block01`; `--root DIR` / `-Root DIR` chooses
-  another); nothing already on the computer is changed. All the tools'
+  another); once installed, a later run uses the same folder again while it
+  exists, unless another is given. Nothing already on the computer is
+  changed. All the tools'
   own messages go to a log, `.block01/logs/install-<time>.log`.
 * If it stops, it says which step failed, what to do and the end of the
   log; running it again continues where it stopped (finished steps are

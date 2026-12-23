@@ -1418,9 +1418,10 @@ mesmer_only() {
 usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; }
 
 main() {
+    local root_given=0 recorded_root
     while [ $# -gt 0 ]; do
         case "$1" in
-            --root) ROOT=$(realpath -m "$2"); shift 2 ;;
+            --root) root_given=1; ROOT=$(realpath -m "$2"); shift 2 ;;
             --check-only) CHECK_ONLY=1; shift ;;
             --build-core) BUILD_CORE=1; shift ;;
             --models) MODELS_IN=$(realpath -m "$2"); shift 2 ;;
@@ -1436,6 +1437,11 @@ main() {
             *) usage; exit 2 ;;
         esac
     done
+    if [ "$root_given" = 0 ] && [ "$MESMER_ONLY" = 0 ] && [ -r "$STATE_DIR/install.env" ]; then
+        # shellcheck source=/dev/null
+        recorded_root=$( ( unset BLOCK01_ROOT; . "$STATE_DIR/install.env" >/dev/null || exit 1; printf '%s' "${BLOCK01_ROOT:-}" ) 2>/dev/null) || recorded_root=""
+        if [ -n "$recorded_root" ] && [ -d "$recorded_root" ]; then ROOT=$recorded_root; fi
+    fi
     local t0; t0=$(date +%s)
     # the log: every tool's own output (nothing is written by --check-only)
     if [ "$CHECK_ONLY" = 0 ]; then

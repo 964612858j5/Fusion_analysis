@@ -56,7 +56,19 @@ $ProgressPreference = "SilentlyContinue"          # Invoke-WebRequest is 10x slo
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-if (-not $Root) { $Root = Join-Path $env:LOCALAPPDATA "block01" }
+if (-not $Root) {
+    if (-not $MesmerOnly) { try {          # an earlier install of this checkout: its folder again
+        $record = Join-Path (Join-Path $Repo ".block01") "install.env"
+        $recordRoot = ""
+        foreach ($l in Get-Content -LiteralPath $record -Encoding UTF8 -ErrorAction Stop) {
+            if ($l -match '^\s*#' -or $l -notmatch '=') { continue }
+            $i = $l.IndexOf('=')
+            if ($l.Substring(0, $i) -eq "BLOCK01_ROOT") { $recordRoot = $l.Substring($i + 1) }
+        }
+        if ($recordRoot -and (Test-Path -LiteralPath $recordRoot -PathType Container)) { $Root = $recordRoot }
+    } catch { } }
+    if (-not $Root) { $Root = Join-Path $env:LOCALAPPDATA "block01" }
+}
 $Root = [IO.Path]::GetFullPath($Root)
 if (-not $MesmerUrl -and $env:BLOCK01_MESMER_URL) { $MesmerUrl = $env:BLOCK01_MESMER_URL }
 $StateDir = Join-Path $Repo ".block01"

@@ -1306,3 +1306,54 @@ def test_a_closed_reader_after_start_does_not_reach_the_app(tmp_path):
     assert proc.wait(timeout=30) == 0
     text = next((tmp_path / "state" / "logs").glob("block01-*.log")).read_text()
     assert "after-lock-3" in text and "done" in text
+
+
+def _bash4_for_record_test():
+    bash = shutil.which("bash")
+    if bash and subprocess.run([bash, "-c", "[ ${BASH_VERSINFO[0]} -ge 4 ]"]).returncode == 0:
+        return bash
+    return None
+
+
+BASH_FOR_RECORD_TEST = _bash4_for_record_test()
+INSTALLER_FOR_RECORD_TEST = "install_block01.sh"
+
+
+@pytest.mark.parametrize("case", ["record", "explicit", "gone", "missing", "empty", "garbage", "quoted", "leak"])
+def test_checkout_record_selects_install_root(tmp_path, case):
+    import os
+    import shlex
+    import subprocess
+    import shutil
+
+    bash = BASH_FOR_RECORD_TEST
+    if not bash:
+        pytest.skip("required bash unavailable")
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    script = repo / "scripts" / INSTALLER_FOR_RECORD_TEST
+    shutil.copy(REPO / "scripts" / INSTALLER_FOR_RECORD_TEST, script)
+    home = tmp_path / "home"
+    home.mkdir()
+    root = tmp_path / ("root ' with space" if case == "quoted" else "recorded")
+    root.mkdir()
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    state = repo / ".block01"
+    state.mkdir()
+    if case != "missing":
+        value = tmp_path / "gone" if case == "gone" else root
+        content = "BLOCK01_ROOT=" + shlex.quote(str(value)) + "\n"
+        if case == "empty": content = "BLOCK01_PREFIX=ignored\n"
+        if case == "garbage": content = "this is not valid shell syntax !!!\n"
+        if case == "leak": content += "PATH=/bad\nBLOCK01_PREFIX=leaked\n"
+        (state / "install.env").write_text(content)
+    env = dict(os.environ, HOME=str(home), BLOCK01_INSTALL_SOURCED="1", BLOCK01_PREFIX="original")
+    body = '. "$1"; preflight() { printf "LEAK_CHECK=%s:%s\\n" "$PATH" "$BLOCK01_PREFIX"; }; shift; main "$@"'
+    args = [bash, "-c", body, "test", str(script), "--check-only"]
+    if case == "explicit": args += ["--root", str(explicit)]
+    result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    expected = explicit if case == "explicit" else root if case in ("record", "quoted", "leak") else home / ".local/share/block01"
+    assert any(line.strip() == "install to  " + str(expected) or line.strip() == "install to " + str(expected) for line in result.stdout.splitlines()), result.stdout
+    assert "LEAK_CHECK=" + env["PATH"] + ":original" in result.stdout

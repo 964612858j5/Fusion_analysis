@@ -6630,6 +6630,11 @@ class MainWindow(QMainWindow):
         roi = self.__dict__.get("_active_roi") or {}
         out["full_wsi"] = not roi or str(roi.get("analysis_region_type") or roi.get("type") or "") == "full_wsi"
         out["parent"] = self._step1_core_parent()
+        out["parents"] = [{"region_id": None, "bbox_fullres": [int(v) for v in r["bbox_fullres"]],
+                           "polygon_fullres": [list(map(int, q)) for q in r.get("polygon_fullres") or []] or None}
+                          for r in self.__dict__.get("_rois", []) or []
+                          if r.get("bbox_fullres") and r.get("type") != "full_wsi"
+                          and r.get("analysis_region_type") != "full_wsi"]
         if project and slide:
             from ..core import provenance as prov
             from ..core.project_identity import describe_slide

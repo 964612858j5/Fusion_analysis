@@ -655,7 +655,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   map, Find, numbering and Run are available for intersecting objects; the
   piece menu permits Remove number and Confirm number. Geometry, QC and
   missing remain restricted, and a number held outside the ROI cannot be
-  taken there. Find appends candidates without replacing existing annotations.
+  taken there. One Find covers every ROI of the workspace, hidden ones included, and appends candidates without replacing existing annotations (2026-12-23).
   An ROI's analysis mode follows cores intersecting its actual pixels in the
   latest Save: with a map it is TMA, without one it is cores; without an
   intersecting core it is the ordinary ROI domain, including its formal

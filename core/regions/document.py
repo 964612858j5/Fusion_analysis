@@ -66,7 +66,7 @@ def attach_candidates(d: Dict, candidates: Dict) -> None:
     log(d, {"kind": "attach_candidates", "candidates_version": d["candidates_version"]})
 
 
-def append_candidates(d: Dict, candidates: Dict, parent: Dict, study: Optional[Dict] = None):
+def append_candidates(d: Dict, candidates: Dict, parent: Dict | List[Dict], study: Optional[Dict] = None):
     """Append intersecting candidates without replacing the shared draft."""
     from .raster import AnalysisRaster, ShapeRaster
     shape = shape_of(d)
@@ -77,22 +77,32 @@ def append_candidates(d: Dict, candidates: Dict, parent: Dict, study: Optional[D
         raise RegionsError("the candidate version does not match the document")
     if d.get("map_sha256") and (study is None or study["map_sheet"]["sha256"] != d["map_sha256"]):
         raise RegionsError("the attached map sheet cannot be verified")
-    probe = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": parent,
-                            "cores": [], "exclusions": []})
+    hits = set()
+    for roi in parent if isinstance(parent, list) else [parent]:
+        probe = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": roi,
+                                "cores": [], "exclusions": []})
+        for i, c in enumerate(candidates["candidates"]):
+            if i in hits:
+                continue
+            poly = [list(q) for q in c.get("outline") or []]
+            if len(poly) < 3:
+                poly = G.circle_polygon(c["cy"], c["cx"], c["radius"], shape)
+            if probe.parent.overlaps(tuple(G.bbox_of(poly, shape))):
+                probe.cores = [ShapeRaster(poly, shape)]
+                if probe.core_meets_parent(0):
+                    hits.add(i)
+        del probe
     seen = {p.get("candidate_id") for p in d["pieces"].values() if p.get("candidate_id") is not None}
     existing = [G.region_outline([d["pieces"][p]["polygon"] for p in core["pieces"]], shape)["polygon_fullres"]
                 for core in d["cores"].values() if core["pieces"]]
     existing += [p["polygon"] for p in d["pieces"].values() if p["owner"] is None]
     selected, duplicates, conflicts = [], 0, 0
-    for c in candidates["candidates"]:
+    for i, c in enumerate(candidates["candidates"]):
+        if i not in hits:
+            continue
         poly = [list(q) for q in c.get("outline") or []]
         if len(poly) < 3:
             poly = G.circle_polygon(c["cy"], c["cx"], c["radius"], shape)
-        if not probe.parent.overlaps(tuple(G.bbox_of(poly, shape))):
-            continue
-        probe.cores = [ShapeRaster(poly, shape)]
-        if not probe.core_meets_parent(0):
-            continue
         if int(c["candidate_id"]) in seen:
             duplicates += 1
             continue

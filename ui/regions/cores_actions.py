@@ -497,7 +497,7 @@ class CoresActions:
                 page.refresh()
                 return
             try:
-                result = D.append_candidates(copy.deepcopy(h.d), rec, page.ctx["parent"], self.study)
+                result = D.append_candidates(copy.deepcopy(h.d), rec, page.ctx.get("parents") or [page.ctx["parent"]], self.study)
             except (D.RegionsError, ValueError, KeyError, TypeError) as exc:
                 self.say(f"Cannot append candidates: {exc}")
                 page.refresh()
@@ -510,7 +510,7 @@ class CoresActions:
                                         if result["duplicates"] or result["conflicts"] else "No cores found.")
                 page.refresh()
                 return
-            page.edit(D.append_candidates, rec, page.ctx["parent"], self.study)
+            page.edit(D.append_candidates, rec, page.ctx.get("parents") or [page.ctx["parent"]], self.study)
             page.refresh()
             return
         n = len(rec["candidates"])

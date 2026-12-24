@@ -71,7 +71,7 @@ from .step0.step0_page import Step0Page, patch_button_qss
 from .step0.roi_context_model import (
     Patch, patch_color as _patch_color_of, patch_from_record, patch_id as _patch_id_of,
     patch_name as _patch_name_of,
-    with_patch_ids)
+    same_patches, with_patch_ids)
 from .block01_display import (
     Block01DisplayServices, STEP0 as _CTX_STEP0, STEP1 as _CTX_STEP1,
     STEP2 as _CTX_STEP2, STEP3 as _CTX_STEP3, REGIONS as _CTX_REGIONS,
@@ -96,7 +96,7 @@ from .step1_presegmentation import montage_gpu
 from . import step1_draft_spec
 from .step1_button_styles import MODE_BUTTON_QSS, SECTION_BOX_QSS
 from .step1_presegmentation.run_job import PresegRunJob, open_loader, summary_line
-from ..core import preseg_contract, preseg_input, preseg_run
+from ..core import preseg_contract, preseg_input, preseg_run, random_patches
 from ..seg_runner.engines import METHOD_OUTPUTS
 from ..utils.calibration_source import open_corrected_channel_array
 from .step0 import overview_panel
@@ -4440,6 +4440,9 @@ class MainWindow(QMainWindow):
         self._step1_context_ready = False
         self.step1_done = False
         self._discard_step1_dataset_state()
+        patches_panel = self.__dict__.get("_preseg_patches")
+        if patches_panel is not None:
+            patches_panel.set_patches([])   # another slide's P1 is another patch: its tick goes too
         self._step0_active_roi_id = None
         self._sync_step0_roi_blocks()
         # Standing on a downstream page whose every field was just cleared is
@@ -4552,6 +4555,11 @@ class MainWindow(QMainWindow):
         results = self.__dict__.get("_preseg_results")
         if results is not None:
             results.clear()
+        self._montage_outlined = {}
+        montage = self.__dict__.get("_preseg_montage")
+        if montage is not None:
+            montage.clear_outlines()
+            montage.set_patches([])
 
         # 2. Data-source bindings.
         self.loader = None
@@ -6151,11 +6159,15 @@ class MainWindow(QMainWindow):
         if run is not None:
             path = preseg_run.run_dir(self._preseg_runs_root(), run["run_id"])
             run_dir = path if run_store.is_done(path) else ""
+        used_dir = ""
+        if sel:                                # it may be an earlier run than the one shown
+            path = preseg_run.run_dir(self._preseg_runs_root(), sel["run"]["run_id"])
+            used_dir = path if run_store.is_done(path) else ""
         return {"methods": methods.methods() if methods is not None else [],
                 "selected_ids": list(patches.selected_ids()) if patches is not None else [],
                 "run_dir": run_dir,
-                "used_combo": (sel or {}).get("combo_id") if sel and run is not None
-                and sel["run"].get("run_id") == run.get("run_id") else ""}
+                "used_combo": sel["combo_id"] if used_dir else "",
+                "used_run_dir": used_dir}
 
     @_perf("restore.preseg")
     def _rm_restore_preseg(self, state):
@@ -6163,13 +6175,26 @@ class MainWindow(QMainWindow):
         run's results from disk, and the result in use when it still can be
         (nothing is computed; nothing is asked)."""
         state = state or {}
+        held = self.__dict__.get("_preseg_selected")
+        self._preseg_selected = None
         try:
+            if held is not None and self.__dict__.get("_preseg_run") is not None:
+                self._refresh_preseg_results()     # loaded over a live session: no longer "In use"
             if state.get("methods"):
                 self._preseg_methods.set_methods(state["methods"])
             if "selected_ids" in state:
                 self._preseg_patches.set_selected_ids(state["selected_ids"])
             rdir = str(state.get("run_dir") or "")
-            if not rdir or not run_store.is_done(rdir):
+            if not run_store.is_done(rdir):
+                rdir = ""
+            used = str(state.get("used_combo") or "")
+            # a session from before `used_run_dir` names only the shown run's
+            used_dir = str(state.get("used_run_dir") or state.get("run_dir") or "")
+            if (not used or self._params_source != PRESEG_SOURCE
+                    or not run_store.is_done(used_dir)):
+                used_dir = ""
+            rdir = rdir or used_dir            # the shown run is gone or never finished
+            if not rdir:
                 return False
             run = preseg_run.read_run(rdir)
             self._preseg_run = run
@@ -6177,20 +6202,26 @@ class MainWindow(QMainWindow):
             self._start_results_for_run(run["combos"])
             self._preseg_methods.set_progress(
                 "Restored: " + summary_line(self._preseg_records, len(run.get("tasks") or [])))
-            used = str(state.get("used_combo") or "")
             # Block A9-O3-6 (P3'): the pixel identity is worked out ONCE for
             # this restore -- it opens the corrected arrays on disk, and the
             # restore asked for it twice (~65 ms each on the A5 slide).
             current = self._preseg_current_for_run(run)
-            if used and self._params_source == PRESEG_SOURCE:
-                key, fhash, ident, comps = _preseg_parts(current)
-                ok, _why = preseg_run.selectable(run, self._preseg_records, used, key, fhash,
-                                                 ident, comps)
-                if ok:
-                    self._preseg_selected = {"run": run, "combo_id": used}
+            if used_dir:
+                used_run, records, used_current = run, self._preseg_records, current
+                if used_dir != rdir:
+                    try:
+                        used_run = preseg_run.read_run(used_dir)
+                        records = preseg_run.load_records(used_dir)
+                        used_current = self._preseg_current_for_run(used_run)
+                    except Exception as exc:                # noqa: BLE001 -- the shown run still comes back
+                        print(f"[Step1] the result in use was not restored ({type(exc).__name__}: {exc})")
+                        used_run = None
+                if used_run is not None and preseg_run.selectable(
+                        used_run, records, used, *_preseg_parts(used_current))[0]:
+                    self._preseg_selected = {"run": used_run, "combo_id": used}
                     # Made again from the run: the saved draft's copy may
                     # have been overwritten by the method widgets.
-                    self._p2_params = preseg_chosen_params(run, used)
+                    self._p2_params = preseg_chosen_params(used_run, used)
             self._refresh_preseg_results(current=current)
             self._check_save_unlock()
             # every patch's result on the montage, as after a run
@@ -6202,6 +6233,9 @@ class MainWindow(QMainWindow):
         except Exception as exc:                            # noqa: BLE001
             print(f"[Step1] pre-segmentation not restored ({type(exc).__name__}: {exc})")
             return False
+        finally:
+            if self._params_source == PRESEG_SOURCE and self._preseg_selected is None:
+                self._drop_preseg_selection()             # parameters of no result: Generate would refuse
 
     def _fusion_config_from_flat_weights(self, sess):
         weights = dict(sess.get("channel_weights") or {})
@@ -7624,10 +7658,69 @@ class MainWindow(QMainWindow):
                   "workspace_dir": self._rm_roi_dir()}
         return key, source, manifest
 
+    def _patches_are_saved(self, title, action):
+        """May `action` (`Run`, `Save plan`) read the patches now? True once
+        Step0's edits are on disk and in this window's list. Otherwise False:
+        `action` is called when they are (150 ms, at most 40 times, as
+        `_handoff_ready`), or a message says that nothing was started.
+        Leaving the page it was clicked on cancels it."""
+        page = self.__dict__.get("_step0")
+        ready = getattr(page, "geometry_ready_for_consumers", None)
+        if ready is None:
+            return True
+
+        def dataset():
+            return self._dataset_gen_seen, getattr(page, "_dataset_gen", None)
+
+        def state():
+            blocked = page.geometry_blocked_reason()
+            if blocked == "no_published_handoff":
+                return "saved"                 # nothing to write to before Step0's Save, nothing to wait for
+            if blocked:
+                return "failed"
+            if not ready():
+                return "waiting"
+            if page.geometry_persist_state() == "idle":
+                return "saved"                 # nothing was edited
+            # The writer may be done before its queued signal has brought the
+            # patches here.
+            there = self._patches_from_records(page._standard_patches(page._standard_rois()))
+            return "saved" if same_patches(self._workspace_patches(there), self._all_patches) else "waiting"
+
+        waits, asked = self.__dict__.setdefault("_patch_save_waits", {}), dataset()
+        step = self._current_step
+        if waits.get(title) == asked:
+            return False                       # clicked again while waiting
+
+        def check(tries):
+            if tries and (waits.get(title) != asked or dataset() != asked or self._update_closing):
+                if waits.get(title) == asked:
+                    del waits[title]
+                return False
+            now = state()
+            if now != "failed" and self._current_step != step:     # a failed save itself goes back to Step0
+                del waits[title]
+                return False
+            if now == "waiting" and tries < 40:
+                waits[title] = asked
+                QTimer.singleShot(150, lambda: check(tries + 1))
+                return False
+            waits.pop(title, None)
+            if now != "saved":
+                QMessageBox.warning(self, title, "The new patch positions could not be saved; "
+                                                 "nothing was started.")
+                return False
+            if tries:
+                action()
+            return True
+        return check(0)
+
     def _on_preseg_run(self):
         job = self._preseg_job
         if job is not None and job.is_running():
             return
+        if not self._patches_are_saved("Run", self._on_preseg_run):
+            return False
         methods = self._preseg_methods.methods()
         ticked = set(self._preseg_patches.selected_ids())
         patches = [{"id": _patch_id_of(p), "name": self._patch_label(i),
@@ -8705,6 +8798,8 @@ class MainWindow(QMainWindow):
     def _on_save_preseg_plan_clicked(self):
         """The button: save, and say it worked or why not (user ruling,
         2026-09-24)."""
+        if not self._patches_are_saved("Save plan", self._on_save_preseg_plan_clicked):
+            return None
         try:
             path = self._on_save_preseg_plan()
         except OSError as exc:
@@ -8813,53 +8908,73 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Load plan", f"The plan could not be read:\n{exc}")
             return False
         records = list(plan.get("patches") or [])
-        if records and len(self._rois) > 1:
-            try:
-                valid = all(self._patch_owner(r.get("bbox") or r.get("bbox_fullres")) is not None
-                            for r in records)
-            except (TypeError, ValueError):
-                valid = False
-            if not valid:
-                QMessageBox.warning(self, "Load plan", "Every plan patch must belong to one ROI; no patches were changed.")
-                return False
-        skipped = self._preseg_methods.set_methods(plan.get("methods"))
-        notes = []
-
-        restored, renamed = [], {}
+        page = self.__dict__.get("_step0")
+        overview = getattr(page, "overview", None)
+        multi = len(self._rois) > 1
+        mode = None
         if records:
             answer = QMessageBox.question(
                 self, "Load plan", f"Restore the plan's {len(records)} patch(es)?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
             if answer == QMessageBox.Yes:
-                page = self.__dict__.get("_step0")
                 # Step0's own list: a patch that is not used here (outside its
                 # ROI's box) would be replaced as well.
-                held = getattr(getattr(page, "overview", None), "_patches", None) if len(self._rois) > 1 else None
+                held = getattr(overview, "_patches", None) if multi else None
                 mode = "replace" if not self._all_patches and not held else \
                     self._choose_patch_restore_mode(len(records))
-                if mode and page is not None:
-                    if len(self._rois) > 1:
-                        overview = page.overview
-                        if overview is not None and getattr(overview, "_patch_edit_allowed", True):
-                            if mode == "replace":       # every ROI's patches, as ONE publication
-                                blocked = overview.blockSignals(True)
-                                try:
-                                    overview.clear_patches()
-                                finally:
-                                    overview.blockSignals(blocked)
-                            restored, renamed = overview.restore_patch_records(records)
-                    else:
-                        restored, renamed = page.restore_patches(records, replace=(mode == "replace"))
-                    if not restored and mode == "both":
-                        notes.append("Every patch of the plan is already here.")
-        ticks = list(plan.get("selected_ids") or [])
+        # Everything is asked and checked before anything changes.
+        if mode and page is not None:
+            why = ""
+            boxes = [r.get("bbox") or r.get("bbox_fullres") for r in records]
+            try:
+                if multi:
+                    if not all(self._patch_owner(b) is not None for b in boxes):
+                        why = "Every plan patch must belong to one ROI; no patches were changed."
+                elif getattr(overview, "_patch_edit_allowed", False) and not page._is_full_wsi_mode():
+                    # what Step0's `restore_patches` accepts
+                    rois = page._standard_rois()
+                    boxes = [p.get("coords") for p in overview._patches] + boxes
+                    if any(not b or len(b) != 4 or page._patch_roi_index(b, rois) is None for b in boxes):
+                        why = "Each patch centre must be inside exactly one ROI; no patches were changed."
+            except (TypeError, ValueError):
+                why = "Every plan patch must belong to one ROI; no patches were changed."
+            if why:
+                QMessageBox.warning(self, "Load plan", why)
+                return False
+        skipped = self._preseg_methods.set_methods(plan.get("methods"))
+        notes = []
+
+        restored, renamed = [], {}
+        instead = {}                 # a plan patch not added -> the patch already in its place
+        if mode and page is not None:
+            if multi:
+                if overview is not None and getattr(overview, "_patch_edit_allowed", True):
+                    if mode == "replace":       # every ROI's patches, as ONE publication
+                        blocked = overview.blockSignals(True)
+                        try:
+                            overview.clear_patches()
+                        finally:
+                            overview.blockSignals(blocked)
+                    restored, renamed = overview.restore_patch_records(records)
+            else:
+                restored, renamed = page.restore_patches(records, replace=(mode == "replace"))
+            if not restored and mode == "both":
+                notes.append("Every patch of the plan is already here.")
+            here = {p.get("id"): tuple(p["coords"]) for p in getattr(overview, "_patches", None) or []}
+            by_box = {box: pid for pid, box in reversed(here.items())}
+            instead = {r.get("id"): by_box[box] for r in records
+                       if r.get("id") not in restored
+                       and (box := tuple(int(v) for v in r.get("bbox") or r.get("bbox_fullres") or ())) in by_box
+                       and here.get(r.get("id")) != box}
+        ticks = list(dict.fromkeys(instead.get(i, i) for i in plan.get("selected_ids") or []))
         # The patches reach Step1 when Step0 has published them (new ones come
         # in ticked, all in one publication); the ticks are put on then
         # (`_on_patches`). Nothing waits when every one is here already.
-        coming = set(restored) - {_patch_id_of(p) for p in self._all_patches}
-        self._pending_plan_ticks = (coming, ticks) if coming else None
+        arriving = list(restored) + list(instead.values())
+        coming = set(arriving) - {_patch_id_of(p) for p in self._all_patches}
+        self._pending_plan_ticks = (coming, ticks, set(restored)) if coming else None
         current = [_patch_id_of(p) for p in self._all_patches]
-        kept, gone = plan_store.resolve_patches(plan, current + list(restored))
+        kept, gone = plan_store.resolve_patches({"selected_ids": ticks}, current + arriving)
         self._preseg_patches.set_selected_ids(kept)
         if gone:
             notes.append(f"{gone} of the plan's ticked patches do not exist and were ignored.")
@@ -8983,13 +9098,17 @@ class MainWindow(QMainWindow):
         # The generation record goes to the terminal (user ruling, 2026-09-24).
         print(f"[Step1] random patches record: {json.dumps(gen.record())}")
         page = self.__dict__.get("_step0")
-        added = page.add_patches(gen.patches) if (page is not None and gen.patches) else []
-        if gen.shortfall > 0 or gen.empty:
+        # A patch may have been added while these were drawn.
+        held = [p["coords"] for p in getattr(getattr(page, "overview", None), "_patches", None) or []]
+        free = [p for p in gen.patches if not any(random_patches._overlap(p, h) for h in held)]
+        added = page.add_patches(free) if (page is not None and free) else []
+        short = len(added) < gen.requested
+        if short or gen.empty:
             where = ("inside the selected cores" if getattr(self, "_random_patch_in_cores", False) else
                      ("inside the ROIs" if getattr(self, "_random_patch_multiple", False) else "inside the ROI") if getattr(self, "_random_patch_in_roi", False)
                      else "in the tissue")
             notes = [f"Only {len(added)} of {gen.requested} patches could be placed {where} "
-                     "with at most 40% blank and no overlap. The rules were not loosened."] if gen.shortfall > 0 else []
+                     "with at most 40% blank and no overlap. The rules were not loosened."] if short else []
             self._random_patches_notice(" ".join(
                 notes + [f"No patch could be placed in ROI “{name}”." for name in gen.empty]))
 
@@ -9478,6 +9597,7 @@ class MainWindow(QMainWindow):
         patches, _ = with_patch_ids(patches)
         self._all_patches = list(patches)
         panel = getattr(self, "_preseg_patches", None)
+        plan_arrives = False
         if panel is not None:
             panel.set_patches(self._all_patches)
             pending = getattr(self, "_pending_plan_ticks", None)
@@ -9486,6 +9606,8 @@ class MainWindow(QMainWindow):
                 # A loaded plan's ticks, once its restored patches are here.
                 panel.set_selected_ids([i for i in pending[1] if i in live])
                 self._pending_plan_ticks = None
+                # nothing drawn meanwhile came with it
+                plan_arrives = live - {_patch_id_of(p) for p in old_rois} <= pending[2]
         if self.__dict__.get("_preseg_results") is not None:
             # A Step0 publish may have changed the pixels (not only patches).
             self._refresh_preseg_results()
@@ -9542,11 +9664,12 @@ class MainWindow(QMainWindow):
                 self._preserve_view_after_patch_load.pop(idx, None)
                 # (Name-keyed history was settled above, by id.)
 
-        # Auto-select only newly added patches; the selection is otherwise
-        # followed by its permanent id, never by its position.
+        # Auto-select only newly added patches (not a loaded plan's); the
+        # selection is otherwise followed by its permanent id, never by its
+        # position.
         new_idx = next((i for i, p in enumerate(patches)
                         if selected_id is not None and _patch_id_of(p) == selected_id), -1)
-        if new_idx < 0 or len(patches) > len(old_rois):
+        if new_idx < 0 or (len(patches) > len(old_rois) and not plan_arrives):
             new_idx = len(patches) - 1
         if new_idx != self._preview_patch_idx:
             self._preview_patch_idx = new_idx

@@ -2525,9 +2525,9 @@ class OverviewPanel(QWidget):
         For a loaded pre-segmentation plan (user ruling, 2026-09-24): a saved
         patch coming back is the same patch, so it keeps its id -- which is
         not a new patch taking an old number. `replace` drops current patches
-        in the active ROI; otherwise a record whose id is already here is skipped
-        (never duplicated) and a name another patch holds is changed to stay
-        unique. Returns (added_ids, renamed: {id: new_name}).
+        in the active ROI; otherwise a record whose id or exact rectangle is
+        already here is skipped (never duplicated) and a name another patch
+        holds is changed to stay unique. Returns (added_ids, renamed: {id: new_name}).
         """
         if not self._patch_edit_allowed:
             return [], {}
@@ -2542,6 +2542,7 @@ class OverviewPanel(QWidget):
                 if ri is not None and 0 <= ri < len(self._rois):
                     self._rois[ri]["patch_indices"].append(index)
         present = {p.get("id") for p in self._patches}
+        boxes = {tuple(p["coords"]) for p in self._patches}
         taken = {self.patch_name(i) for i in range(len(self._patches))}
         added, renamed = [], {}
         for rec in records or []:
@@ -2550,6 +2551,8 @@ class OverviewPanel(QWidget):
             if pid is None or not bbox or len(bbox) != 4 or pid in present:
                 continue
             coords = tuple(int(v) for v in bbox)
+            if coords in boxes:
+                continue
             name = str(rec.get("name") or default_patch_name(pid))
             if name in taken:
                 alt = default_patch_name(pid)
@@ -2566,6 +2569,7 @@ class OverviewPanel(QWidget):
                 self._rois[roi_idx].setdefault("patch_indices", []).append(len(self._patches) - 1)
             self._patch_id_high = max(self._patch_id_high, int(pid))
             present.add(pid)
+            boxes.add(coords)
             taken.add(name)
             added.append(int(pid))
         if added or replace:

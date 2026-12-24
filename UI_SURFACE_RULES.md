@@ -158,8 +158,9 @@ row, and the duplicate Tissue Preview button in the step bar.
   (F4-2) -- never more than 40 % blank and never overlapping, and
   join the patch list as drawn ones do. With several ROIs (user ruling
   2026-12-23) the count is the total, shared evenly, at least one per ROI,
-  hidden ones included; what an ROI has no room for goes to the others. Only
-  a shortfall, or an ROI that got none, is announced.
+  hidden ones included; what an ROI has no room for goes to the others. One
+  that would overlap a patch added meanwhile is left out and counts as
+  missing. Only a shortfall, or an ROI that got none, is announced.
   With a Regions result the results summary has a second line (F4-2):
   `Regions: n cores` (plus how many ticked cores do not run, listed in the
   terminal, and `a newer Regions result exists` after a later Save); a run
@@ -181,9 +182,14 @@ row, and the duplicate Tissue Preview button in the step bar.
   block of their own. `Edit` may change the method as well. `Save plan`
   keeps every patch (position and size) and the ticks; `Load plan…` asks
   whether to bring the patches back, and when there are patches already,
-  whether to replace them or keep both. All ROIs together are the image
-  (user ruling 2026-12-23): the patch list, `Run`, the results, `Use` and
-  the plans cover the patches of every ROI, hidden ones included; only the
+  whether to replace them or keep both. Everything is asked and checked
+  before anything changes; without the patches the methods still load. A plan
+  patch with exactly the rectangle of one already there is not added again
+  (its tick goes to that one), and the selected patch stays selected. `Run`
+  and `Save plan` wait until edited patch positions are saved (about 6 s at
+  most); if that fails nothing starts and a message says so. All ROIs
+  together are the image (user ruling 2026-12-23): the patch list, `Run`,
+  the results, `Use` and the plans cover the patches of every ROI, hidden ones included; only the
   pictures of a hidden ROI's patches are not laid out.
   Under the total are `Run` and `Stop` and a progress line (plan block C,
   authorised 2026-09-24): Run is off while a run is going (said, not

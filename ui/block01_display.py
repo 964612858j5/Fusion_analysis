@@ -3019,12 +3019,36 @@ class Block01DisplayServices(QObject):
             from ..viewer.tissue_grid import corrected_overview
             table = stage["table"]
             shape, stride = stage["level0_shape"], stage["stride"]
+            roi_tables = stage.get("roi_tables")
             cancel = threading.Event()
 
-            def read(ch, _table=table, _shape=shape, _stride=stride,
+            def read(ch, _table=table, _shape=shape, _stride=stride, _rois=roi_tables,
                      _cancel=cancel):
-                arr = corrected_overview(_table, ch, _shape, _stride,
-                                         cancelled=_cancel.is_set)
+                if not _rois:
+                    arr = corrected_overview(_table, ch, _shape, _stride, cancelled=_cancel.is_set)
+                else:
+                    arr = None
+                    inside = None
+                    for local, bbox, polygon in _rois:
+                        part = corrected_overview(local, ch, _shape, _stride, cancelled=_cancel.is_set)
+                        if part is None:
+                            continue
+                        if arr is None:
+                            arr = np.zeros_like(part)
+                            inside = np.zeros(part.shape, dtype=bool)
+                        y, x = np.ogrid[:part.shape[0], :part.shape[1]]
+                        x, y = (x + 0.5) * _stride, (y + 0.5) * _stride
+                        if polygon:
+                            mask = np.zeros(part.shape, dtype=bool)
+                            for (x0, y0), (x1, y1) in zip(polygon, polygon[1:] + polygon[:1]):
+                                if y0 != y1:
+                                    mask ^= ((y0 > y) != (y1 > y)) & (x < (x1 - x0) * (y - y0) / (y1 - y0) + x0)
+                        else:
+                            y0, y1, x0, x1 = bbox
+                            mask = (y >= y0) & (y < y1) & (x >= x0) & (x < x1)
+                        take = (mask & ~inside) | ((mask == inside) & (part > arr))
+                        arr = np.where(take, part, arr)
+                        inside |= mask
                 # An EMPTY array says "no product": the worker only emits
                 # arrays, and a missing channel must be heard once.
                 return np.zeros((0, 0), np.float32) if arr is None else arr

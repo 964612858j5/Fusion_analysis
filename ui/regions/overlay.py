@@ -376,6 +376,34 @@ class RegionsOverlay(QtWidgets.QWidget):
     def _paint_shapes(self, p, tr, shapes, outlines=True, labels=True):
         area = QtCore.QRectF(self.rect())
         fm = QtGui.QFontMetricsF(p.font())
+        def label(it, br):
+            clip = it.get("clip")
+            if clip:
+                p.save()
+                path = QtGui.QPainterPath()
+                path.addPolygon(QtGui.QPolygonF([tr.map(QtCore.QPointF(float(x), float(y)))
+                                                  for x, y in clip]))
+                path.closeSubpath()
+                outline = QtGui.QPainterPath()
+                outline.addPolygon(QtGui.QPolygonF([tr.map(QtCore.QPointF(float(x), float(y)))
+                                                     for x, y in shape.pts]))
+                outline.closeSubpath()
+                visible = path.intersected(outline)
+                br = visible.boundingRect().intersected(area)
+                if br.isEmpty():
+                    p.restore()
+                    return
+                if not visible.contains(br.center()):     # a concave ROI: the nearest place inside
+                    c = br.center()
+                    spots = [QtCore.QPointF(br.left() + br.width() * i / 16.0, br.top() + br.height() * j / 16.0)
+                             for i in range(1, 16) for j in range(1, 16)]
+                    spots = [q for q in spots if visible.contains(q)]
+                    if spots:
+                        br.moveCenter(min(spots, key=lambda q: (q.x() - c.x()) ** 2 + (q.y() - c.y()) ** 2))
+                p.setClipPath(path, Qt.IntersectClip)
+            self._label(p, it, br, fm, tr, view)
+            if clip:
+                p.restore()
         m11, m12 = tr.m11(), tr.m12()
         m21, m22 = tr.m21(), tr.m22()
         dx, dy = tr.dx(), tr.dy()
@@ -399,11 +427,11 @@ class RegionsOverlay(QtWidgets.QWidget):
             visible = box.intersects(view)
             if not visible:
                 if labels and it.get("label_geometry"):
-                    self._label(p, it, None, fm, tr, view)
+                    label(it, None)
                 continue
             if not outlines and it.get("label_geometry"):
                 if labels:
-                    self._label(p, it, None, fm, tr, view)
+                    label(it, None)
                 continue
             # Same affine map the transform applies, in float64, for the whole
             # polygon at once (QTransform::map does exactly these products and
@@ -415,7 +443,7 @@ class RegionsOverlay(QtWidgets.QWidget):
                                float(sx.max() - sx.min()), float(sy.max() - sy.min()))
             if not outlines:
                 if labels:
-                    self._label(p, it, br, fm, tr, view)
+                    label(it, br)
                 continue
             poly = QtGui.QPolygonF([QtCore.QPointF(px, py)
                                     for px, py in zip(sx.tolist(), sy.tolist())])
@@ -463,11 +491,21 @@ class RegionsOverlay(QtWidgets.QWidget):
             if clip:
                 p.restore()
             if labels:
-                self._label(p, it, br, fm, tr, view)
+                label(it, br)
 
     def _label(self, p, it, br, fm, tr=None, view=None):
         text = self.order_labels.get(it["id"]) or it.get("label")
         geometry = it.get("label_geometry")
+        if it.get("clip") and br is not None:
+            if text and max(br.width(), br.height()) >= self.label_min_px:
+                box = QtCore.QRectF(0, 0, fm.horizontalAdvance(text) + 8, fm.height() + 2)
+                box.moveCenter(br.center())
+                p.setPen(Qt.NoPen)
+                p.setBrush(QtGui.QColor(0, 0, 0, 170))
+                p.drawRoundedRect(box, 3, 3)
+                p.setPen(QtGui.QColor(235, 235, 235))
+                p.drawText(box, Qt.AlignCenter, text)
+            return
         if geometry and tr is not None:
             if self.live and it.get("owner") is not None and self.live.get("owner") == it.get("owner") and self.live.get("label_geometry"):
                 geometry = self.live["label_geometry"]

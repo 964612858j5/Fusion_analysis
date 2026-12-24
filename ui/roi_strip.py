@@ -10,9 +10,10 @@ class RoiStrip(_StripHolder):
     chosen = Signal(int)
     visibility_changed = Signal(int, bool)
 
-    def __init__(self, parent=None, apply_button=False):
+    def __init__(self, parent=None, apply_button=False, choose_current=False):
         super().__init__(self)
         self.setParent(parent)
+        self._choose_current = choose_current
         self.menu_button = QToolButton()
         self.menu_button.setText("ROI")
         self.menu_button.setPopupMode(QToolButton.InstantPopup)
@@ -112,7 +113,7 @@ class RoiStrip(_StripHolder):
             self.buttons[index].setChecked(self._shown[index])
         if index < len(self.menu_actions):
             self.menu_actions[index].setChecked(self._shown[index])
-        if self._shown[index] and index != self._current:
+        if self._shown[index] and (self._choose_current or index != self._current):
             self.chosen.emit(index)
 
     def eventFilter(self, obj, event):
@@ -126,7 +127,7 @@ class RoiStrip(_StripHolder):
                             self._show_visibility_menu(index, event.globalPosition().toPoint())
                         elif event.button() == Qt.LeftButton:
                             self.menu.hide()
-                            if self._shown[index] and index != self._current:
+                            if self._shown[index] and (self._choose_current or index != self._current):
                                 self.chosen.emit(index)
                     return True
         elif obj in self.buttons and event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
@@ -134,7 +135,7 @@ class RoiStrip(_StripHolder):
             if event.type() == QEvent.MouseButtonRelease:
                 if event.button() == Qt.RightButton:
                     self._show_visibility_menu(index, event.globalPosition().toPoint())
-                elif event.button() == Qt.LeftButton and self._shown[index] and index != self._current:
+                elif event.button() == Qt.LeftButton and self._shown[index] and (self._choose_current or index != self._current):
                     self.chosen.emit(index)
             return True
         return super().eventFilter(obj, event)

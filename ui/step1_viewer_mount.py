@@ -657,6 +657,8 @@ class Step1WholeSlideMount(QtCore.QObject):
             del provider._roi_sources
             self.viewer._token = provider.source_identity()
             self.viewer._single_roi_fallback = True
+            if not getattr(self, "_labels_wanted", False) and hasattr(self, "mask_status_changed"):
+                QtCore.QTimer.singleShot(0, self.mask_status_changed.emit)
             self._rust_refused = ""
             if self._rust_wanted and self._start_rust_backend(stack):
                 return True

@@ -545,6 +545,9 @@ def _hide(w, i, shown=False):
 
 def _black(w):
     notice = w._regions.viewer_notice()
+    cover = w._regions_view.mount._black_cover
+    if cover is not None and cover.isVisible():
+        return not notice.isVisible() and cover.size() == cover.parentWidget().size()
     return "black" in notice.styleSheet() and notice.isVisible() and notice.text() == ""
 
 
@@ -567,9 +570,9 @@ def test_window_click_hide_and_show(rig):
         b = BOXES[i]
         assert w._active_roi is w._rois[i]
         assert mount.current_camera()[:2] == pytest.approx(((b[2] + b[3]) / 2, (b[0] + b[1]) / 2), abs=1)
-    _hide(w, 0)                                            # the current one: on to the next
+    _hide(w, 0)                                            # the current one: on to the next, the picture stays
     assert w._active_roi is w._rois[1] and seen() == {"B", "C"}
-    assert mount.current_camera()[:2] == pytest.approx((1200, 400), abs=1)
+    assert mount.current_camera()[:2] == pytest.approx((400, 400), abs=1)
     _hide(w, 2)
     assert w._active_roi is w._rois[1] and seen() == {"B"}
     assert [s["visible"] for s in mount.viewer.roi_sources()] == [False, True, False]
@@ -597,7 +600,7 @@ def test_window_all_hidden_enters_black_and_comes_back(rig):
     mount = w._regions_view.mount
     assert not _black(w) and mount.host.isVisible() and not mount.paused and w._active_roi is w._rois[1]
     assert {it["id"] for it in page.view.items} == {masks["B"]}
-    assert mount.current_camera()[:2] == pytest.approx((1200, 400), abs=1)
+    assert mount.current_camera()[:2] == pytest.approx((1024, 1024), abs=1)     # the slide as it opens
     _hide(w, 1)
     assert _black(w) and mount.paused
     w.enter(1)                                             # left while black, shown elsewhere, entered again
@@ -687,7 +690,7 @@ def test_window_the_blocks_give_way_to_the_tools(rig, width):
         return QtCore.QRect(widget.mapTo(w, QtCore.QPoint(0, 0)), widget.size())
     strip = w._regions_roi_strip
     tools = [*page.family_buttons.values(), page.btn_merge, page.btn_undo, page.btn_redo]
-    row = [strip.menu_button, *(b for b in strip.buttons if b.isVisible()), *tools]
+    row = [*tools, strip.menu_button, *(b for b in strip.buttons if b.isVisible())]
     rects = [rect(b) for b in row]
     assert all(a.right() < b.left() for a, b in zip(rects, rects[1:]))
     assert all(b.width() >= b.sizeHint().width() for b in tools)

@@ -1552,7 +1552,7 @@ class MainWindow(QMainWindow):
         self._step2 = Step2Page(metrics=self._frame_metrics,
                                 title_bar=self._frame_title_bar("Step 2 — Segmentation & Merge"))
         self._step2.go_back.connect(self._go_to_step1)
-        self._step2.saved_core_items = self._saved_core_items   # the TMA cores, as Step1's
+        self._step2.saved_core_items = self._step2_saved_core_items   # the TMA cores, as Step1's
         self._step2.saved_exclusion_items = self._saved_exclusion_items   # backlog 21
         self._step2.enabled_rois = self._enabled_step2_rois
         self._step2.manual_regions = self._step2_manual_regions    # 9.2: every Step2 run follows them
@@ -1564,6 +1564,10 @@ class MainWindow(QMainWindow):
         self._btn_tma_cores_step2 = self._step2.btn_tma_cores
         self._btn_tma_cores_step2.setToolTip(TMA_CORES_TIPS["step2"])
         self._btn_tma_cores_step2.toggled.connect(lambda _on: self._on_tma_cores_toggled("step2"))
+        self._step2_roi_strip = RoiStrip(self, choose_current=True)
+        self._step2_roi_strip.chosen.connect(self._choose_roi)
+        self._step2_roi_strip.visibility_changed.connect(self._toggle_roi)
+        self._step2.tools_row.addWidget(self._step2_roi_strip, 1)
         self._btn_exclusions_step2 = self._step2.btn_exclusions
         self._btn_exclusions_step2.toggled.connect(lambda _on: self._on_exclusions_toggled("step2"))
         self._step2.segmentation_done.connect(self._on_step2_complete)
@@ -1618,7 +1622,7 @@ class MainWindow(QMainWindow):
         self._regions_roi_strip = RoiStrip(self, choose_current=True)
         self._regions_roi_strip.chosen.connect(self._choose_roi)
         self._regions_roi_strip.visibility_changed.connect(self._toggle_roi)
-        self._regions.tools_row.insertWidget(2, self._regions_roi_strip, 1)
+        self._regions.tools_row.addWidget(self._regions_roi_strip, 1)
         self._refresh_roi_strip()
         self._rebuild_step3_patch_strip()
         # the Tissue Navigator entry, as Step1's / Step3's (user 2026-10-18):
@@ -2273,7 +2277,7 @@ class MainWindow(QMainWindow):
         rec = RK.load_saved(pd, sid)
         return RD.saved_exclusion_items(rec["document"]) if rec is not None else []
 
-    def _step1_exclusion_items(self):
+    def _step1_exclusion_items(self, which="step1"):
         items = self._saved_exclusion_items()
         rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
         if len(rois) < 2:
@@ -2282,14 +2286,27 @@ class MainWindow(QMainWindow):
         for roi in rois:
             if self._roi_id(roi) in self._disabled_region_ids:
                 continue
-            mount = self.__dict__.get("_step1_mount")
+            mount = self.__dict__.get("_step1_mount") if which == "step1" else self._step2_viewer.mount
             stack = getattr(getattr(mount, "host", None), "stack", None)
             if stack is not None and not getattr(stack.provider, "_roi_sources", None) and roi is not self._active_roi:
                 continue
+            found = items
+            if which == "step2":
+                snap = self._step2.run_snapshot_of(roi)
+                if snap is not None:                        # as the run on screen froze them
+                    from ..core.regions import display as RD
+                    found = RD.exclusion_items(snap)
             y0, y1, x0, x1 = roi["bbox_fullres"]
             clip = roi.get("polygon_fullres") or [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-            result.extend(dict(item, clip=clip) for item in items)
+            result.extend(dict(item, clip=clip) for item in found)
         return result
+
+    def _step2_shown_exclusion_items(self):
+        """Step2's picture with several ROIs: the exclusions of every Shown
+        one; None with one ROI (the page's own)."""
+        if not isinstance(MainWindow._step1_core_parents(self), list):
+            return None
+        return self._step1_exclusion_items("step2")
 
     def _regions_ids(self):
         """(project dir, slide path, slide id) of this workspace -- what
@@ -2310,8 +2327,8 @@ class MainWindow(QMainWindow):
             print(f"[TMA cores] the slide cannot be identified ({exc})")
             return ws, slide, None
 
-    def _step1_core_parent(self):
-        roi = self.__dict__.get("_active_roi") or None
+    def _step1_core_parent(self, roi=None):
+        roi = roi or self.__dict__.get("_active_roi") or None
         if not roi or not roi.get("bbox_fullres"):
             return None
         return {"region_id": None, "bbox_fullres": [int(v) for v in roi["bbox_fullres"]],
@@ -2390,11 +2407,35 @@ class MainWindow(QMainWindow):
               f"({(time.perf_counter() - t0) * 1000:.0f} ms, on screen)")
         return parent, items
 
-    def _saved_core_items(self):
+    def _step2_saved_core_items(self):
+        """The cores of the ROI Step2's input is of, whichever is current."""
+        several = isinstance(MainWindow._step1_core_parents(self), list)
+        return self._saved_core_items(self._step2_viewer.input_roi() if several else None)
+
+    def _step2_shown_core_items(self):
+        """Step2's picture with several ROIs: the cores of every Shown one,
+        while a run is on as it froze them; None with one ROI (the page's own)."""
+        if not isinstance(MainWindow._step1_core_parents(self), list):
+            return None
+        from ..core.regions import display as RD
+        parents, groups = MainWindow._step1_all_core_items(self)
+        groups = list(groups) or [[] for _ in parents]
+        page, own = self._step2, self._step2_viewer.input_roi()
+        own = self._step1_core_parent(own) if own else None
+        rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+        for i, (roi, parent) in enumerate(zip(rois, parents)):
+            if parent == own:
+                groups[i] = page._core_items()              # the input's: with its run's progress
+                continue
+            snap = page.run_snapshot_of(roi)
+            groups[i] = page._core_items(groups[i] if snap is None else RD.snapshot_items(snap))
+        return self._step1_visible_core_items(groups, parents, "step2")
+
+    def _saved_core_items(self, roi=None):
         parent, items = MainWindow._step1_all_core_items(self)
         if not isinstance(parent, list):
             return items
-        current = self._step1_core_parent()
+        current = self._step1_core_parent(roi)
         for p, group in zip(parent, items):
             if p == current:
                 return group
@@ -2410,7 +2451,7 @@ class MainWindow(QMainWindow):
         parent, items = MainWindow._step1_all_core_items(self)
         return self._step1_visible_core_items(items, parent)
 
-    def _step1_visible_core_items(self, items, parents):
+    def _step1_visible_core_items(self, items, parents, which="step1"):
         if not isinstance(parents, list):
             return items
         rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
@@ -2418,7 +2459,7 @@ class MainWindow(QMainWindow):
         for roi, parent, group in zip(rois, parents, items):
             if self._roi_id(roi) in self._disabled_region_ids:
                 continue
-            mount = self.__dict__.get("_step1_mount")
+            mount = self.__dict__.get("_step1_mount") if which == "step1" else self._step2_viewer.mount
             stack = getattr(getattr(mount, "host", None), "stack", None)
             if stack is not None and not getattr(stack.provider, "_roi_sources", None) and roi is not self._active_roi:
                 continue
@@ -2848,16 +2889,25 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _viewer_black_state(mount, notice, hidden):
+        """Every ROI Hidden: the viewer reads nothing and is covered in black,
+        its wheel and drag still move the camera; a viewer with no slide open
+        yet has the notice, black, in its place. The cover goes when the
+        viewer resumes."""
         if hidden:
             if not hasattr(notice, "_step3_original_style"):
                 notice._step3_original_style = notice.styleSheet()
                 notice._step3_paused_by_black = not mount.paused
-                if notice._step3_paused_by_black:
-                    mount.pause_requests()
-            mount.host.hide()
+            mount.pause_requests()
+            opened = mount.host.stack is not None and not mount.ahead_stack_open
             notice.setText("")
             notice.setStyleSheet("background: black;")
-            notice.show()
+            if opened:
+                notice.hide()
+                mount.host.show()
+                mount.set_black(True)
+            else:
+                mount.host.hide()
+                notice.show()
             return True
         if hasattr(notice, "_step3_original_style"):
             notice.setStyleSheet(notice._step3_original_style)
@@ -2886,6 +2936,7 @@ class MainWindow(QMainWindow):
         rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
         notice = self._step3.viewer_notice()
         hidden = bool(rois) and all(self._roi_id(r) in self._disabled_region_ids for r in rois)
+        leaving_black = hasattr(notice, "_step3_original_style")
         if MainWindow._viewer_black_state(mount, notice, hidden):
             self._step3_refresh_masks()
             return True
@@ -2918,6 +2969,8 @@ class MainWindow(QMainWindow):
             mount.resume_requests()
         self._step3_viewer_shown(mount)
         self._wire_step1_tissue_navigation()
+        if leaving_black:
+            self._apply_owner_camera_to(3)               # opened by a Show: where the user was
         self._step3_refresh_masks()
         return True
 
@@ -3572,6 +3625,7 @@ class MainWindow(QMainWindow):
         mount.set_mode(self._step1_preview_mode)
         self._wire_step1_tissue_navigation()
         if leaving_black:
+            self._apply_owner_camera_to(1)               # opened by a Show: where the user was
             self._refresh_core_outlines("step1")
         return True
 
@@ -9007,8 +9061,9 @@ class MainWindow(QMainWindow):
         if gone:
             notes.append(f"{gone} of the plan's ticked patches do not exist and were ignored.")
         if renamed:
+            saved = {int(r["id"]): r.get("name") for r in records if r.get("id") is not None}
             notes.append("Renamed to stay unique: " + ", ".join(
-                f"P{pid} → {name}" for pid, name in sorted(renamed.items())) + ".")
+                f"{saved.get(pid) or f'P{pid}'} → {name}" for pid, name in sorted(renamed.items())) + ".")
         if skipped:
             notes.append(f"{skipped} method(s) the Pre-segmentation tab does not offer were skipped.")
         if notes:
@@ -9478,6 +9533,10 @@ class MainWindow(QMainWindow):
         if step3_strip is not None:
             step3_strip.rebuild(rois, enabled, active)
             step3_strip.setVisible(bool(rois))
+        step2_strip = self.__dict__.get("_step2_roi_strip")
+        if step2_strip is not None:
+            step2_strip.rebuild(rois, enabled, active)
+            step2_strip.setVisible(bool(rois))
         regions_strip = self.__dict__.get("_regions_roi_strip")
         if regions_strip is not None:
             regions_strip.rebuild(rois, enabled, active)
@@ -9492,6 +9551,9 @@ class MainWindow(QMainWindow):
         step3_strip = self.__dict__.get("_step3_roi_strip")
         if step3_strip is not None:
             step3_strip.setEnabled(enabled)
+        step2_strip = self.__dict__.get("_step2_roi_strip")
+        if step2_strip is not None:
+            step2_strip.setEnabled(enabled)
         regions_strip = self.__dict__.get("_regions_roi_strip")
         if regions_strip is not None:
             regions_strip.setEnabled(enabled)
@@ -9499,7 +9561,9 @@ class MainWindow(QMainWindow):
         if page is not None:
             page._roi_strip.setEnabled(enabled)
 
-    def _choose_roi(self, index):
+    def _choose_roi(self, index, move=True):
+        """Make this Shown ROI the current one and move the picture to it;
+        `move=False` (a Hide or Show): the picture stays where it is."""
         if self._busy_reason() or not 0 <= index < len(self._rois):
             return
         roi = self._rois[index]
@@ -9510,11 +9574,13 @@ class MainWindow(QMainWindow):
         if self.__dict__.get("_current_step") == 1:
             mount = self.__dict__.get("_step1_mount")
             bbox = roi.get("bbox_fullres")
-            if mount is not None and mount.host.stack is not None and bbox and len(bbox) == 4:
+            if move and mount is not None and mount.host.stack is not None and bbox and len(bbox) == 4:
                 y0, y1, x0, x1 = bbox
                 mount.jump_to_point((y0 + y1) / 2, (x0 + x1) / 2,
                                     max(y1 - y0, x1 - x0))
-        if self.__dict__.get("_current_step") == MainWindow.REGIONS_STEP:
+        if move and self.__dict__.get("_current_step") == 2:
+            self._step2_viewer.roi_chosen(roi)
+        if move and self.__dict__.get("_current_step") == MainWindow.REGIONS_STEP:
             bbox = roi.get("bbox_fullres")
             if bbox and len(bbox) == 4:
                 y0, y1, x0, x1 = bbox
@@ -9532,7 +9598,7 @@ class MainWindow(QMainWindow):
                         self.__dict__.get("_step3_mask_roi_dir") or ""):
                     self._refresh_core_outlines("step3")     # its artwork follows the current ROI
             self._step3_apply_masks()
-            if stack is not None:
+            if move and stack is not None:
                 bbox = roi.get("bbox_fullres")
                 if bbox and len(bbox) == 4:
                     y0, y1, x0, x1 = bbox
@@ -9600,7 +9666,7 @@ class MainWindow(QMainWindow):
         if self._rois and (match is not None or current is None):
             if match is not self._active_roi:
                 if match is not None and self.__dict__.get("_current_step") in (1, 3, MainWindow.REGIONS_STEP):
-                    self._choose_roi(self._rois.index(match))
+                    self._choose_roi(self._rois.index(match), move=False)
                 else:
                     self._set_edit_roi(match)
             else:
@@ -9620,6 +9686,9 @@ class MainWindow(QMainWindow):
             elif mount is not None and mount.host.stack is not None:
                 mount.set_group_visibility()
                 self._refresh_core_outlines("step1")
+        elif self.__dict__.get("_current_step") == 2:
+            self._step2_viewer.follow(True)
+            self._step2.refresh_core_outlines()
 
     # ── ROI changes ─────────────────────────────────────────────────
 

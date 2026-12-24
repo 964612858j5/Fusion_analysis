@@ -367,7 +367,7 @@ def test_with_no_drawing_mode_the_middle_button_pans(app):
 
 def test_no_drawing_mode_hides_both_tool_panels_and_says_so(app):
     panel = _panel(None)
-    assert panel._roi_ctrl.isHidden()
+    assert not hasattr(panel, "_roi_ctrl")          # its Load ROIs row was removed (2026-12-24)
     assert panel.hint.isHidden()
 
 

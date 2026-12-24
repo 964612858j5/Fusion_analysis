@@ -123,17 +123,13 @@ class _Loader:
         return ["DAPI"]
 
 
-def test_tissue_navigator_buttons_take_their_roles_and_keep_their_size(app, theme):
+def test_tissue_navigator_has_no_load_or_clear_buttons(app, theme):
     from block01.ui.step0 import overview_panel as ovp
     panel = ovp.OverviewPanel(_Loader(), "DAPI", lazy=True)
     try:
         by_text = {b.text(): b for b in panel.findChildren(QtWidgets.QPushButton)}
-        want = {"📂 Load ROIs": ("panel", "#4d96ff")}
+        assert "📂 Load ROIs" not in by_text   # removed (user ruling 2026-12-24)
         assert "✕ Clear ROIs" not in by_text   # removed (user ruling 2026-12-19)
-        for text, (role, old) in want.items():
-            _is(by_text[text], role, "font-size:10px;padding:2px 5px;")
-            _same_size(by_text[text], f"QPushButton{{color:{old};font-size:10px;"
-                                      f"border:1px solid {old};border-radius:3px;padding:2px 5px;}}")
         assert "✕ Clear Patches" not in by_text   # removed (user ruling 2026-12-19)
     finally:
         panel.close()

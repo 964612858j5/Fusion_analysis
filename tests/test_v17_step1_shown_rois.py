@@ -167,11 +167,11 @@ assert (after["reads"], after["gpu_uploads"]) == (before["reads"], before["gpu_u
 for index in (1, 0, 2):
     w._roi_strip.visibility_changed.emit(index, False); settle(10)
 notice = w._step1_black_notice
-assert notice.isVisible() and not mount.host.isVisible() and notice.text() == "" and w._active_roi is None
-shot = notice.grab().toImage(); point = shot.pixelColor(shot.width() // 2, shot.height() // 2)
+assert not notice.isVisible() and mount.host.isVisible() and mount._black_cover.isVisible() and w._active_roi is None
+shot = mount._black_cover.grab().toImage(); point = shot.pixelColor(shot.width() // 2, shot.height() // 2)
 assert (point.red(), point.green(), point.blue()) == (0, 0, 0)
 w._roi_strip.visibility_changed.emit(1, True); settle()
-assert mount.host.isVisible() and not notice.isVisible() and mount.host.stack is stack
+assert mount.host.isVisible() and not mount._black_cover.isVisible() and mount.host.stack is stack
 whole(); only = picture()
 assert lit(only) == [False, True, False], lit(only)
 assert np.array_equal(areas(only)[1], areas(first)[1])
@@ -283,7 +283,7 @@ def test_step1_click_moves_the_camera_without_rebuild(tmp_path, monkeypatch):
         assert mount.host.stack is stack
         w._toggle_roi(1, False)
         assert w._active_roi is rois[0]
-        assert mount.current_camera()[:2] == pytest.approx((656, 656))
+        assert mount.current_camera()[:2] == pytest.approx((1150, 1150))   # a Hide moves nothing
         assert mount.host.stack is stack
     finally:
         w.close()

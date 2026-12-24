@@ -42,9 +42,9 @@ row, and the duplicate Tissue Preview button in the step bar.
 
 ## 4. What the current product surface is
 
-* **Step0 ROIs** (R12 / F1, 2026-12-18) -- ROIs in one workspace cannot overlap in area; shared edges and points are allowed. A rejected drawing is cleared with its reason in the hint; a conflicting load is refused. New ROIs receive an unused default name. The Tissue Navigator has no ROI name / close / undo / delete control row; Enter and right-click finish drawing and Z undoes a vertex. A successful Step0 Save reports the ROI count or Full slide.
+* **Step0 ROIs** (R12 / F1, 2026-12-18) -- ROIs in one workspace cannot overlap in area; shared edges and points are allowed. A rejected drawing is cleared with its reason in the hint; a conflicting load is refused. New ROIs receive an unused default name. The Tissue Navigator has no ROI name / close / undo / delete control row and no `Load ROIs` button (user ruling 2026-12-24: the preview keeps its size in every mode); Enter and right-click finish drawing and Z undoes a vertex. A successful Step0 Save reports the ROI count or Full slide.
 
-* **Step0, Step0.5, Step1 and Step3 ROI blocks** (V17-R3a / S3) -- the ROI selector keeps its existing layout, menu, seven inline blocks and busy lock. Left-click selects a Shown ROI; in Step0.5, Step1 and Step3 clicking the current ROI recentres it, while in Step0 it does nothing. Hidden does nothing. Right-click offers Hide or Show. Current is coloured with a white border, Shown is coloured and Hidden is transparent. Hiding current selects the next Shown ROI cyclically; hiding the last leaves no current, and showing one with no current selects it. Visibility is saved in the workspace; focus is not. Hidden affects display only, not analysis. Hidden ROI patches cannot activate or navigate to their ROI. The Navigator keeps the tissue thumbnail and model, hiding the ROI's outline, fill, name and highlight. Step0's full picture and Compare panes cover Hidden polygons with opaque black. The Step0 `Outside ROI` toggle starts on at each open or dataset switch; off covers the outside of the union of all ROI polygons, including Hidden ones. It is forced on and disabled for Full slide. Step0.5 and Step1 show all Shown ROIs together; all Hidden gives a black picture. Intensity windows and other parameters are shared across ROIs; histograms and Auto sample the union of all ROIs, including Hidden ones.
+* **Step0, Step0.5, Step1, Step2 and Step3 ROI blocks** (V17-R3a / S3; Step2 since 2026-12-24) -- the ROI selector keeps its existing layout, menu, seven inline blocks and busy lock. Left-click selects a Shown ROI; in Step0.5, Step1, Step2 and Step3 clicking the current ROI recentres it, while in Step0 it does nothing. Hidden does nothing. Right-click offers Hide or Show. Current is coloured with a white border, Shown is coloured and Hidden is transparent. Hiding current selects the next Shown ROI cyclically; hiding the last leaves no current, and showing one with no current selects it. Hide and Show never move the picture (user ruling 2026-12-24); only a left click does. Visibility is saved in the workspace; focus is not. Hidden affects display only, not analysis. Hidden ROI patches cannot activate or navigate to their ROI. The Navigator keeps the tissue thumbnail and model, hiding the ROI's outline, fill, name and highlight. Step0's full picture and Compare panes cover Hidden polygons with opaque black. The Step0 `Outside ROI` toggle starts on at each open or dataset switch; off covers the outside of the union of all ROI polygons, including Hidden ones. It is forced on and disabled for Full slide. Step0.5, Step1, Step2 and Step3 show all Shown ROIs together; all Hidden gives a black picture whose zoom and drag still work, with the Tissue Navigator's rectangle following in Step0.5, Step1 and Step3 (a step whose viewer has not opened yet is plain black until an ROI is shown). In Step2 the TMA cores and Exclusions are those of every Shown ROI; the tile grid stays on the input's own ROI and goes with it when Hidden; choosing an ROI changes neither the input, its parameters nor the run, and a run includes Hidden ROIs. Intensity windows and other parameters are shared across ROIs; histograms and Auto sample the union of all ROIs, including Hidden ones.
 
 * **Step1 Generate transition** (V3, user ruling 2026-12-18) -- Generate uses the shared intensity windows frozen by Save Fusion Settings for all ROIs.
 
@@ -117,7 +117,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   right edge, the scroll bar and `Save Fusion Settings` alike -- and
   widening the column shows it again. The weight box sits at the row's right edge
   and the slider takes the spare width; a read-only weight (the nucleus) is
-  centred in its box. The Viewer tab's Patch row carries the
+  shown (`1.00`) and centred in its box, without arrows. The Viewer tab's Patch row carries the
   `Overlay` / `Fusion` mode buttons and then `Load Step0 ROI Result`,
   `Load Previous Step1 Session`, `Save Session` and `⟳ Update` at its right
   end -- there is no row above it for the mode buttons -- and no status row
@@ -219,13 +219,14 @@ row, and the duplicate Tissue Preview button in the step bar.
   `Save plan` and Step1's `Save Fusion settings` say when they worked
   (user ruling, 2026-09-24), not only when they fail.
 * **Patch names** (user ruling, 2026-09-24; plan block P) -- a patch keeps
-  its id for life and every view shows its NAME: `P<id>` until the user
-  renames it (double-click its row in the Tissue Navigator's patch list, or
+  its id for life and every view shows its NAME: a new patch is `P<n>`, one
+  after the highest `P<n>` there is now, `P1` when there is none (user ruling
+  2026-12-24), until the user renames it (double-click its row in the Tissue Navigator's patch list, or
   its tile in the Patches strip). In the Tissue Navigator, ROI and patch rows
   also rename via right-click → `Rename`; ROI rows rename on double-click.
   There is no pencil button, navigation-mode instruction line or bottom status
   line; edit refusals and load errors use the existing hint area. Deleting a patch renumbers nobody, and an
-  id is never reused. The navigator's patch list shows the name alone.
+  id is never reused (its colour follows the id, not the name). The navigator's patch list shows the name alone.
 * **Step0 save dots** (2026-12-19) -- all ROIs show the same ○ for unchanged, yellow ● for unsaved changes and green ● for saved changes; correction decisions and their effective parameters are shared by all ROIs. Hiding all ROIs keeps the last dots. The nucleus keeps ★. After reopening a workspace, a window previously saved with Auto shows ○ if there is no draft adjustment marker. Manually entering exactly the seed value still counts as an edit.
 
 * **Step0 row** -- tick, correction state slot, swatch, name, preview-method
@@ -344,7 +345,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   `Use` record's cells are ticked (its nuclei if it has no cell mask); with
   several ROIs every record of that run receives the same default, including
   Hidden ROIs. The picture, masks, cores and exclusions follow ROI visibility;
-  all Hidden gives a black slot. Choosing an ROI moves the camera to it.
+  all Hidden gives a black picture that still zooms and drags. Choosing an ROI moves the camera to it.
   Coming back to Step3 keeps the ticks as they were. `Load…` ticks every ROI of the
   loaded run's cells (its nuclei if it has no cell mask) and does not `Use`
   it. The viewer is Step3's own (block 2c-2): a
@@ -610,7 +611,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   masks have no exclusion effect until Blur, Fold or Other is chosen;
   the reason boxes `Blur` / `Fold` / `Other`, `All channels` + `Channels…`
   (a channel checklist dialog) and `Note`); right tab `Viewer` whose tool
-  row is, after `Patch` and the ROI blocks, three drop-down buttons and two icon buttons
+  row is, after `Patch`, three drop-down buttons and two icon buttons, with the ROI blocks at the right end
   (user 2026-10-18, docs/regions_tools_redesign.md §9): `Select ▾`
   (`Click` -- Shift+click adds / removes --, `Rectangle`, `Ellipse`,
   `Polygon`: the shapes whose centre is inside; `Line` for ordered selection in every tab, including shapes crossed by the line;  with `Click` the one

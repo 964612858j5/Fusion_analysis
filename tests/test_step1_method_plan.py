@@ -457,7 +457,7 @@ def test_keep_both_adds_what_is_missing_and_keeps_names_unique(app, tmp_path, mo
         told = _load(w, monkeypatch, restore=True, mode="both")
         assert _state(w) == [(1, "P1", (0, 16, 0, 16)), (4, "edge", (64, 80, 64, 80)),
                              (2, "P2", (16, 32, 16, 32)), (3, "P3", (32, 48, 32, 48))]
-        assert "P3 → P3" in told[0]                                  # the renamed one is said
+        assert "edge → P3" in told[0]                                # the renamed one is said
         assert w._preseg_patches.selected_ids() == [1, 3]
     finally:
         w.close()

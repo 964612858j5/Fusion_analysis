@@ -370,6 +370,7 @@ class Step2Page(QWidget):
         self.enabled_rois = None
         self.manual_regions = None            # (method, fused, rois, ask) -> (request, refusal), 9.2
         self._run_core_snapshot = None        # the snapshot the run on screen froze
+        self._run_roi_snapshots = []          # ...and each ROI's: [(ROI record, snapshot)]
         #: how many cores a run started now would follow (0: a grid run);
         #: docs/v17_step2_core_by_core_plan.md §3.6
         self._cores_preview = 0
@@ -948,6 +949,7 @@ class Step2Page(QWidget):
         row.addStretch()
         row.addWidget(self.btn_tma_cores)
         row.addWidget(self.btn_exclusions)
+        self.tools_row = row                 # the window puts the ROI blocks last
         frame.tool_row(self._overview_panel.layout(), row)
         frame.bottom_layout.addLayout(nav)
         self._main_split = frame.splitter
@@ -1478,6 +1480,7 @@ class Step2Page(QWidget):
         self._draw_tile_grid()
         if self._zarr_path != getattr(self, "_run_core_input", None):
             self._run_core_snapshot = None       # another input: not the run's any more
+            self._run_roi_snapshots = []
         self.refresh_core_outlines()
         if callable(self.input_shown):
             self.input_shown()                   # the zoomable picture follows (or steps aside)
@@ -1864,6 +1867,14 @@ class Step2Page(QWidget):
             return RD.snapshot_items(self._run_core_snapshot)
         return list(self.saved_core_items() or []) if callable(self.saved_core_items) else []
 
+    def run_snapshot_of(self, roi):
+        """What the run on screen froze for that ROI, or None: no run is on,
+        or it runs without a Regions snapshot there."""
+        from .step2_viewer import same_region
+        if not self.__dict__.get("_run_active"):
+            return None
+        return next((snap for record, snap in self._run_roi_snapshots if same_region(record, roi)), None)
+
     def _exclusion_items(self):
         """The exclusions of the same source as the cores (backlog 21): the
         running run's frozen snapshot, else the last Regions Save."""
@@ -1877,16 +1888,17 @@ class Step2Page(QWidget):
     #: A core done: its green outline over a light green fill (backlog 28).
     CORE_DONE_FILL = '#4043a047'
 
-    def _core_items(self):
+    def _core_items(self, items=None):
         """The cores in the one scheme of Step 0.5 to 3 (backlog 28,
         docs/v17_core_colours_plan.md): green analysed (waiting), yellow
         not; during a run the core being segmented amber with a
         translucent fill, a core whose units are all done green over a
-        light green fill, a failed one red (15B)."""
+        light green fill, a failed one red (15B). `items`: another ROI's
+        cores, in the same colours, without the progress."""
         from ..core.regions import display as RD
-        states = self._core_states()
+        states = self._core_states() if items is None else {}
         out = []
-        for it in self._core_source_items():
+        for it in self._core_source_items() if items is None else items:
             uid = str(it.get("id", "")).split("#")[0]
             if it.get("color") != RD.GREEN:
                 it = dict(it, color=RD.YELLOW, width=RD.CORE_WIDTH)
@@ -3418,6 +3430,9 @@ class Step2Page(QWidget):
         lap("run prepared")
         # the cores this run follows (its hand-over's frozen snapshot), drawn as frozen
         self._run_core_snapshot = frozen or None        # joint: the shown ROI's own
+        self._run_roi_snapshots = [(e, e["request"]["snapshot"]) for e in regions_request["entries"]
+                                   if (e.get("request") or {}).get("snapshot")] if joint else \
+            [(roi, frozen) for roi in run_rois[:1] if frozen]
         self._run_core_input = self._zarr_path
         self.refresh_core_outlines()
         seg_cfg = seg_config

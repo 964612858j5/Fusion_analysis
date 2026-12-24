@@ -3,9 +3,12 @@ fourth `Step1WholeSlideMount` in the Tile Status tab, drawing only the
 nucleus channel of the raw (or corrected) slide pyramid, with the tile grid
 and the TMA cores over it. The old nucleus overview stays the fallback.
 
+With several ROIs it draws every Shown one, as Step1's and Step3's viewers.
+
 It is used only while the input Step2 shows belongs to the workspace the
-main window holds (same slide, region, ROI polygon and nucleus channel) --
-checked before every open, re-sync and resume -- and only on the GPU: a
+main window holds (same slide and nucleus channel, the region and polygon of
+one of its ROIs) -- checked before every open, re-sync and resume -- and
+only on the GPU: a
 viewer that cannot start closes back to the old overview and is not tried
 again for the same input and slide. It never draws its rectangle on the
 Tissue preview and its GPU layer has a small raw-texture budget.
@@ -18,11 +21,20 @@ from typing import Optional
 
 from ..qt import flag_value
 from ..qt.QtCore import Qt
+from ..qt.QtWidgets import QLabel
 from .regions.core_outlines import CoreOutlines
 from .regions.overlay import RegionsOverlay
 
 #: The small viewer's raw-texture budget (plan 3.2: 256 MB).
 STEP2_RAW_TEXTURE_BYTES = 256 * 1024 * 1024
+
+
+def same_region(a, b):
+    """Two ROI records with the same box and polygon."""
+    def key(r):
+        return ([int(v) for v in r.get("bbox_fullres") or []],
+                [list(map(int, q)) for q in r.get("polygon_fullres") or []])
+    return key(a) == key(b)
 
 
 class _GridClicks:
@@ -95,13 +107,41 @@ class Step2DapiViewer:
         self.window, self.page = window, page
         self.mount = None
         self.refused_key = None
+        self.notice = None                         # black, while the picture's ROIs are Hidden
+        self._input = None                         # the input's region, as last checked
         self.grid: Optional[RegionsOverlay] = None
-        self.cores = CoreOutlines(self.view, page._core_items, page.btn_tma_cores.isChecked)
+        self.cores = CoreOutlines(
+            self.view, lambda: self._items("_step2_shown_core_items", page._core_items),
+            page.btn_tma_cores.isChecked)
         # the exclusions under the cores (backlog 21); how many the last refresh found
-        self.exclusions = CoreOutlines(self.view, page._exclusion_items, page.btn_exclusions.isChecked)
+        self.exclusions = CoreOutlines(
+            self.view, lambda: self._items("_step2_shown_exclusion_items", page._exclusion_items),
+            page.btn_exclusions.isChecked)
         self.exclusions_count = 0
 
     # ── what it shows ──
+    def _items(self, shown, own):
+        """Every Shown ROI's, from the window; one ROI: the page's own."""
+        shown = getattr(self.window, shown, None)
+        items = shown() if shown is not None else None
+        return own() if items is None else items
+
+    def _rois(self):
+        return [r for r in getattr(self.window, "_rois", None) or []
+                if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+
+    def _hidden(self, roi):
+        return self.window._roi_id(roi) in self.window._disabled_region_ids
+
+    def all_hidden(self):
+        rois = self._rois()
+        return bool(rois) and all(self._hidden(r) for r in rois)
+
+    def input_hidden(self):
+        """Is the ROI the input is of Hidden? (no grid, no click then)"""
+        return self._input is not None and any(
+            self._hidden(r) for r in self._rois() if same_region(r, self._input))
+
     def view(self):
         m = self.mount
         stack = getattr(getattr(m, "host", None), "stack", None) if m is not None else None
@@ -134,38 +174,41 @@ class Step2DapiViewer:
                 str(getattr(loader, "filepath", "") or ""))
 
     def compatible(self):
-        """Whether the input Step2 shows is the main window's workspace: its
-        slide, region box, ROI polygon and nucleus channel (plan 3.1)."""
+        """Whether the input Step2 shows is the main window's workspace."""
+        return self.input_roi() is not None
+
+    def input_roi(self):
+        """The ROI of the main window's workspace the input Step2 shows is of
+        -- same slide, region box, polygon and nucleus channel (plan 3.1),
+        whichever ROI is current; {} for its whole slide, None for neither."""
+        self._input = None
         from ..core.tile_tissue import TissueUnavailable, fused_region
         path = getattr(self.page, "_zarr_path", None)
         loader = getattr(self.window, "loader", None)
         slide = str(getattr(loader, "filepath", "") or "")
         if not path or not slide:
-            return False
+            return None
         try:
             bbox, fused_slide, nuc = fused_region(path)
         except (TissueUnavailable, OSError, ValueError, KeyError):
-            return False
+            return None
         if os.path.realpath(fused_slide) != os.path.realpath(slide):
-            return False
-        roi = self.window.__dict__.get("_active_roi") or {}
-        want = roi.get("bbox_fullres")
-        if not want:
-            try:
-                h, w = loader.shape[:2]
-                want = [0, int(h), 0, int(w)]
-            except Exception:                               # noqa: BLE001
-                return False
-        if [int(v) for v in bbox] != [int(v) for v in want]:
-            return False
+            return None
         frozen = self.frozen_polygon(path, bbox)
-        if frozen is False:
-            return False                           # the input does not say: not drawn zoomable
-        current = roi.get("polygon_fullres") or None
-        norm = lambda p: [list(map(int, q)) for q in p] if p else None   # noqa: E731
-        if norm(frozen) != norm(current):
-            return False
-        return bool(nuc) and str(nuc) == self.nucleus()
+        if frozen is False or not nuc or str(nuc) != self.nucleus():
+            return None                            # the input does not say: not drawn zoomable
+        self._input = {"bbox_fullres": bbox, "polygon_fullres": frozen}
+        for roi in self._rois() or [self.window.__dict__.get("_active_roi") or {}]:
+            want = roi
+            if not roi.get("bbox_fullres"):
+                try:
+                    h, w = loader.shape[:2]
+                    want = dict(roi, bbox_fullres=[0, int(h), 0, int(w)])
+                except Exception:                           # noqa: BLE001
+                    continue
+            if same_region(want, self._input):
+                return roi
+        return None
 
     @staticmethod
     def frozen_polygon(path, bbox):
@@ -194,8 +237,45 @@ class Step2DapiViewer:
                                      raw_texture_bytes=STEP2_RAW_TEXTURE_BYTES)
             m.install(self.page.overview_layout(), self.page.overview_widget())
             m.restore_legacy()                      # the old picture until this one opens
+            sources = getattr(self.window, "_viewer_roi_sources", None)
+            if sources is not None:
+                m.viewer.roi_sources = sources
+                m.mask_status_changed.connect(self._fallback_changed)
             self.mount = m
         return self.mount
+
+    def _one_roi_at_a_time(self):
+        """The viewer core cannot draw several ROIs: only the current one."""
+        stack = self.mount.host.stack if self.mount is not None else None
+        return stack is not None and len(self._rois()) > 1 and not getattr(stack.provider, "_roi_sources", None)
+
+    def _fallback_changed(self):
+        if self._one_roi_at_a_time() and not self.mount.paused:
+            self.follow(True)
+
+    def roi_chosen(self, roi):
+        """A click on a ROI block: the picture goes to that ROI. The input,
+        its grid and its parameters stay."""
+        if self._one_roi_at_a_time():
+            self.follow(True)
+        bbox = roi.get("bbox_fullres")
+        if self.shown() and bbox and len(bbox) == 4:
+            y0, y1, x0, x1 = bbox
+            self.mount.jump_to_point((y0 + y1) / 2, (x0 + x1) / 2, max(y1 - y0, x1 - x0))
+
+    def _blacken(self, hidden):
+        """The black slot of the other steps (`_viewer_black_state`), in place
+        of this picture or of the old overview."""
+        if self.notice is None:
+            if not hidden:
+                return False
+            self.notice = QLabel("")
+            layout = self.page.overview_layout()
+            layout.insertWidget(layout.indexOf(self.page.overview_widget()), self.notice, 1)
+        self.window._viewer_black_state(self._build(), self.notice, hidden)
+        if hidden:
+            self.page.overview_widget().setVisible(False)
+        return hidden
 
     def follow(self, active):
         """Step2 on screen: open / re-sync / resume (when its input belongs
@@ -209,9 +289,14 @@ class Step2DapiViewer:
             self.close()
             return False
         key = self.input_key()
-        if self.refused_key == key:
+        if self.refused_key == key:                # the overview shows the input's ROI alone
+            if not self._blacken(self.input_hidden()):
+                self.page.overview_widget().setVisible(True)
             return False
         m = self._build()
+        if self._blacken(self.all_hidden()):
+            self.refresh()
+            return True
         try:
             if m.host.stack is not None:
                 m.sync_source("handoff")
@@ -223,6 +308,9 @@ class Step2DapiViewer:
                     return self._failed(key, "the source could not be reopened")
             elif m.open(channel=self.nucleus()) is None:
                 return self._failed(key, m.gpu_status().get("reason") or "no GPU picture")
+            elif m.paused:
+                m.resume_requests()
+            m.set_group_visibility()
         except Exception as exc:                            # noqa: BLE001
             return self._failed(key, exc)
         m.host.setVisible(True)
@@ -236,6 +324,7 @@ class Step2DapiViewer:
         print(f"[Step2-Viewer] the zoomable DAPI picture is not used: {why}; the overview stays")
         self.refused_key = key
         self.close()
+        self._blacken(self.input_hidden())
         return False
 
     def close(self):
@@ -250,6 +339,7 @@ class Step2DapiViewer:
                 m.close()
             except Exception as exc:                        # noqa: BLE001
                 print(f"[Step2-Viewer] close failed: {exc}")
+            self._blacken(False)
         widget = self.page.overview_widget()
         if widget is not None:
             widget.setVisible(True)
@@ -281,10 +371,11 @@ class Step2DapiViewer:
         view = self.view()
         if self.grid is None or self.grid.graphics is not view.graphics or self.grid.vb is not view.view_box:
             self._detach_grid()
-            clicks = _GridClicks(self.page.tile_at, self.page._on_tile_clicked, box=self.page)
+            clicks = _GridClicks(lambda y, x: None if self.input_hidden() else self.page.tile_at(y, x),
+                                 self.page._on_tile_clicked, box=self.page)
             self.grid = RegionsOverlay(view.graphics, view.view_box, clicks)
             clicks.overlay = self.grid
-        self.grid.set_items(self.page.tile_items())
+        self.grid.set_items([] if self.input_hidden() else self.page.tile_items())
         try:
             self.exclusions_count = self.exclusions.refresh()   # first: the cores are drawn above
         except Exception as exc:                            # noqa: BLE001

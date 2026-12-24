@@ -49,7 +49,7 @@ import inspect
 import logging
 import math
 
-from ..qt import QtCore, QtWidgets
+from ..qt import QtCore, QtGui, QtWidgets
 
 from ..utils import perf_trace
 from ..viewer import step1_compose as compose_core
@@ -145,6 +145,32 @@ def _takes_load_overview(factory):
                for p in parameters)
 
 
+class _BlackCover(QtWidgets.QWidget):
+    """Opaque black over the whole viewer, status text and outlines included;
+    the mouse goes through it to the view underneath."""
+
+    def __init__(self, host):
+        super().__init__(host)
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(QtCore.Qt.WA_OpaquePaintEvent, True)
+        host.installEventFilter(self)
+        self.cover()
+
+    def cover(self):
+        self.setGeometry(self.parentWidget().rect())
+        self.raise_()
+
+    def eventFilter(self, _host, event):
+        if event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.ChildAdded):
+            self.cover()
+        return False
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.fillRect(event.rect(), QtCore.Qt.black)
+        painter.end()
+
+
 class Step1WholeSlideMount(QtCore.QObject):
     """The whole-slide viewer's life inside Step1's Viewer tab."""
 
@@ -189,6 +215,10 @@ class Step1WholeSlideMount(QtCore.QObject):
         #: composition, no rectangle on the shared navigator. A mode or a
         #: source that changes meanwhile is recorded and taken up on resume.
         self._paused = False
+        #: Every ROI is Hidden and this viewer is the one on screen: paused
+        #: under a black cover, but the user still moves its camera.
+        self._black = False
+        self._black_cover = None
         # Block A1 (C3): (camera, ViewBox size) of the last non-resize range change.
         self._kept_camera = None
         self._restoring_camera = False
@@ -1257,6 +1287,7 @@ class Step1WholeSlideMount(QtCore.QObject):
         controller's own camera reads are switched off. Reads already under
         way may land and are kept; none of them starts a next round.
         """
+        self._black = False                  # left (or not covered yet): not the step's camera
         if self._paused:
             return False
         self.deactivate()
@@ -1270,6 +1301,18 @@ class Step1WholeSlideMount(QtCore.QObject):
                 getattr(self.host.stack, "controller", None), False)
         return True
 
+    def set_black(self, on):
+        """Every ROI Hidden, on the step on screen: the paused viewer stays
+        under a black cover, and its wheel, drag and rectangle still work."""
+        self._black = bool(on)
+        if on and self._black_cover is None:
+            self._black_cover = _BlackCover(self.host)
+        if self._black_cover is not None:
+            self._black_cover.cover()
+            self._black_cover.setVisible(self._black)
+        if on:
+            self.publish_view_rect()
+
     def resume_requests(self):
         """Ask again, from the state as it now reads. Idempotent.
 
@@ -1277,6 +1320,7 @@ class Step1WholeSlideMount(QtCore.QObject):
         meanwhile reaches the CPU composition; then the camera reads come
         back on and `activate()` follows the owners and refreshes once.
         """
+        self.set_black(False)
         if not self._paused:
             return False
         self._paused = False
@@ -1511,9 +1555,10 @@ class Step1WholeSlideMount(QtCore.QObject):
         nothing is added to the popup. It is the same `set_current_view_rect`
         Step0 draws its own viewport with, and the step on screen owns it:
         a viewer that is not active, or is paused, publishes nothing
-        (block 2a) -- a hidden one resizing must not move the rectangle.
+        (block 2a) -- a hidden one resizing must not move the rectangle. The
+        one exception is `set_black`: paused, but on screen.
         """
-        if not self._publishes_rect or not self._active or self._paused:
+        if not self._publishes_rect or not (self._black or (self._active and not self._paused)):
             return False
         popup = self._navigator()
         overview = getattr(popup, "overview", None)
@@ -1604,7 +1649,7 @@ class Step1WholeSlideMount(QtCore.QObject):
         controller = getattr(stack, "controller", None)
         if size is None or controller is None:
             return
-        if (self._paused or kept is None or kept[0] is None or kept[1] == size
+        if ((self._paused and not self._black) or kept is None or kept[0] is None or kept[1] == size
                 or not (size[0] > 0 and size[1] > 0)):
             # A paused (hidden) viewer issues no requests; the camera it is
             # entered with is applied on entry anyway.
@@ -1771,5 +1816,6 @@ class Step1WholeSlideMount(QtCore.QObject):
         self.viewer.close()
         self.compose = self.layer = self.coordinator = None
         self._active = False
+        self.set_black(False)
         self.restore_legacy()
         return True

@@ -731,7 +731,7 @@ def test_step0_focus_defers_step1_viewer_until_entry(app, tmp_path, monkeypatch)
         page._roi_strip.visibility_changed.emit(1, False)
         calls.clear()
         w._set_step_active(1)
-        assert w._active_roi is None and not calls and host.isHidden()
+        assert w._active_roi is None and not calls and mount._black_cover.isVisibleTo(host)
         w._set_step_active(0)
         page._roi_strip.visibility_changed.emit(1, True)
         assert w._active_roi is rois[1] and not calls

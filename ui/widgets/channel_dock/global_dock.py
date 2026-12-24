@@ -53,6 +53,10 @@ STEP0, STEP1, STEP2, STEP3 = 0, 1, 2, 3
 #: The two never derive from one another.
 PREVIEW_METHODS = ["Both", "Original", "TopHat", "cucim"]
 
+#: Added to the weight box's style while it is read-only (no arrows).
+READ_ONLY_WEIGHT_QSS = ("QDoubleSpinBox::up-button,QDoubleSpinBox::down-button"
+                        "{subcontrol-origin:border;width:0px;}")
+
 #: The save-state glyph beside the checkbox (Step0's vocabulary).
 STATE_GLYPHS = {
     "": ("", ""),
@@ -323,6 +327,11 @@ class GlobalChannelRow(QtWidgets.QWidget):
         # against its edge while every editable row's sits beside its arrows
         # (user ruling, 2026-09-23): centre it.
         self.spin.setAlignment(Qt.AlignRight if editable else Qt.AlignCenter)
+        # The bordered style keeps the arrows' room even without arrows and
+        # left the number one pixel: a read-only box gives that room back.
+        qss = template.ACCESSORY_SPINBOX_QSS + ("" if editable else READ_ONLY_WEIGHT_QSS)
+        if self.spin.styleSheet() != qss:
+            self.spin.setStyleSheet(qss)
         self.method_cb.setEnabled(
             step == STEP0
             and bool(getattr(caps, "correction_eligible", True)))

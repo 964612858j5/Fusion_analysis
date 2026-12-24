@@ -222,7 +222,7 @@ def test_step3_visibility_through_the_window(multiroi_project, tmp_path):
         assert ok
         window._disabled_region_ids = {0, 1}
         sync()
-        assert mount.paused and not mount.host.isVisible()
+        assert mount.paused and mount._black_cover.isVisibleTo(mount.host)
         image = label.grab().toImage()
         assert all(image.pixelColor(x, y).red() + image.pixelColor(x, y).green() + image.pixelColor(x, y).blue() == 0 for x in range(image.width()) for y in range(image.height()))
         window._disabled_region_ids = {1}

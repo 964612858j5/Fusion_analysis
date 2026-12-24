@@ -1,7 +1,8 @@
 """Patches keep their names (plan block P, user ruling 2026-09-24).
 
 Deleting P2 of P1..P3 leaves P3 as P3; a new patch takes the next id after
-the highest ever used and never reuses one; a renamed patch shows its new
+the highest ever used and never reuses one, and the name after the highest
+P<n> there is now (user ruling 2026-12-24); a renamed patch shows its new
 name in every view -- the navigator, Step0's list and buttons, Step1's patch
 selector and menu, Step1.5 -- and on disk. Before this, every "P<n>" was the
 patch's list position, re-counted on every edit.
@@ -188,8 +189,9 @@ def test_deleting_p2_leaves_p3_and_a_new_patch_is_p4_everywhere(app, tmp_path):
         assert _settle(w) == "published"
         nav.add_patch_rect(48, 64, 48, 64, roi_idx=0)
         assert _settle(w) == "published"
-        assert _names(nav) == ["P1", "P3", "P5"]               # 4 is not reused
+        assert _names(nav) == ["P1", "P3", "P4"]               # the name is free again...
         records, manifest = _published(step0_dir)
+        assert records == [(1, "P1"), (3, "P3"), (5, "P4")]    # ...the id 4 is not reused
         assert manifest["next_patch_id"] == 6
     finally:
         w.close()

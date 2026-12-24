@@ -1,4 +1,3 @@
-import json
 
 import pytest
 
@@ -53,22 +52,6 @@ def test_draw_refusal_and_hint_recovery(app):
     draw(panel, box(250, 250, 350, 350))
     assert len(panel.get_rois()) == 2
     assert 'cannot overlap' not in panel.hint.text()
-    panel.close()
-
-
-def test_import_refuses_before_changing_existing_rois(app, tmp_path, monkeypatch):
-    panel = _panel('roi')
-    draw(panel, box(40, 40, 140, 140))
-    before = panel.get_rois()
-    path = tmp_path / 'rois.json'
-    path.write_text(json.dumps([{'polygon_fullres': box(0, 0, 10, 10)},
-                                {'polygon_fullres': box(5, 5, 15, 15)}]))
-    messages = []
-    monkeypatch.setattr(ovp.QFileDialog, 'getOpenFileName', lambda *args: (str(path), ''))
-    monkeypatch.setattr(ovp.QMessageBox, 'warning', lambda *args: messages.append(args[-1]))
-    panel.load_rois()
-    assert panel.get_rois() == before
-    assert 'cannot overlap' in messages[0]
     panel.close()
 
 
@@ -127,24 +110,6 @@ def test_500_vertex_performance():
     assert polygons_overlap_area(a, b)
     elapsed = time.perf_counter() - started
     assert elapsed < 0.5, f'500 vertices: {elapsed:.3f}s'
-
-
-def test_import_shared_diagonal_is_allowed(app, tmp_path, monkeypatch):
-    panel = _panel('roi')
-    rois = [{'polygon_fullres': [(0, 0), (3, 0), (3, 4)]},
-            {'polygon_fullres': [(0, 0), (3, 4), (0, 4)]}]
-    for index, roi in enumerate(rois):
-        roi['name'] = f'ROI_{index + 1}'
-        roi['polygon_display'] = roi['polygon_fullres']
-    path = tmp_path / 'adjacent.json'
-    path.write_text(json.dumps(rois))
-    messages = []
-    monkeypatch.setattr(ovp.QFileDialog, 'getOpenFileName', lambda *args: (str(path), ''))
-    monkeypatch.setattr(ovp.QMessageBox, 'information', lambda *args: messages.append(args[-1]))
-    panel.load_rois()
-    assert len(panel.get_rois()) == 2
-    assert '2 ROIs loaded' in messages[0]
-    panel.close()
 
 
 def test_workspace_shared_diagonal_passes_validation(monkeypatch, tmp_path):

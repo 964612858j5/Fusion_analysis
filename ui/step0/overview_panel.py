@@ -1501,26 +1501,6 @@ class OverviewPanel(QWidget):
         self._info_lbl.setWordWrap(True)
         lay.addWidget(self._info_lbl)
 
-        # ── ROI controls (shown in ROI mode) ─────────────────────────
-        self._roi_ctrl = QWidget()
-        rc = QVBoxLayout(self._roi_ctrl)
-        rc.setContentsMargins(0, 0, 0, 0)
-        rc.setSpacing(2)
-
-        sl_row = QHBoxLayout()
-        for label, slot, role in [
-            ("📂 Load ROIs",  self.load_rois,  "panel"),
-            # "✕ Clear ROIs" removed (user ruling 2026-12-19)
-        ]:
-            btn = QPushButton(label)
-            theme_widgets.button(btn, role, "font-size:10px;padding:2px 5px;")
-            btn.clicked.connect(slot)
-            sl_row.addWidget(btn)
-        sl_row.addStretch()
-        rc.addLayout(sl_row)
-        self._roi_ctrl.setVisible(False)
-        lay.addWidget(self._roi_ctrl)
-
         # No Patch-mode control row: "Clear Patches" was removed (user
         # ruling 2026-12-19); patches are deleted from the Patches list.
 
@@ -2099,7 +2079,6 @@ class OverviewPanel(QWidget):
         self._mode = mode
         # _btn_roi / _btn_patch 已从 OverviewPanel 移除，
         # 模式切换状态由 Step0Page 工具栏按钮负责，这里只更新内部状态和UI
-        self._roi_ctrl.setVisible(mode == 'roi')
         self._refresh_hint()
         # Abort any in-progress polygon when switching away
         if mode != 'roi' and self._cur_pts:
@@ -2333,52 +2312,6 @@ class OverviewPanel(QWidget):
             f"{len(self._rois)} ROIs saved to:\n{path}"
         )
 
-    def load_rois(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Load ROI Config",
-            os.path.join(OUTPUT_DIR, "roi_config.json"),
-            "JSON (*.json)"
-        )
-        if not path or not os.path.exists(path):
-            return
-        try:
-            with open(path, encoding='utf-8') as f:
-                rois = json.load(f)
-            if roi_group_overlaps(rois):
-                raise ValueError("ROIs cannot overlap. No ROIs were loaded.")
-            self.clear_rois()
-            for roi in rois:
-                roi["patch_indices"] = []
-                self._rois.append(roi)
-                color = roi.get('color', ROI_COLORS[0])
-                pts   = roi.get('polygon_display', [])
-                if not pts:
-                    continue
-                pts_c = pts + [pts[0]]
-                poly_item = pg.PlotDataItem(
-                    [p[0] for p in pts_c], [p[1] for p in pts_c],
-                    pen=pg.mkPen(color, width=2),
-                    fillLevel=0, brush=pg.mkBrush(color + '33'),
-                )
-                cx = np.mean([p[0] for p in pts])
-                cy = np.mean([p[1] for p in pts])
-                lbl_item = pg.TextItem(
-                    roi['name'], color=color, anchor=(0.5, 0.5)
-                )
-                lbl_item.setPos(cx, cy)
-                self.vb.addItem(poly_item)
-                self.vb.addItem(lbl_item)
-                self._roi_artists.append([poly_item, lbl_item])
-            self._update_info()
-            self.rois_changed.emit(list(self._rois))
-            self._set_mode('roi')
-            QMessageBox.information(
-                self, "Loaded",
-                f"{len(rois)} ROIs loaded from:\n{path}"
-            )
-        except Exception as e:
-            QMessageBox.warning(self, "Error", f"Failed to load ROIs:\n{e}")
-
     # ── Patch helpers ─────────────────────────────────────────────────
 
     def _allocate_patch_id(self):
@@ -2390,9 +2323,13 @@ class OverviewPanel(QWidget):
         return pid
 
     def _new_patch_entry(self, coords, roi_idx):
-        pid = self._allocate_patch_id()
+        """A new patch: an id never used before, and the next free `P<n>`
+        after the highest one among the patches there are now."""
+        names = [self.patch_name(i) for i in range(len(self._patches))]
+        highest = max((int(n[1:]) for n in names
+                       if n[:1] == "P" and n[1:].isascii() and n[1:].isdigit()), default=0)
         return {"roi_idx": roi_idx, "coords": tuple(int(v) for v in coords),
-                "id": pid, "name": default_patch_name(pid)}
+                "id": self._allocate_patch_id(), "name": default_patch_name(highest + 1)}
 
     def patch_name(self, patch_idx):
         """What every view shows for the patch at `patch_idx`."""

@@ -718,7 +718,7 @@ if __name__ == "__main__":
         window._step3_refresh_masks = lambda: None
         assert MainWindow._step3_follow_step(window, 3)
         rig.pump(.2)
-        assert mount.paused and not mount.host.isVisible()
+        assert mount.paused and mount._black_cover.isVisibleTo(mount.host)
         img = label.grab().toImage()
         black = np.array([img.pixelColor(x, y).red() + img.pixelColor(x, y).green() +
                           img.pixelColor(x, y).blue()

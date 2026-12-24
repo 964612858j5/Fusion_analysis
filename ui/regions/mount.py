@@ -85,7 +85,8 @@ class RegionsViewerHost:
         return self.overlay
 
     def _right_click(self, x, y):
-        self.page.ctl.context(y, x)
+        if self.overlay is None or self.overlay.controller is not None:
+            self.page.ctl.context(y, x)
 
     # ── lifecycle ──
     def follow(self, active, regions_step):
@@ -102,7 +103,10 @@ class RegionsViewerHost:
             return False
         mount = self._build()
         black = getattr(w, "_viewer_black_state", None)
+        leaving_black = hasattr(self.page.viewer_notice(), "_step3_original_style")
         if black is not None and black(mount, self.page.viewer_notice(), self._all_hidden()):
+            if self.overlay is not None:
+                self.overlay.controller = None              # black: the mouse moves the view, no tool
             return True                                     # every ROI is Hidden: a black slot
         if mount.host.stack is not None:
             from ...utils import perf_trace
@@ -137,6 +141,8 @@ class RegionsViewerHost:
         if mount.paused:
             mount.resume_requests()
         self._shown()
+        if leaving_black:
+            w._apply_owner_camera_to(regions_step)          # opened by a Show: where the user was
         return True
 
     def _all_hidden(self):
@@ -168,6 +174,8 @@ class RegionsViewerHost:
             notice.setVisible(False)
         self.page.set_viewer_notice(None)
         self.attach_overlay()
+        if self.overlay is not None:
+            self.overlay.controller = self.page.ctl
         wire = getattr(self.window, "_wire_step1_tissue_navigation", None)
         if wire is not None:
             wire()

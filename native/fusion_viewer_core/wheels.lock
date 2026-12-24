@@ -7,3 +7,6 @@
 0.3.0 linux fusion_viewer_core-0.3.0-cp310-abi3-manylinux_2_28_x86_64.whl 736b53180fca1167f9cb0a8d777a3cb3216eda93abe13d687e4c477a0faa25cc
 0.3.0 windows fusion_viewer_core-0.3.0-cp310-abi3-win_amd64.whl 037e78dd4146d560f38dc48d552ed1c71f3c2437064c522c15e4898549a6a431
 0.3.0 macos fusion_viewer_core-0.3.0-cp310-abi3-macosx_13_0_arm64.whl 410cc808502fe69a167dc1ea112fc35ba511e938316295f07fb58daedd2ab4d8
+0.3.1 linux fusion_viewer_core-0.3.1-cp310-abi3-manylinux_2_28_x86_64.whl 6c78f3e30df4c2cc9fc379fea83b168621786ed6f6d44f54f7038949edd1c15a
+0.3.1 windows fusion_viewer_core-0.3.1-cp310-abi3-win_amd64.whl 52393f8a3d658cf28cc609593b823cf9bfba9e63da48af56cf699a049f8dccfa
+0.3.1 macos fusion_viewer_core-0.3.1-cp310-abi3-macosx_13_0_arm64.whl 037cbde47348e02bbec240c148f1f9b9589678db9a01dc763bf18417408b46eb

@@ -8919,7 +8919,7 @@ class MainWindow(QMainWindow):
             if answer == QMessageBox.Yes:
                 # Step0's own list: a patch that is not used here (outside its
                 # ROI's box) would be replaced as well.
-                held = getattr(overview, "_patches", None) if multi else None
+                held = getattr(overview, "_patches", None)
                 mode = "replace" if not self._all_patches and not held else \
                     self._choose_patch_restore_mode(len(records))
         # Everything is asked and checked before anything changes.

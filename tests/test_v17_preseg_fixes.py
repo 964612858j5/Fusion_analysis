@@ -428,3 +428,18 @@ def test_several_rois_no_to_the_patches_still_loads_the_methods(app, tmp_path, m
         assert [p.id for p in w._all_patches] == [1, 2]
     finally:
         w.close()
+
+
+def test_one_roi_asks_before_replacing_a_patch_that_is_not_used(win, monkeypatch):
+    """Its only patch reaches out of the ROI's box: Step1 does not list it, Replace would delete it."""
+    y1 = win._rois[0]["bbox_fullres"][1]
+    win._step0.overview.clear_patches()
+    win._step0.add_patches([(y1 - 12, y1 + 4, 0, 16)])
+    _settle(win)
+    assert win._all_patches == [] and len(win._step0.overview._patches) == 1
+    held = [dict(p) for p in win._step0.overview._patches]
+    plan = [(7, (40, 56, 40, 56))]
+    _plan(win, monkeypatch, plan, mode=None)                       # asked: Cancel
+    assert win._step0.overview._patches == held
+    _plan(win, monkeypatch, plan, mode="both")
+    assert [p["id"] for p in win._step0.overview._patches] == [held[0]["id"], 7]

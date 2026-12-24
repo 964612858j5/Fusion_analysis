@@ -181,20 +181,31 @@ class PresegRunJob:
         os.makedirs(inputs_dir, exist_ok=True)
         os.makedirs(raw_dir, exist_ok=True)
         halo = int(self.run.get("halo_px") or 0)
-        bounds = self.run["bounds"]
-        roi = self.run.get("roi") or {}
         snapshot = self.run["fusion"]
-
-        poly = roi.get("polygon_fullres")
-        roi_mask = (preseg_input.RoiMask(poly, roi["bbox_fullres"])
-                    if poly is not None and len(poly) >= 3 else None)
         windows, prepared, runner_tasks = {}, {}, []
+        if "rois" in self.run:
+            group = [t for rid in self.run["rois"] for t in group if t["region_id"] == rid]
+        active = object()
+        roi_mask = None
         for t in group:
             if self._stop.is_set():
                 break
             key = preseg_run.bbox_key(t["patch_bbox"])
             kind = preseg_input.INPUT_KIND[t["method"]]
             try:
+                region = t.get("region_id")
+                if region != active:
+                    roi_mask = None
+                    windows.clear()
+                    own = preseg_run.owner(self.run, t)
+                    bounds = own["bounds"]
+                    roi = own.get("roi") or {}
+                    if "rois" in self.run:
+                        loader.set_corrected_roi(own["name"], roi["bbox_fullres"])
+                    poly = roi.get("polygon_fullres")
+                    roi_mask = (preseg_input.RoiMask(poly, roi["bbox_fullres"])
+                                if poly is not None and len(poly) >= 3 else None)
+                    active = region
                 if key not in windows:
                     win = preseg_input.read_window(t["patch_bbox"], halo, bounds)
                     fused = preseg_input.fused_window(loader, win, snapshot, roi_mask)
@@ -210,6 +221,7 @@ class PresegRunJob:
             runner_tasks.append({"task_id": t["task_id"], "input": path, "out_dir": raw_dir,
                                  "params": dict(t["params"], method=t["method"]),
                                  "_task": t, "_window": win})
+        roi_mask = None
         windows.clear()
         if self._stop.is_set():
             self._settle_all(group, preseg_run.CANCELLED, "stopped by user")
@@ -268,7 +280,7 @@ class PresegRunJob:
                 # the cells as they will be (nuclei follow their cell)
                 combined = combine_window(raw, split=t["params"].get("split_cells_by_nuclei", True))
                 raw = {"cell": combined["cells"], "nucleus": combined["nuclei"]}
-            raster = self._regions_raster(t["method"])
+            raster = self._regions_raster(t["method"], t)
             if raster is not None:                        # F4-2: the Regions rules, before the crop
                 raw, dropped = preseg_input.regions_filter(t["method"], raw, rt["_window"], raster)
                 print(f"[Preseg] {t['task_id']}: Regions dropped {dropped}")
@@ -291,10 +303,13 @@ class PresegRunJob:
         except Exception:  # noqa: BLE001
             self._settle(t, preseg_run.FAILED, "result: " + traceback.format_exc()[-2000:])
 
-    def _regions_raster(self, method):
+    def _regions_raster(self, method, task=None):
         """The frozen Regions snapshot of this method's input kind as a
         raster (F4-2), or None for a run without Regions."""
-        entry = (self.run.get("regions") or {}).get(preseg_input.INPUT_KIND[method])
+        if "rois" in self.run and self.__dict__.get("_raster_roi") != task["region_id"]:
+            self.__dict__.pop("_rasters", None)
+            self._raster_roi = task["region_id"]
+        entry = (preseg_run.owner(self.run, task).get("regions") or {}).get(preseg_input.INPUT_KIND[method])
         if not entry:
             return None
         cache = self.__dict__.setdefault("_rasters", {})

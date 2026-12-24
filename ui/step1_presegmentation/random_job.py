@@ -40,7 +40,13 @@ def run_generation(request):
     signal = loader.read_region_lowres(request["channel"], 0, h, 0, w, ds_int,
                                        normalize=False)
     mask = random_patches.tissue_mask(signal, ds_int)
-    if request.get("cores") is not None:          # F4-2: a TMA with Regions: inside the selected cores
+    if "domains" in request:
+        result = random_patches.generate_per_roi(
+            request["count"], request["height"], request["width"],
+            mask=mask, ds=ds_int, domains=request["domains"],
+            existing=request.get("existing") or (),
+            seed=request.get("seed", random_patches.DEFAULT_SEED))
+    elif request.get("cores") is not None:          # F4-2: a TMA with Regions: inside the selected cores
         result = random_patches.generate_in_cores(
             request["count"], request["height"], request["width"],
             mask=mask, ds=ds_int, cores=request["cores"], avoid=request.get("avoid") or (),

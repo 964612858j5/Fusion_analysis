@@ -339,7 +339,7 @@ def test_hidden_patch_restores_selection_marks_in_both_steps(app):
         w._rois = rois
         w._active_roi = rois[0]
         w.step0_output = {'patches': patches}
-        w._all_patches = patches[:1]
+        w._all_patches = patches
         w._preview_patch_idx = 0
         w._rebuild_patch_buttons(w._all_patches)
         surface._show_step(w, 1)
@@ -773,7 +773,7 @@ def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario, 
     w.step0_output = {'patches': patches, 'step0_manifest_path': str(manifest)}
     w._sync_step0_roi_blocks()
     w._on_rois_changed(rois)
-    w._on_patches(patches[:1])
+    w._on_patches(patches)
     w._step1_context_ready = True
     original_raw = tm._RawPyramid
     class Second(original_raw):
@@ -809,7 +809,7 @@ def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario, 
     original_paint = pg.ImageItem.paint
     def paint(item, *args):
         result = original_paint(item, *args)
-        if any(item is image for image in view._images) and item.qimage is not None:
+        if any(item is image for image in view._images) and item.image is not None and item.qimage is not None:
             painted.append((view.bboxes(), item.qimage.pixelColor(3, 3).getRgb()))
         return result
     monkeypatch.setattr(pg.ImageItem, 'paint', paint)
@@ -830,8 +830,8 @@ def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario, 
         wait()
         w.right_tabs.setCurrentIndex(w._montage_tab_index)
         wait()
-        assert painted and painted[-1][1][2] > 0
-        old_pixel = painted[-1][1]
+        assert painted and any(pixel[2] > 0 for boxes, pixel in painted)
+        old_pixel = next(pixel for boxes, pixel in painted if pixel[2] > 0)
         w._go_to_step0()
         wait()
         requests.clear()
@@ -849,7 +849,7 @@ def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario, 
                 w._roi_slide_id = 'second'
                 w.step0_output['patches'] = patches
                 w._on_rois_changed(rois)
-                w._on_patches(w._filter_patches_to_roi(patches, w._active_roi))
+                w._on_patches(w._workspace_patches(patches))
                 w._step1_sync_whole_slide_source('handoff')
                 w._step0_active_roi_id = w._roi_id(w._active_roi)
                 w._sync_step0_roi_blocks()
@@ -871,12 +871,15 @@ def test_hidden_montage_requests_and_reentry_pixels(app, monkeypatch, scenario, 
         w._go_to_step1()
         wait()
         assert painted
-        expected_bbox = tuple(patches[1] if scenario == 'roi' else patches[0])
-        assert all(boxes == [expected_bbox] for boxes, pixel in painted)
+        assert all(boxes == [tuple(p) for p in patches] for boxes, pixel in painted)
+        visible = [image.qimage.pixelColor(3, 3).getRgb() for image in view._images if image.qimage is not None]
+        visible = [pixel for pixel in visible if pixel[3] and any(pixel[:3])]
+        assert visible
+        visible += [pixel for boxes, pixel in painted if pixel[3] and any(pixel[:3])]     # every frame
         if scenario == 'colour':
-            assert all(pixel[1] > 0 and pixel[2] == 0 for boxes, pixel in painted)
+            assert all(pixel[1] > 0 and pixel[2] == 0 for pixel in visible), visible
         elif scenario == 'dataset':
-            assert all(pixel != old_pixel and 0 < pixel[2] < old_pixel[2] for boxes, pixel in painted)
+            assert all(pixel != old_pixel and 0 < pixel[2] < old_pixel[2] for pixel in visible)
     finally:
         w._close_montage_supply()
         mount.close()

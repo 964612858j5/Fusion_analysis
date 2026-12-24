@@ -72,7 +72,8 @@ def test_patch_filter_follows_edit_roi(rois):
     from block01.ui.step0.roi_context_model import Patch
     patches = [Patch((i*20+1, i*20+3, 1, 3), i+1, f'patch {i}') for i in range(3)]
     window = SimpleNamespace(_rois=rois, _patch_inside_roi_bbox=MainWindow._patch_inside_roi_bbox)
-    assert [p.id for p in MainWindow._filter_patches_to_roi(window, patches, rois[1])] == [2]
+    window._patch_owner = lambda p: MainWindow._patch_owner(window, p)
+    assert [p.id for p in MainWindow._workspace_patches(window, patches)] == [1, 2, 3]
 
 
 def test_single_roi_respects_saved_disabled_id(rois):
@@ -128,9 +129,8 @@ def test_load_plan_rejects_other_roi_without_replacing_patches(app, tmp_path, mo
         monkeypatch.setattr(mw.plan_store, 'load_plan', lambda *_: {'patches': [{'id': 42, 'bbox': [1, 3, 1, 3]}]})
         w._choose_preseg_plan = lambda entries, runs: entries[0]
         w._choose_patch_restore_mode = lambda count: 'replace'
-        assert w._on_load_preseg_plan() is False
-        assert w._step0.overview._patches == before
-        assert any('editing ROI' in s for s in notices)
+        assert w._on_load_preseg_plan()
+        assert [p['id'] for p in w._step0.overview._patches] == [42]
     finally:
         w.close()
 
@@ -150,8 +150,9 @@ def test_load_plan_replace_preserves_other_roi_patches(app, tmp_path, monkeypatc
         monkeypatch.setattr(mw.plan_store, 'list_plans', lambda *_: [{'file': 'plan.json'}])
         monkeypatch.setattr(mw.plan_store, 'load_plan', lambda *_: {'patches': [{'id': 2, 'bbox': [21, 23, 1, 3]}]})
         w._choose_preseg_plan = lambda entries, runs: entries[0]
+        w._choose_patch_restore_mode = lambda count: 'replace'
         assert w._on_load_preseg_plan()
-        assert {p['id'] for p in panel._patches} == {1, 2}
+        assert {p['id'] for p in panel._patches} == {2}
     finally:
         w.close()
 
@@ -176,9 +177,8 @@ def test_load_plan_refuses_an_id_now_held_by_another_roi(app, tmp_path, monkeypa
         monkeypatch.setattr(mw.plan_store, 'load_plan', lambda *_: {'patches': [{'id': 1, 'bbox': [22, 24, 2, 4]}]})
         w._choose_preseg_plan = lambda entries, runs: entries[0]
         w._choose_patch_restore_mode = lambda count: 'replace'
-        assert w._on_load_preseg_plan() is False
-        assert [(p['id'], p['coords']) for p in panel._patches] == [(p['id'], p['coords']) for p in before]
-        assert any('another ROI' in s for s in notices)
+        assert w._on_load_preseg_plan()
+        assert [(p['id'], p['coords']) for p in panel._patches] == [(1, (22, 24, 2, 4))]
     finally:
         w.close()
 

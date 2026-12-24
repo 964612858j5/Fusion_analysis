@@ -192,16 +192,20 @@ class Generation:
     ds: float = TARGET_DS
     region: tuple = ()
     polygon: bool = False
+    empty: list = field(default_factory=list)
 
     @property
     def shortfall(self):
         return self.requested - len(self.patches)
 
     def record(self):
-        return {"requested": self.requested, "found": len(self.patches),
-                "tries": self.tries, "seed": self.seed, "mask_ds": self.ds,
+        record = {"requested": self.requested, "found": len(self.patches),
+                  "tries": self.tries, "seed": self.seed, "mask_ds": self.ds,
                 "region": list(self.region), "polygon": self.polygon,
                 "max_blank": MAX_BLANK, "params_level0": dict(PARAMS_L0)}
+        if self.empty:
+            record["empty"] = list(self.empty)
+        return record
 
 
 def generate(n, height, width, *, mask, ds, region, polygon=None, existing=(),
@@ -306,4 +310,68 @@ def generate_in_cores(n, height, width, *, mask, ds, cores, avoid=(), existing=(
             break
         else:
             dead.add(i)                                  # this core has no room left
+    return out
+
+
+def generate_per_roi(n, height, width, *, mask, ds, domains, existing=(),
+                     seed=DEFAULT_SEED, max_blank=MAX_BLANK,
+                     tries_per_patch=TRIES_PER_PATCH):
+    """Patches over several ROIs (user ruling 2026-12-23): even shares, at
+    least one each; what an ROI has no room for goes to the others.
+    `domains`: [{"name", "region", "polygon", "cores", "avoid"}] in ROI order;
+    `avoid` holds with `cores` (None: the ROI's tissue, as `generate`)."""
+    domains = list(domains)
+    requested = max(int(n), len(domains)) if domains else max(int(n), 0)
+    out = Generation(requested=requested, seed=int(seed), ds=float(ds))
+    if not domains:
+        return out
+    taken = list(existing)
+    counts = [0] * len(domains)
+    turns = [0] * len(domains)
+    active = list(range(len(domains)))
+    missing = requested
+    round_no = 0
+    while missing and active:
+        base, remainder = divmod(missing, len(active))
+        extra = sorted(active, key=lambda i: counts[i])[:remainder]     # the fewest first
+        next_active = []
+        missing = 0
+        for i in active:
+            share = base + (i in extra)
+            if not share:
+                next_active.append(i)
+                continue
+            domain = domains[i]
+            cores = domain.get("cores")
+            draw_seed = int(seed) + round_no * len(domains) + i
+            common = dict(mask=mask, ds=ds, existing=taken, seed=draw_seed,
+                          max_blank=max_blank, tries_per_patch=tries_per_patch)
+            if cores is not None:
+                ordered = list(cores)
+                if ordered:
+                    offset = turns[i] % len(ordered)
+                    ordered = ordered[offset:] + ordered[:offset]
+                result = generate_in_cores(share, height, width, cores=ordered,
+                    avoid=domain.get("avoid") or (), region=domain["region"],
+                    polygon=domain.get("polygon"), **common)
+                if result.patches and ordered:
+                    last = result.patches[-1]
+                    for j, core in enumerate(ordered):
+                        if rect_inside_polygon(last, core):
+                            turns[i] = (offset + j + 1) % len(ordered)
+                            break
+            else:
+                result = generate(share, height, width, region=domain["region"],
+                                  polygon=domain.get("polygon"), **common)
+            out.tries += result.tries
+            out.patches.extend(result.patches)
+            taken.extend(result.patches)
+            counts[i] += len(result.patches)
+            short = share - len(result.patches)
+            missing += short
+            if not short:
+                next_active.append(i)
+        active = next_active
+        round_no += 1
+    out.empty = [d["name"] for d, count in zip(domains, counts) if not count]
     return out

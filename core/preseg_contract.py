@@ -101,6 +101,17 @@ def build(run, combo_id, records):
         "combo_id": combo_id,
         "engine_identity": copy.deepcopy(ids[0]),
     }
+    if "rois" in run:
+        from .regions import analysis as RA
+        for roi in run["rois"].values():
+            entry = (roi.get("regions") or {}).get(_kind(method))
+            if entry:
+                try:
+                    snap = RA.load_snapshot(entry["path"])
+                except (OSError, ValueError) as exc:
+                    raise ContractError(f"the run's Regions snapshot cannot be read ({exc})")
+                if snap["identity"] != entry["identity"]:
+                    raise ContractError("the run's Regions snapshot is not the one it ran with")
     regions = (run.get("regions") or {}).get(_kind(method))
     if regions:                                   # F4-2: the frozen Regions snapshot Step2 must follow,
         from .regions import analysis as RA       # carried whole: deleting the preseg run cannot lose it

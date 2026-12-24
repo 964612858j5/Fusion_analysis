@@ -178,13 +178,14 @@ def test_patch_choice_opens_owning_roi_in_both_steps(tmp_path, monkeypatch):
         w._rois = rois
         w._active_roi = rois[0]
         w.step0_output["patches"] = patches
+        w._on_patches(w._workspace_patches(patches))
         w._set_edit_roi(rois[0])
         assert len(w._patch_strip.buttons) == 2
         assert [p.id for p in w._step1_patch_choices()] == [1, 2]
         w._patch_strip.buttons[1].click()
         assert w._active_roi is rois[1]
         assert w._all_patches[w._selected_step1_patch_idx].id == 2
-        assert [p.id for p in w._all_patches] == [2]
+        assert [p.id for p in w._all_patches] == [1, 2]
         assert 3 not in w._preseg_patches.selected_ids()
         assert w._step0_active_roi_id == w._roi_id(rois[1])
         w._toggle_roi(0, False)

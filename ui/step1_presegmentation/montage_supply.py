@@ -131,9 +131,11 @@ class MontageSupply(QtCore.QObject):
     path_ready = QtCore.Signal(object, object)   # key, detail bucket: a path is built
 
     def __init__(self, provider, pixel_key="", parent=None,
-                 channel_budget=CHANNEL_CACHE_BYTES, composed_budget=COMPOSED_CACHE_BYTES):
+                 channel_budget=CHANNEL_CACHE_BYTES, composed_budget=COMPOSED_CACHE_BYTES,
+                 providers=None):
         super().__init__(parent)
         self.provider = provider
+        self.providers = dict(providers or {})   # {patch bbox: its ROI's provider}
         self.pixel_key = str(pixel_key or "")
         self.channels = ByteLRU(channel_budget)
         self.composites = ByteLRU(composed_budget)
@@ -245,6 +247,9 @@ class MontageSupply(QtCore.QObject):
         """Channels / Intensity / mode moved: the channel blocks still hold."""
         self.composites.clear()
 
+    def set_providers(self, providers):
+        self.providers = dict(providers or {})
+
     def set_pixel_key(self, key):
         """Other pixels (a dataset, a corrected product, the ROI): empty all."""
         key = str(key or "")
@@ -349,7 +354,7 @@ class MontageSupply(QtCore.QObject):
         if self.channels.value(key) is None:
             try:
                 y0, y1, x0, x1 = spec.rect
-                values, _origin = self.provider.read_region(spec.channel, spec.level, y0, y1, x0, x1)
+                values, _origin = self.providers.get(tuple(spec.read_key[1]), self.provider).read_region(spec.channel, spec.level, y0, y1, x0, x1)
             except Exception as exc:  # noqa: BLE001 -- one plane, said, not fatal
                 print(f"[Montage] could not read {spec.channel} level {spec.level}: {exc}")
                 return
@@ -393,7 +398,8 @@ class MontageSupply(QtCore.QObject):
         if hit is not None:
             self._add(req["gen"], "hits", 1)
             return hit, ()
-        ds = self.provider.level_downsample_yx(level)
+        provider = self.providers.get(tuple(bbox), self.provider)
+        ds = provider.level_downsample_yx(level)
         y0, y1, x0, x1 = level_rect(bbox, ds)
         tiles = {}
         for ch in sorted(spec_channels(spec)):
@@ -403,7 +409,7 @@ class MontageSupply(QtCore.QObject):
                 if self._closed:
                     return None
                 t = time.perf_counter()
-                values, _origin = self.provider.read_region(ch, level, y0, y1, x0, x1)
+                values, _origin = provider.read_region(ch, level, y0, y1, x0, x1)
                 values = np.asarray(values, np.float32)
                 self._add(req["gen"], "read_ms", (time.perf_counter() - t) * 1000)
                 self._add(req["gen"], "reads", 1)

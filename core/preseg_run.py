@@ -48,6 +48,24 @@ def pixel_key(identity):
     return config_hash.config_hash(identity)
 
 
+def combined_pixel_key(keys):
+    """`pixel_key` of a run over several ROIs: {region_id: its pixel_key}."""
+    return config_hash.config_hash(keys)
+
+
+def owner(run, item):
+    """What holds `item`'s (task, patch, record) source, bounds and Regions:
+    its ROI's entry in a run over several ROIs, else the run itself."""
+    return run["rois"][item["region_id"]] if "rois" in run else run
+
+
+def regions_identity(run, task):
+    """Identity of the frozen Regions snapshot `task` follows, or None."""
+    from .preseg_input import INPUT_KIND
+    entry = (owner(run, task).get("regions") or {}).get(INPUT_KIND[task["method"]])
+    return entry.get("identity") if entry else None
+
+
 def pixel_identity(manifest, roi, channels, products):
     """The structured identity behind `pixel_key` (plan 7.4).
 
@@ -115,6 +133,8 @@ def build_tasks(run_id, methods, patches):
                 "patch_bbox": bbox, "patch_id": p.get("id"),
                 "patch_label": str(p.get("name") or ""),
             })
+            if "region_id" in p:
+                tasks[-1]["region_id"] = p["region_id"]
     return combos, tasks
 
 
@@ -179,7 +199,7 @@ def publish_result(rdir, run, task, status, masks=None, error="", device="", run
         "combo_id": task["combo_id"], "method": task["method"], "params": task["params"],
         "patch_bbox": task["patch_bbox"], "patch_id": task.get("patch_id"),
         "patch_label": task.get("patch_label", ""),
-        "source": run.get("source") or {},
+        "source": owner(run, task).get("source") or {},
         "fusion_settings_hash": (run.get("fusion") or {}).get("hash"),
         "halo_px": run.get("halo_px"),
         "engine_identity": (run.get("engines") or {}).get(ps_engine(task["method"])),
@@ -188,6 +208,8 @@ def publish_result(rdir, run, task, status, masks=None, error="", device="", run
         "device": device, "runtime_s": runtime_s,
         "created_at": datetime.now().isoformat(timespec="seconds"),
     }
+    if "region_id" in task:
+        record["region_id"] = task["region_id"]
     if paired is not None:
         record["paired"] = bool(paired)
     if drops is not None:          # Cellpose whole-cell + nuclei: what the pairing left out
@@ -266,6 +288,10 @@ def copy_reused(rdir, run, task, rec):
                patch_id=task.get("patch_id"), patch_label=task.get("patch_label", ""),
                cell=outputs["cell"], nucleus=outputs["nucleus"],
                reused_from_run=rec.get("run_id"), reused_from_task=rec.get("task_id"))
+    if "region_id" in task:
+        new["region_id"] = task["region_id"]
+    else:
+        new.pop("region_id", None)
     os.makedirs(os.path.join(rdir, "records"), exist_ok=True)
     protocol.publish_json(record_path(rdir, task["task_id"]), new)
     return new
@@ -291,6 +317,13 @@ def is_stale(run, current_pixel_key, current_fusion_hash, current_identity=None,
     a result is stale once they are saved again: then the saved settings'
     component identities (`current_components`, which a re-save with the same
     weights changes too) differ from the ones the run recorded."""
+    if "rois" in run:
+        if current_identity is None:
+            return True
+        return any(rid not in current_identity or is_stale(
+            dict(roi, fusion=run.get("fusion")), None, current_fusion_hash,
+            current_identity[rid], current_components)
+            for rid, roi in run["rois"].items())
     src = run.get("source") or {}
     recorded = (run.get("fusion") or {}).get("components")
     if (current_components is not None and recorded is not None

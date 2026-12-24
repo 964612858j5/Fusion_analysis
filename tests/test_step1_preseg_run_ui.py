@@ -217,16 +217,12 @@ def test_run_binds_matching_roi_name_and_bbox(app, tmp_path, monkeypatch, from_m
         _quiet(monkeypatch)
         manifest = {'analysis_region_type': 'roi_only', 'active_roi': 'manifest ROI',
                     'bbox_fullres': [1, 100, 2, 101], 'corrected_decisions': {}}
-        w._preseg_source = lambda: ('key', {}, manifest)
+        w._preseg_source = lambda *args, **kwargs: ('key', {}, manifest)
         w._active_roi = None
         w._rois = [] if from_manifest else [{'name': 'selected ROI', 'bbox_fullres': [3, 90, 4, 91]}]
         monkeypatch.setattr(mw, 'PresegRunJob', Job)
         monkeypatch.setattr(mw, 'open_loader', lambda spec: captured.update(spec))
         w._preseg_methods.adopt(SD, _vals(SD))
-        if not from_manifest:
-            assert w._on_preseg_run() is False
-            assert captured == {}
-            return
         assert w._on_preseg_run() is True
         assert captured['roi_name'] == ('manifest ROI' if from_manifest else 'selected ROI')
         assert captured['roi_bbox'] == ([1, 100, 2, 101] if from_manifest else [3, 90, 4, 91])

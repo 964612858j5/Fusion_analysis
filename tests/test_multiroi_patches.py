@@ -40,8 +40,8 @@ def test_filter_keeps_ids_and_uses_unique_polygon_owner():
                Patch((16, 18, 16, 18), 9, "second")]
     window = SimpleNamespace(_rois=[a, b],
                              _patch_inside_roi_bbox=MainWindow._patch_inside_roi_bbox)
-    assert [p.id for p in MainWindow._filter_patches_to_roi(window, patches, a)] == [4]
-    assert [p.id for p in MainWindow._filter_patches_to_roi(window, patches, b)] == [9]
+    window._patch_owner = lambda p: MainWindow._patch_owner(window, p)
+    assert [p.id for p in MainWindow._workspace_patches(window, patches)] == [4, 9]
     assert [p.id for p in patches] == [4, 9]
 
 
@@ -56,12 +56,13 @@ def test_geometry_commit_keeps_the_complete_workspace_patch_list():
         _patch_inside_roi_bbox=MainWindow._patch_inside_roi_bbox,
         _on_rois_changed=lambda rois: None,
         _on_patches=lambda patches: selected.extend(patches))
-    window._filter_patches_to_roi = lambda patches, roi: MainWindow._filter_patches_to_roi(window, patches, roi)
+    window._patch_owner = lambda p: MainWindow._patch_owner(window, p)
+    window._workspace_patches = lambda patches: MainWindow._workspace_patches(window, patches)
     MainWindow._on_step0_geometry_committed(window, {
         "step0_manifest_path": "/tmp/synthetic-manifest", "rois": [a, b],
         "patches": [{"id": 4, "bbox_fullres": [1, 3, 1, 3]},
                     {"id": 9, "bbox_fullres": [21, 23, 21, 23]}]})
-    assert [p.id for p in selected] == [4]
+    assert [p.id for p in selected] == [4, 9]
     assert [p.id for p in window.step0_output["patches"]] == [4, 9]
 
 

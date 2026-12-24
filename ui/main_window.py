@@ -4380,10 +4380,7 @@ class MainWindow(QMainWindow):
                                      self._roi_id(r) == self._roi_id(old_active)),
                                     next(iter(available), None))
         self.step0_output["patches"] = list(patches)
-        if self._active_roi:
-            patches = self._filter_patches_to_roi(patches, self._active_roi)
-        elif rois:
-            patches = []
+        patches = self._workspace_patches(patches)
         self.step0_output["rois"] = list(self._rois)
         self._on_rois_changed(self._rois)
         # `_on_patches` is the single sink: it drops every cache, result and
@@ -4572,6 +4569,7 @@ class MainWindow(QMainWindow):
         self._roi_slide_id = ""
         self._refresh_roi_strip()
         self._all_patches = []
+        self._pending_plan_ticks = None
 
         # 4. Everything keyed by a patch index.
         self._patch_channel_cache.clear()
@@ -4996,7 +4994,7 @@ class MainWindow(QMainWindow):
         print(f"[Step1] patches={len(patches or [])}")
         workspace_patches = list(patches)
         if self._active_roi:
-            patches = self._filter_patches_to_roi(patches, self._active_roi)
+            patches = self._workspace_patches(patches)
             print(f"[Step1] active_roi={self._active_roi.get('name', 'ROI_1')}")
             print(f"[Step1] roi_bbox={self._active_roi.get('bbox_fullres')}")
             print(f"[Step1] n_patches={len(patches)}")
@@ -5137,8 +5135,7 @@ class MainWindow(QMainWindow):
                 and previous_workspace and os.path.abspath(previous_workspace) == os.path.abspath(roi_dir)):
             previous_id = self._roi_id(previous_active)
             self._active_roi = next((r for r in available if self._roi_id(r) == previous_id), self._active_roi)
-        patches = (self._filter_patches_to_roi(workspace_patches, self._active_roi)
-                   if self._active_roi else ([] if self._rois else workspace_patches))
+        patches = self._workspace_patches(workspace_patches)
         self._on_rois_changed(self._rois)
         self._on_patches(patches)
         self._all_patches = list(patches or [])
@@ -5482,18 +5479,18 @@ class MainWindow(QMainWindow):
         out_dir = (self.step0_output or {}).get("output_dir") or OUTPUT_DIR
         active_roi = self._active_roi or (self._rois[0] if self._rois else None)
         roi_bbox = active_roi.get("bbox_fullres") if active_roi else None
-        ry0, _, rx0, _ = [0, 0, 0, 0]
-        if roi_bbox and len(roi_bbox) == 4:
-            ry0, _, rx0, _ = [int(v) for v in roi_bbox]
         patches = []
         for i, patch in enumerate(self._all_patches):
+            owner = self._patch_owner(patch)
+            patch_roi_bbox = owner.get("bbox_fullres") if owner else (roi_bbox if len(self._rois) == 1 else None)
+            ry0, _, rx0, _ = [int(v) for v in patch_roi_bbox] if patch_roi_bbox and len(patch_roi_bbox) == 4 else [0, 0, 0, 0]
             y0, y1, x0, x1 = [int(v) for v in patch]
             item = {
                 "id": _patch_id_of(patch),
                 "name": self._patch_label(i),
                 "bbox_fullres": [y0, y1, x0, x1],
             }
-            if roi_bbox and len(roi_bbox) == 4:
+            if patch_roi_bbox and len(patch_roi_bbox) == 4:
                 item["bbox_local"] = [y0 - ry0, y1 - ry0, x0 - rx0, x1 - rx0]
             patches.append(item)
 
@@ -6031,8 +6028,9 @@ class MainWindow(QMainWindow):
         selected_name = sess.get("selected_patch")
         if selected_name:
             sel_idx = self._patch_index_for_key(selected_name)
-            if sel_idx >= 0:
-                self._select_preview_patch(sel_idx)
+            owner = self._patch_owner(self._all_patches[sel_idx]) if sel_idx >= 0 else None
+            if sel_idx >= 0 and (owner is None or self._roi_id(owner) not in self._disabled_region_ids):
+                self._select_preview_patch(sel_idx)      # a hidden ROI's patch moves nothing
         self.step1_done = bool(self._fused_zarr_path)
         if hasattr(self._step2, "set_roi_context"):
             self._step2.set_roi_context(
@@ -6168,7 +6166,7 @@ class MainWindow(QMainWindow):
         try:
             if state.get("methods"):
                 self._preseg_methods.set_methods(state["methods"])
-            if state.get("selected_ids"):
+            if "selected_ids" in state:
                 self._preseg_patches.set_selected_ids(state["selected_ids"])
             rdir = str(state.get("run_dir") or "")
             if not rdir or not run_store.is_done(rdir):
@@ -7594,19 +7592,20 @@ class MainWindow(QMainWindow):
         bbox = [int(v) for v in roi.get("bbox_fullres") or []]
         return ({"bbox_fullres": bbox, "polygon_fullres": roi.get("polygon_fullres")}, bbox)
 
-    def _preseg_source(self, roi=None):
+    def _preseg_source(self, roi=None, *, manifest=None, binding=None):
         """(pixel_key, source dict, manifest) for what Step1 holds now, or
         (None, None, None) when there is no handoff to be bound to."""
         if self._rois and roi is None and self._active_roi is None:
             return None, None, None
-        ident = self._settings_binding()
+        ident = binding or self._settings_binding()
         if not ident:
             return None, None, None
-        try:
-            with open(ident["manifest_path"], encoding="utf-8") as f:
-                manifest = json.load(f) or {}
-        except (OSError, ValueError):
-            return None, None, None
+        if manifest is None:
+            try:
+                with open(ident["manifest_path"], encoding="utf-8") as f:
+                    manifest = json.load(f) or {}
+            except (OSError, ValueError):
+                return None, None, None
         target = roi if roi is not None else self._active_roi
         roi, _ = self._preseg_region(manifest, target)
         zpath = self._corrected_zarr_path or manifest.get("corrected_zarr_path") or ""
@@ -7626,9 +7625,6 @@ class MainWindow(QMainWindow):
         return key, source, manifest
 
     def _on_preseg_run(self):
-        if self._rois and self._active_roi is None:
-            QMessageBox.information(self, "Run", "Show at least one ROI before running pre-segmentation.")
-            return False
         job = self._preseg_job
         if job is not None and job.is_running():
             return
@@ -7637,6 +7633,13 @@ class MainWindow(QMainWindow):
         patches = [{"id": _patch_id_of(p), "name": self._patch_label(i),
                     "bbox": [int(v) for v in p]}
                    for i, p in enumerate(self._all_patches) if _patch_id_of(p) in ticked]
+        multi = len(self._rois) > 1
+        if multi:
+            for patch in patches:
+                index = Step0Page._patch_roi_index(patch["bbox"], self._rois)
+                if index is None or not self._patch_inside_roi_bbox(patch["bbox"], self._rois[index]):
+                    return False
+                patch["region_id"] = self._roi_id(self._rois[index])
         if not methods or not patches:
             QMessageBox.information(self, "Run", "Tick at least one patch and add a method first.")
             return False
@@ -7650,24 +7653,59 @@ class MainWindow(QMainWindow):
         except preseg_input.InputRefused as exc:
             QMessageBox.warning(self, "Run", f"Cannot run: {exc}.")
             return False
-        key, source, manifest = self._preseg_source()
+        used = {p.get("region_id") for p in patches}
+        first_roi = (next(r for r in self._rois if self._roi_id(r) in used) if multi else
+                     self._active_roi or (self._rois[0] if self._rois else None))
+        key, source, manifest = self._preseg_source(first_roi)
         if key is None or self.loader is None:
             QMessageBox.warning(self, "Run", "There is no Step0 result to run on.")
             return False
         # F4-2: the Regions result frozen now, one snapshot per input kind
         # (the exclusions that stop segmentation depend on the channels read).
-        roi0, _ = self._preseg_region(manifest)
-        regions, why = self._preseg_regions(methods, snapshot, roi0)
+        roi0, _ = self._preseg_region(manifest, first_roi)
+        regions, why = (None, "") if multi else self._preseg_regions(methods, snapshot, roi0)
         if why:
             QMessageBox.warning(self, "Run", f"Cannot run: {why}.")
             return False
+        rois = {}
+        if multi:
+            regions_input = {}
+            for target_roi in self._rois:
+                rid = self._roi_id(target_roi)
+                if rid not in used:
+                    continue
+                if target_roi is first_roi:
+                    rkey, rsource = key, source
+                else:
+                    rkey, rsource, _ = self._preseg_source(target_roi, manifest=manifest, binding=source)
+                roi, bounds = self._preseg_region(manifest, target_roi)
+                rregions, why = self._preseg_regions(methods, snapshot, roi, shared=regions_input)
+                if why:
+                    QMessageBox.warning(self, "Run", f"Cannot run on ROI “{target_roi.get('name', '')}”: {why}.")
+                    return False
+                if rkey is None:
+                    return False
+                rois[rid] = {"name": target_roi.get("name"), "roi": roi, "bounds": bounds,
+                             "source": rsource, "regions": rregions or {}}
         # Block PA-2: a finished result of the run on screen that nothing
         # has changed is kept (copied into the new run), not computed again.
         _, tasks = preseg_run.build_tasks("", methods, patches)
-        reused = self._preseg_reusable(tasks, source, snapshot)
-        prev_regions = {k: v["identity"] for k, v in ((self._preseg_run or {}).get("regions") or {}).items()}
-        if prev_regions != {k: v["identity"] for k, v in (regions or {}).items()}:
-            reused = {}                           # other Regions rules: the kept cells would differ
+        reused = self._preseg_reusable(tasks, source, snapshot) if not multi else {}
+        if multi and self._preseg_run:
+            previous = self._preseg_run
+            old_tasks = {t["task_id"]: t for t in previous.get("tasks") or []}
+            current_run = {"rois": rois}
+            for task in tasks:
+                old = old_tasks.get(task["task_id"])
+                rec = (self._preseg_records or {}).get(task["task_id"])
+                identity = rois[task["region_id"]]["source"]["pixel_identity"]
+                if (old and preseg_run.reusable(rec, task, identity, snapshot.get("hash"), PRESEG_HALO_PX)
+                        and preseg_run.regions_identity(previous, old) == preseg_run.regions_identity(current_run, task)):
+                    reused[task["task_id"]] = rec
+        if not multi:
+            prev_regions = {k: v["identity"] for k, v in ((self._preseg_run or {}).get("regions") or {}).items()}
+            if prev_regions != {k: v["identity"] for k, v in (regions or {}).items()}:
+                reused = {}                       # other Regions rules: the kept cells would differ
         prev = self._preseg_run
         if (prev is not None and len(reused) == len(tasks)
                 and {t["task_id"] for t in tasks}
@@ -7693,7 +7731,7 @@ class MainWindow(QMainWindow):
                 if new_dir:
                     run_store.discard(new_dir)
                 return False
-        roi, bounds = self._preseg_region(manifest)
+        roi, bounds = self._preseg_region(manifest, first_roi)
         if regions:
             from ..core.regions import analysis as RA
             rdir = new_dir or preseg_run.run_dir(self._preseg_runs_root(), run_id)
@@ -7706,6 +7744,20 @@ class MainWindow(QMainWindow):
             outside = self._patches_outside_regions(patches, path)
             if outside:
                 print(f"[Step1] patches outside the selected cores (they will show no cells): {outside}")
+        if multi:
+            from ..core.regions import analysis as RA
+            rdir = new_dir or preseg_run.run_dir(self._preseg_runs_root(), run_id)
+            for rid, entry in rois.items():
+                for kind, snap in list(entry["regions"].items()):
+                    pd_ = snap.pop("_workspace_dir", "")
+                    path = RA.save_snapshot(os.path.join(rdir, f"regions_{rid}_{kind}.json"), snap)
+                    entry["regions"][kind] = {"identity": snap["identity"], "path": path,
+                        "cores": len(snap["cores"]), "workspace_dir": pd_,
+                        "omitted": len([o for o in snap["omitted"] if o["reason"] not in ("not_ticked", "outside_region")])}
+                if entry["regions"]:
+                    outside = self._patches_outside_regions([p for p in patches if p["region_id"] == rid], path)
+                    if outside:
+                        print(f"[Step1] patches outside the selected cores (they will show no cells): {outside}")
         run = {
             "run_id": run_id,
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -7717,6 +7769,13 @@ class MainWindow(QMainWindow):
         }
         if regions:
             run["regions"] = regions
+        if multi:
+            run["rois"] = rois
+            run.pop("roi", None)
+            run.pop("bounds", None)
+            run["source"] = {k: v for k, v in source.items() if k != "pixel_identity"}
+            run["source"]["pixel_key"] = preseg_run.combined_pixel_key(
+                {rid: entry["source"]["pixel_key"] for rid, entry in rois.items()})
         target = ({} if manifest.get("analysis_region_type") == "full_wsi" else
                   self._active_roi or (self._rois[0] if self._rois else {}))
         spec = {"ome_path": self.loader.filepath, "name_map": self.loader.name_map,
@@ -7743,13 +7802,18 @@ class MainWindow(QMainWindow):
         self._start_results_for_run(combos)
         self._preseg_methods.set_running(True)
         self._preseg_methods.set_progress(f"Running: 0/{len(tasks)} tasks")
-        self._refresh_preseg_results()
+        current = None
+        if multi:
+            current = (run["source"]["pixel_key"], snapshot.get("hash"),
+                       {rid: entry["source"]["pixel_identity"] for rid, entry in rois.items()},
+                       (snapshot.get("bound_to") or {}).get("components"))
+        self._refresh_preseg_results(current=current)
         print(f"[Step1] pre-segmentation run {run_id}: {len(tasks)} tasks"
               + (f", {len(reused)} kept from {prev['run_id']}" if reused else ""))
         job.start()
         return True
 
-    def _preseg_regions(self, methods, fusion, roi):
+    def _preseg_regions(self, methods, fusion, roi, *, shared=None):
         """F4-2: ({input kind: frozen snapshot} or None, refusal). None and no
         refusal for a project without Regions (the old flow, unchanged); a
         TMA project must have saved Regions."""
@@ -7763,16 +7827,21 @@ class MainWindow(QMainWindow):
         pd, sid = ctx.get("workspace_dir"), ctx.get("slide_id")
         if not pd or not sid:
             return None, ""
-        try:
-            study = load_study(pd)
-        except StudyError:
-            study = None
-        if study is not None and study.get("slide_id") != sid:
-            study = None
-        try:
-            saved = RK.load_saved(pd, sid)
-        except (RegionsError, ValueError, OSError) as exc:
-            return None, f"the Regions result cannot be read ({exc})"
+        if shared is not None and "saved" in shared:
+            study, saved = shared["study"], shared["saved"]
+        else:
+            try:
+                study = load_study(pd)
+            except StudyError:
+                study = None
+            if study is not None and study.get("slide_id") != sid:
+                study = None
+            try:
+                saved = RK.load_saved(pd, sid)
+            except (RegionsError, ValueError, OSError) as exc:
+                return None, f"the Regions result cannot be read ({exc})"
+            if shared is not None:
+                shared.update(study=study, saved=saved)
         if saved is None:
             return (None, "this TMA project has no saved Regions result: Save in Regions first"
                     if study is not None else "")
@@ -7786,7 +7855,7 @@ class MainWindow(QMainWindow):
                 continue
             try:
                 out[kind] = RA.build_snapshot(pd, sid, preseg_input.seg_channels(entry["method"], fcfg),
-                                              study=study, parent=parent)
+                                              study=study, parent=parent, saved=saved)
                 out[kind]["_workspace_dir"] = pd        # where it came from (not part of its identity)
             except RegionsError as exc:
                 omitted = getattr(exc, "omitted", None)
@@ -7827,7 +7896,28 @@ class MainWindow(QMainWindow):
         """The Regions part of the results summary (F4-2): what the run
         froze, and whether Regions was saved again since (the Save's content
         checksum against the one frozen -- an information line only)."""
-        reg = (run or {}).get("regions")
+        reg, frozen = (run or {}).get("regions"), None
+        if run and "rois" in run:
+            entries = [e for roi in run["rois"].values()
+                       for e in (roi.get("regions") or {}).values()]
+            if not entries:
+                return ""
+            selected, omitted = set(), set()
+            try:
+                for entry in entries:
+                    # one read per file: `_json_field_by_stat` holds one value
+                    cores, missing, frozen = MainWindow._json_field_by_stat(
+                        self, entry["path"], lambda d: (
+                            [(c.get("position_key") or c.get("uid")) for c in d.get("cores", [])],
+                            [(c.get("position_key") or c.get("uid")) for c in d.get("omitted", [])
+                             if c.get("reason") not in ("not_ticked", "outside_region")],
+                            (d.get("regions") or {}).get("content_sha256")))
+                    selected.update(k for k in cores if k is not None)
+                    omitted.update(k for k in missing if k is not None)
+                e = dict(entries[0], cores=len(selected), omitted=len(omitted - selected))
+                reg = {"all": e}
+            except (OSError, ValueError, KeyError, TypeError):
+                return ""
         if not reg:
             return ""
         e = next(iter(reg.values()))
@@ -7836,7 +7926,8 @@ class MainWindow(QMainWindow):
             text += f", {e['omitted']} ticked not run (see the terminal)"
         try:
             from ..core.regions import lock as RK
-            frozen = MainWindow._json_field_by_stat(self, e["path"], lambda d: d["regions"]["content_sha256"])
+            if frozen is None:
+                frozen = MainWindow._json_field_by_stat(self, e["path"], lambda d: d["regions"]["content_sha256"])
             now = MainWindow._json_field_by_stat(self, RK.saved_path(e["workspace_dir"]),
                                                  lambda d: d.get("content_sha256"))
             if now != frozen:
@@ -7935,7 +8026,9 @@ class MainWindow(QMainWindow):
         if self._preseg_job is not None and self._preseg_job.is_running():
             self._preseg_methods.set_progress(
                 "Running: " + summary_line(self._preseg_records, len(run["tasks"])))
-        self._refresh_preseg_results()
+        # A result changes no source: over several ROIs their products are not
+        # opened again for each one (a Save or a handoff refreshes by itself).
+        self._refresh_preseg_results(current=self.__dict__.get("_preseg_shown_current") if "rois" in run else None)
 
     def _on_preseg_finished(self, answer):
         run_id, records = answer
@@ -7956,14 +8049,33 @@ class MainWindow(QMainWindow):
         self._schedule_step1_session_save()     # block RM §6: the finished run
 
     # ── the montage (plan block D) ───────────────────────────────────
+    def _live_roi(self, geometry, rid=None):
+        """The ROI that still has a frozen run's geometry (and id), or None."""
+        def shape(roi):
+            return ([int(v) for v in roi.get("bbox_fullres") or []],
+                    [[float(v) for v in p] for p in roi.get("polygon_fullres") or []])
+        want = shape(geometry or {})
+        return next((r for r in self._rois if want[0] and shape(r) == want
+                     and (rid is None or self._roi_id(r) == rid)), None)
+
     def _montage_patches(self):
         """A run's frozen patches; before any run, the ticked ones."""
         run = self._preseg_run
         if run is not None:
-            return list(run.get("patches") or [])
+            patches = list(run.get("patches") or [])
+            if "rois" in run:
+                shown = {rid for rid, entry in run["rois"].items() if rid not in self._disabled_region_ids
+                         and self._live_roi(entry.get("roi"), rid) is not None}
+                return [p for p in patches if p.get("region_id") in shown]
+            roi = self._live_roi(run.get("roi"))
+            return [] if roi is not None and self._roi_id(roi) in self._disabled_region_ids else patches
         ticked = set(self._preseg_patches.selected_ids())
-        return [{"id": _patch_id_of(p), "name": self._patch_label(i), "bbox": [int(v) for v in p]}
-                for i, p in enumerate(self._all_patches) if _patch_id_of(p) in ticked]
+        patches = [{"id": _patch_id_of(p), "name": self._patch_label(i), "bbox": [int(v) for v in p]}
+                   for i, p in enumerate(self._all_patches) if _patch_id_of(p) in ticked]
+        if self._rois:
+            patches = [p for p in patches if (idx := Step0Page._patch_roi_index(p["bbox"], self._rois)) is not None
+                       and self._roi_id(self._rois[idx]) not in self._disabled_region_ids]
+        return patches
 
     def _show_montage_patches(self):
         view = self.__dict__.get("_preseg_montage")
@@ -7976,7 +8088,10 @@ class MainWindow(QMainWindow):
         view.set_patches(patches)
         supply = self.__dict__.get("_preseg_montage_supply")
         if supply is not None:
-            supply.forget_patches(view.bboxes())  # an unticked patch's entries go
+            ticked = set(self._preseg_patches.selected_ids())
+            keep = [p["bbox"] for p in self._preseg_run["patches"]] if self._preseg_run else \
+                [p for p in self._all_patches if _patch_id_of(p) in ticked]      # a hidden ROI's too
+            supply.forget_patches(keep)
         self._request_montage_images()
         return True
 
@@ -7985,11 +8100,50 @@ class MainWindow(QMainWindow):
         stack = getattr(getattr(mount, "host", None), "stack", None)
         return getattr(stack, "provider", None)
 
+    def _montage_providers(self, raw, run):
+        """{patch bbox: the provider of its own ROI's pixels}, hidden ROIs'
+        too; an ROI whose source has not changed keeps its provider."""
+        from .step1_viewer_host import Step1TileProvider
+        from ..viewer.step1_source import Step1SourceTable
+        if run is not None:
+            pairs = [(p["bbox"], self._live_roi(run["rois"][p["region_id"]].get("roi"), p["region_id"]))
+                     for p in run.get("patches") or []]
+        else:
+            ticked = set(self._preseg_patches.selected_ids())
+            pairs = [(p, self._patch_owner(p)) for p in self._all_patches if _patch_id_of(p) in ticked]
+        path = str(self._corrected_zarr_path or "")
+        decisions = {str(k): str(v or "").strip().lower() for k, v in (self._corrected_decisions or {}).items()}
+        held = {}
+        for old in getattr(self._preseg_montage_supply, "providers", {}).values():
+            table = old.source_table
+            if old._raw is raw and table._path == path and table._decisions == decisions:
+                held[table._roi_name, table._roi_bbox] = old
+        out = {}
+        for patch, roi in pairs:
+            if roi is None:
+                continue
+            key = (roi.get("name") or "", tuple(int(v) for v in roi["bbox_fullres"]))
+            if key not in held:
+                held[key] = Step1TileProvider(raw, Step1SourceTable(
+                    decisions=self._corrected_decisions, corrected_zarr_path=self._corrected_zarr_path,
+                    roi_name=key[0], roi_bbox=key[1]))
+            out[tuple(int(v) for v in patch)] = held[key]
+        return out
+
     def _montage_supply(self):
         """The montage's supply, made when there is a provider to read from."""
         provider = self._montage_provider()
         run = self._preseg_run
-        if provider is not None and run is not None:
+        providers = None
+        if provider is not None and ("rois" in run if run is not None else len(self._rois) > 1):
+            raw, supply = getattr(provider, "_raw", provider), self._preseg_montage_supply
+            providers = self._montage_providers(raw, run)
+            if supply is not None and (getattr(supply.provider, "_raw", supply.provider) is not raw
+                                       or any(supply.providers.get(k, v) is not v for k, v in providers.items())):
+                self._close_montage_supply()
+                supply = None
+            provider = supply.provider if supply is not None else next(iter(providers.values()), provider)
+        elif provider is not None and run is not None:
             from .step1_viewer_host import Step1TileProvider
             from ..viewer.step1_source import Step1SourceTable
             geometry = ((run.get("source") or {}).get("pixel_identity") or {}).get("roi") or run.get("roi") or {}
@@ -8021,7 +8175,7 @@ class MainWindow(QMainWindow):
             supply = None
         if supply is None and provider is not None:
             key = (self._preseg_current_for_run(run) if run is not None else self._preseg_current())[0]
-            supply = MontageSupply(provider, key or "", parent=self)
+            supply = MontageSupply(provider, key or "", parent=self, providers=providers)
             supply.composed.connect(self._on_montage_composed)
             supply.missing.connect(self._on_montage_missing)
             supply.finished.connect(self._on_montage_finished)
@@ -8033,6 +8187,8 @@ class MainWindow(QMainWindow):
                 [provider.level_downsample(level) for level in range(provider.num_levels)])
             self._start_montage_gpu()
             QTimer.singleShot(0, self._montage_sync_outlines)
+        if supply is not None and providers is not None:
+            supply.set_providers(providers)
         return supply
 
     # ── outlines (block D step 2) ─────────────────────────────────────
@@ -8219,6 +8375,15 @@ class MainWindow(QMainWindow):
     def _close_montage_supply(self):
         supply = self.__dict__.get("_preseg_montage_supply")
         if supply is not None:
+            # A hidden ROI's outlines were never drawn and go with the supply:
+            # they are extracted again with the next one.
+            laid_out = set(self._preseg_montage.bboxes())
+            for key in list(self._montage_outlined):
+                rec = self._preseg_records.get(key[1])
+                if rec is not None and tuple(int(v) for v in rec["patch_bbox"]) not in laid_out:
+                    del self._montage_outlined[key]
+            for img in self._preseg_montage._images:
+                img.clear()                       # nor may its old pictures show again
             try:
                 supply.composed.disconnect(self._on_montage_composed)
                 supply.missing.disconnect(self._on_montage_missing)
@@ -8332,12 +8497,35 @@ class MainWindow(QMainWindow):
     def _preseg_current(self):
         """(pixel_key, committed fusion hash, structured pixel identity, the
         committed settings' component identities)."""
-        key, source, _ = self._preseg_source()
         snapshot = self._committed_fusion_settings() or {}
+        if len(self._rois) > 1:                  # all ROIs are the image, whichever is current
+            found = {self._roi_id(r): self._preseg_source(r)[1] for r in self._rois}
+            found = {rid: source for rid, source in found.items() if source}
+            return (preseg_run.combined_pixel_key({rid: s["pixel_key"] for rid, s in found.items()})
+                    if found else None, snapshot.get("hash"),
+                    {rid: s["pixel_identity"] for rid, s in found.items()} or None,
+                    (snapshot.get("bound_to") or {}).get("components"))
+        key, source, _ = self._preseg_source()
         return (key, snapshot.get("hash"), (source or {}).get("pixel_identity"),
                 (snapshot.get("bound_to") or {}).get("components"))
 
     def _preseg_current_for_run(self, run):
+        if "rois" in run:
+            identities, keys = {}, {}
+            for rid, frozen_roi in run["rois"].items():
+                live = self._live_roi(frozen_roi.get("roi"), rid)
+                if live is None:
+                    continue
+                key, source, _ = self._preseg_source(live)
+                identity = (source or {}).get("pixel_identity")
+                frozen = (frozen_roi.get("source") or {}).get("pixel_identity") or {}
+                if identity and not any(
+                        entry.get("product") != (identity.get("channels", {}).get(ch) or {}).get("product")
+                        for ch, entry in (frozen.get("channels") or {}).items()):
+                    identities[rid], keys[rid] = identity, key
+            snapshot = self._committed_fusion_settings() or {}
+            return (preseg_run.combined_pixel_key(keys), snapshot.get("hash"), identities,
+                    (snapshot.get("bound_to") or {}).get("components"))
         frozen = (run.get("source") or {}).get("pixel_identity") or {}
         geometry = frozen.get("roi") or run.get("roi") or {}
         bbox = geometry.get("bbox_fullres") or None
@@ -8369,12 +8557,16 @@ class MainWindow(QMainWindow):
         the same handler (A9-O3-6, P3')."""
         run = self._preseg_run
         key, fhash, ident, comps = _preseg_parts(
+            current if current is not None else
             self._preseg_current_for_run(run) if run is not None and
-            (((run.get("source") or {}).get("pixel_identity") or {}).get("roi") or run.get("roi")) else
-            (current if current is not None else self._preseg_current()))
+            ("rois" in run or ((run.get("source") or {}).get("pixel_identity") or {}).get("roi") or run.get("roi")) else
+            self._preseg_current())
+        self._preseg_shown_current = (key, fhash, ident, comps)
         supply = self.__dict__.get("_preseg_montage_supply")
-        if supply is not None and key is not None:
+        if supply is not None and key is not None and key != supply.pixel_key:
             supply.set_pixel_key(key)             # other pixels: its caches go
+            if len(self._rois) > 1:               # the first Run over some of the ROIs: same pictures
+                self._request_montage_images()
         sel = self._preseg_selected
         selected_current = (self._preseg_current_for_run(sel["run"])
                             if sel is not None and sel["run"] is not run
@@ -8621,18 +8813,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Load plan", f"The plan could not be read:\n{exc}")
             return False
         records = list(plan.get("patches") or [])
-        if records and self._rois and self._active_roi is None:
-            QMessageBox.warning(self, "Load plan", "Show an ROI before restoring plan patches.")
-            return False
-        if len(self._rois) > 1 and records:
-            active_index = next((i for i, r in enumerate(self._rois) if r is self._active_roi), None)
+        if records and len(self._rois) > 1:
             try:
-                owners = [Step0Page._patch_roi_index(r.get("bbox") or r.get("bbox_fullres"), self._rois)
-                          for r in records]
+                valid = all(self._patch_owner(r.get("bbox") or r.get("bbox_fullres")) is not None
+                            for r in records)
             except (TypeError, ValueError):
-                owners = []
-            if active_index is None or len(owners) != len(records) or any(i != active_index for i in owners):
-                QMessageBox.warning(self, "Load plan", "Every plan patch must belong uniquely to the editing ROI; no patches were changed.")
+                valid = False
+            if not valid:
+                QMessageBox.warning(self, "Load plan", "Every plan patch must belong to one ROI; no patches were changed.")
                 return False
         skipped = self._preseg_methods.set_methods(plan.get("methods"))
         notes = []
@@ -8643,36 +8831,33 @@ class MainWindow(QMainWindow):
                 self, "Load plan", f"Restore the plan's {len(records)} patch(es)?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
             if answer == QMessageBox.Yes:
-                mode = "replace" if not self._all_patches else \
-                    self._choose_patch_restore_mode(len(records))
                 page = self.__dict__.get("_step0")
+                # Step0's own list: a patch that is not used here (outside its
+                # ROI's box) would be replaced as well.
+                held = getattr(getattr(page, "overview", None), "_patches", None) if len(self._rois) > 1 else None
+                mode = "replace" if not self._all_patches and not held else \
+                    self._choose_patch_restore_mode(len(records))
                 if mode and page is not None:
                     if len(self._rois) > 1:
                         overview = page.overview
                         if overview is not None and getattr(overview, "_patch_edit_allowed", True):
-                            existing = list(overview._patches)
-                            owners = [Step0Page._patch_roi_index(p.get("coords"), self._rois) for p in existing]
-                            if any(i is None for i in owners):
-                                QMessageBox.warning(self, "Load plan", "Existing patches must belong uniquely to an ROI; no patches were changed.")
-                                return False
-                            ids = {int(r["id"]) for r in records if r.get("id") is not None}
-                            if any(p.get("id") in ids and o != active_index for p, o in zip(existing, owners)):
-                                # a plan patch now lives in another ROI (moved since): restoring
-                                # would skip it after the editing ROI's patches were dropped
-                                QMessageBox.warning(self, "Load plan", "A plan patch is now in another ROI; no patches were changed.")
-                                return False
-                            for patch, owner in zip(existing, owners):
-                                patch["roi_idx"] = owner
-                            restored, renamed = overview.restore_patch_records(records, replace=(mode == "replace"), active_roi_idx=active_index)
+                            if mode == "replace":       # every ROI's patches, as ONE publication
+                                blocked = overview.blockSignals(True)
+                                try:
+                                    overview.clear_patches()
+                                finally:
+                                    overview.blockSignals(blocked)
+                            restored, renamed = overview.restore_patch_records(records)
                     else:
                         restored, renamed = page.restore_patches(records, replace=(mode == "replace"))
                     if not restored and mode == "both":
                         notes.append("Every patch of the plan is already here.")
         ticks = list(plan.get("selected_ids") or [])
-        if restored:
-            # The patches reach Step1 when Step0 has published them; the
-            # ticks are put on then (`_on_patches`), and on what exists now.
-            self._pending_plan_ticks = ticks
+        # The patches reach Step1 when Step0 has published them (new ones come
+        # in ticked, all in one publication); the ticks are put on then
+        # (`_on_patches`). Nothing waits when every one is here already.
+        coming = set(restored) - {_patch_id_of(p) for p in self._all_patches}
+        self._pending_plan_ticks = (coming, ticks) if coming else None
         current = [_patch_id_of(p) for p in self._all_patches]
         kept, gone = plan_store.resolve_patches(plan, current + list(restored))
         self._preseg_patches.set_selected_ids(kept)
@@ -8696,8 +8881,6 @@ class MainWindow(QMainWindow):
 
     def _random_patches_request(self, count, height, width):
         """What a `Random…` run needs, gathered on the GUI thread."""
-        if self._rois and self._active_roi is None:
-            return None, "Show at least one ROI before making patches."
         loader = getattr(self, "loader", None)
         if loader is None or not hasattr(loader, "read_region_lowres"):
             return None, "No slide is loaded."
@@ -8713,21 +8896,38 @@ class MainWindow(QMainWindow):
         if not channel:
             return None, "The slide has no channel to find tissue in."
         roi = self._active_roi or (self._rois[0] if self._rois else None)
-        region, polygon = None, None
-        if roi and roi.get("bbox_fullres") and len(roi["bbox_fullres"]) == 4:
-            region = tuple(int(v) for v in roi["bbox_fullres"])
-            poly = roi.get("polygon_fullres")
-            if poly and len(poly) >= 3:
-                polygon = [(float(x), float(y)) for x, y in poly]
-        cores, avoid, why = self._random_patch_cores(roi)
-        if why:
-            return None, why
-        return {"loader": loader, "channel": channel, "count": int(count),
-                "height": int(height), "width": int(width), "region": region,
-                "polygon": polygon, "cores": cores, "avoid": avoid,
-                # Block A6 G3: the dataset this request is about.
-                "dataset_gen": int(self._dataset_gen_seen),
-                "existing": [tuple(int(v) for v in p) for p in self._all_patches]}, ""
+        def domain(roi):
+            bbox = roi.get("bbox_fullres") if roi else None
+            region = tuple(int(v) for v in bbox) if bbox and len(bbox) == 4 else None
+            poly = roi.get("polygon_fullres") if roi else None
+            polygon = [(float(x), float(y)) for x, y in poly] if poly and len(poly) >= 3 else None
+            cores, avoid, why = self._random_patch_cores(roi)
+            return {"name": roi.get("name", "") if roi else "", "region": region,
+                    "polygon": polygon, "cores": cores, "avoid": avoid}, why
+
+        selected = self._rois if len(self._rois) > 1 else [roi]
+        domains = []
+        for item in selected:
+            entry, why = domain(item)
+            if why:
+                if len(self._rois) > 1:
+                    why = f"Cannot run on ROI “{entry['name']}”: {why}"
+                return None, why
+            domains.append(entry)
+        first = domains[0]
+        request = {"loader": loader, "channel": channel, "count": int(count),
+                   "height": int(height), "width": int(width),
+                   "region": first["region"], "polygon": first["polygon"],
+                   "cores": first["cores"], "avoid": first["avoid"],
+                   "dataset_gen": int(self._dataset_gen_seen),
+                   "existing": [tuple(int(v) for v in p) for p in self._all_patches]}
+        if len(self._rois) > 1:
+            request["domains"] = domains
+        return request, ""
+
+    def _random_patch_geometry(self):
+        return json.dumps([(self._roi_id(r), r.get("bbox_fullres"), r.get("polygon_fullres"))
+                           for r in self._rois], sort_keys=True)
 
     def _on_random_patches_requested(self, count, height, width):
         request, why = self._random_patches_request(count, height, width)
@@ -8735,9 +8935,11 @@ class MainWindow(QMainWindow):
             self._random_patches_notice(why)
             return
         if self._random_patch_job.start(request):
-            self._random_patch_roi_id = self._roi_id(self._active_roi) if self._active_roi else ""
+            self._random_patch_geometry_at_start = self._random_patch_geometry()
+            self._random_patch_multiple = "domains" in request
             self._random_patch_in_roi = bool(request["region"])
-            self._random_patch_in_cores = request.get("cores") is not None
+            self._random_patch_in_cores = (all(d["cores"] is not None for d in request["domains"])
+                                           if "domains" in request else request.get("cores") is not None)
             self._preseg_patches.set_random_busy(True)
             self._refresh_roi_lock()
             print(f"[Step1] random patches: {count} x {height}x{width}px requested "
@@ -8773,25 +8975,23 @@ class MainWindow(QMainWindow):
                                         warning=True)
             return
         gen = answer["generation"]
-        current_id = self._roi_id(self._active_roi) if self._active_roi else ""
-        if (getattr(self, "_random_patch_roi_id", "") != current_id
-                or (self._rois and self._active_roi is None)
-                or (len(self._rois) > 1 and any(
-                    Step0Page._patch_roi_index(p, self._rois) != self._rois.index(self._active_roi)
-                    for p in gen.patches))):
-            print("[Step1] dropped late random patches: editing ROI changed or patch ownership differs")
+        if (getattr(self, "_random_patch_geometry_at_start", None) != self._random_patch_geometry()
+                or (self._rois and any(Step0Page._patch_roi_index(p, self._rois) is None
+                                       for p in gen.patches))):
+            print("[Step1] dropped late random patches: ROI geometry or patch ownership changed")
             return
         # The generation record goes to the terminal (user ruling, 2026-09-24).
         print(f"[Step1] random patches record: {json.dumps(gen.record())}")
         page = self.__dict__.get("_step0")
         added = page.add_patches(gen.patches) if (page is not None and gen.patches) else []
-        if gen.shortfall > 0:
+        if gen.shortfall > 0 or gen.empty:
             where = ("inside the selected cores" if getattr(self, "_random_patch_in_cores", False) else
-                     "inside the ROI" if getattr(self, "_random_patch_in_roi", False)
+                     ("inside the ROIs" if getattr(self, "_random_patch_multiple", False) else "inside the ROI") if getattr(self, "_random_patch_in_roi", False)
                      else "in the tissue")
-            self._random_patches_notice(
-                f"Only {len(added)} of {gen.requested} patches could be placed {where} "
-                f"with at most 40% blank and no overlap. The rules were not loosened.")
+            notes = [f"Only {len(added)} of {gen.requested} patches could be placed {where} "
+                     "with at most 40% blank and no overlap. The rules were not loosened."] if gen.shortfall > 0 else []
+            self._random_patches_notice(" ".join(
+                notes + [f"No patch could be placed in ROI “{name}”." for name in gen.empty]))
 
     def _patch_label(self, idx):
         """The one name every Step1 view shows for patch `idx`."""
@@ -8816,20 +9016,18 @@ class MainWindow(QMainWindow):
                 return i
         return -1
 
-    def _filter_patches_to_roi(self, patches, roi):
-        # Identity survives the filter: a patch dropped here must not make
-        # the next one take its number (the old positional renumbering is
-        # how Step0's P3 used to show as Step1's P2).
-        rois = getattr(self, "_rois", None) or [roi]
-        def belongs(p):
-            index = Step0Page._patch_roi_index(p, rois)
-            return index is not None and rois[index] == roi
-        kept = [p if isinstance(p, Patch) else Patch(p, _patch_id_of(p), getattr(p, "name", ""))
-                for p in patches if self._patch_inside_roi_bbox(p, roi) and belongs(p)]
-        dropped = len(patches) - len(kept)
-        if dropped:
-            print(f"[Step1] dropped {dropped} patch(es) outside active ROI")
-        return kept
+    def _patch_owner(self, patch):
+        rois = self._rois or []
+        if not rois or any((r.get("type") or r.get("analysis_region_type")) == "full_wsi" for r in rois):
+            return None
+        index = Step0Page._patch_roi_index(patch, rois)
+        return rois[index] if index is not None and self._patch_inside_roi_bbox(patch, rois[index]) else None
+
+    def _workspace_patches(self, patches):
+        rois = self._rois or []
+        if not rois or any((r.get("type") or r.get("analysis_region_type")) == "full_wsi" for r in rois):
+            return list(patches)
+        return [p for p in patches if self._patch_owner(p) is not None]
 
     def _show_active_roi_preview(self):
         """Report the ROI/patch context Step1 is bound to.
@@ -8875,14 +9073,7 @@ class MainWindow(QMainWindow):
                 'error': f'{name} ✗'}.get(state, name)
 
     def _step1_patch_choices(self):
-        patches = (self.step0_output or {}).get("patches")
-        choices = list(patches) if patches is not None else list(self._all_patches)
-        rois = getattr(self, "_rois", None) or []
-        if rois and not any((r.get("type") or r.get("analysis_region_type")) == "full_wsi" for r in rois):
-            choices = [p for p in choices
-                       if (index := Step0Page._patch_roi_index(p, rois)) is not None
-                       and self._patch_inside_roi_bbox(p, rois[index])]
-        return choices
+        return list(self._all_patches)
 
     def _select_step1_patch_choice(self, index):
         choices = self._step1_patch_choices()
@@ -8906,8 +9097,7 @@ class MainWindow(QMainWindow):
         shared strip component twice -- and keep the load-state styling.
 
         The inline strips show at most `STEP1_INLINE_PATCH_BUTTONS`; the
-        Step1's selector lists the workspace patches so choosing one can
-        select its ROI; the other strips keep the active ROI's patch list.
+        menu lists every patch. All strips show the one workspace list.
         """
         choices = self._step1_patch_choices()
         self._patch_strip.rebuild(len(choices), lambda i: _patch_name_of(choices[i], i))
@@ -8972,6 +9162,10 @@ class MainWindow(QMainWindow):
         the shared camera), and it is THE selection, as in Step3."""
         if idx < 0 or idx >= len(self._all_patches):
             return
+        owner = self._patch_owner(self._all_patches[idx])
+        if owner is not None and self._roi_id(owner) in self._disabled_region_ids:
+            self._sync_patch_selection_marks(self._preview_patch_idx)     # hidden: nothing moves
+            return
         self._sync_patch_selection_marks(idx)
         self._preview_patch_idx = idx
         self._selected_step1_patch_idx = idx
@@ -8992,6 +9186,12 @@ class MainWindow(QMainWindow):
         selection -- the same one Step1 shows and its session keeps."""
         if idx < 0 or idx >= len(self._all_patches):
             return
+        owner = self._patch_owner(self._all_patches[idx])
+        if owner is not None and self._roi_id(owner) in self._disabled_region_ids:
+            self._sync_patch_selection_marks(self._preview_patch_idx)     # hidden: nothing moves
+            return
+        if owner is not None and owner is not self._active_roi:
+            self._choose_roi(self._rois.index(owner))
         self._sync_patch_selection_marks(idx)
         self._preview_patch_idx = idx
         self._selected_step1_patch_idx = idx
@@ -9183,21 +9383,6 @@ class MainWindow(QMainWindow):
     def _set_edit_roi(self, roi):
         self._active_roi = roi
         self._step0_active_roi_id = self._roi_id(roi) if roi else None
-        patches = (self.step0_output or {}).get("patches") or []
-        patches = self._filter_patches_to_roi(patches, roi) if roi else []
-        self._stop_all_loaders()
-        self._patch_channel_cache.clear()
-        self._overlay_display_cache.clear()
-        self._signal_cache.clear()
-        self._patch_load_ready.clear()
-        self._preview_patch_idx = -1
-        timer = self._step1_session_timer
-        remaining = timer.remainingTime() if timer.isActive() else -1
-        self._on_patches(patches)
-        if remaining < 0:
-            timer.stop()
-        else:
-            timer.start(max(1, remaining))
         self._refresh_roi_strip()
         self._sync_step0_roi_blocks()
         mount = self.__dict__.get("_step1_mount")
@@ -9262,6 +9447,8 @@ class MainWindow(QMainWindow):
                 self._sync_step0_roi_blocks()
         else:
             self._sync_step0_roi_blocks()
+        if self.__dict__.get("_preseg_montage") is not None:
+            self._show_montage_patches()
         mount = self.__dict__.get("_step1_mount")
         if self.__dict__.get("_current_step") == 1:
             notice = self.__dict__.get("_step1_black_notice")
@@ -9284,6 +9471,8 @@ class MainWindow(QMainWindow):
 
     def _on_patches(self, patches):
         old_rois = [p for p in self._all_patches]
+        selected_id = (_patch_id_of(old_rois[self._preview_patch_idx])
+                       if 0 <= self._preview_patch_idx < len(old_rois) else None)
         # Every patch carries its permanent id from here on; a caller that
         # still passes bare bboxes gets P1..Pn by position.
         patches, _ = with_patch_ids(patches)
@@ -9293,9 +9482,9 @@ class MainWindow(QMainWindow):
             panel.set_patches(self._all_patches)
             pending = getattr(self, "_pending_plan_ticks", None)
             live = {_patch_id_of(p) for p in self._all_patches}
-            if pending is not None and set(pending) & live:
+            if pending is not None and pending[0] & live:
                 # A loaded plan's ticks, once its restored patches are here.
-                panel.set_selected_ids([i for i in pending if i in live])
+                panel.set_selected_ids([i for i in pending[1] if i in live])
                 self._pending_plan_ticks = None
         if self.__dict__.get("_preseg_results") is not None:
             # A Step0 publish may have changed the pixels (not only patches).
@@ -9353,15 +9542,12 @@ class MainWindow(QMainWindow):
                 self._preserve_view_after_patch_load.pop(idx, None)
                 # (Name-keyed history was settled above, by id.)
 
-        # Auto-select only newly added patches; keep selection on move/resize.
-        if len(patches) > len(old_rois):
+        # Auto-select only newly added patches; the selection is otherwise
+        # followed by its permanent id, never by its position.
+        new_idx = next((i for i, p in enumerate(patches)
+                        if selected_id is not None and _patch_id_of(p) == selected_id), -1)
+        if new_idx < 0 or len(patches) > len(old_rois):
             new_idx = len(patches) - 1
-        elif 0 <= self._preview_patch_idx < len(patches):
-            new_idx = self._preview_patch_idx
-        else:
-            new_idx = min(self._selected_step1_patch_idx, len(patches) - 1)
-            if new_idx < 0:
-                new_idx = len(patches) - 1
         if new_idx != self._preview_patch_idx:
             self._preview_patch_idx = new_idx
             self._selected_step1_patch_idx = new_idx
@@ -9613,10 +9799,11 @@ class MainWindow(QMainWindow):
 
         patch_bbox = self._all_patches[idx]
         y0, y1, x0, x1 = self._limited_patch_bbox(patch_bbox)
-        if self._active_roi and not self._patch_inside_roi_bbox((y0, y1, x0, x1), self._active_roi):
+        owner = self._patch_owner(patch_bbox)
+        if owner and not self._patch_inside_roi_bbox((y0, y1, x0, x1), owner):
             self.prev_status.setText(f"⚠ {self._patch_label(idx)} is outside active ROI")
             return
-        print(f"[Step1-preview] roi_bbox={(self._active_roi or {}).get('bbox_fullres')}")
+        print(f"[Step1-preview] roi_bbox={(owner or {}).get('bbox_fullres')}")
         print(f"[Step1-preview] patch_bbox={list(map(int, patch_bbox))}")
         print(f"[Step1-preview] read_region y0,y1,x0,x1={[int(y0), int(y1), int(x0), int(x1)]}")
         print("[Step1] patch preview source: fullres")
@@ -9626,7 +9813,12 @@ class MainWindow(QMainWindow):
         # previous thread's record, so anything written before it would be
         # wiped, leaving a failure with no idea which channels it was reading.
         try:
-            t = PreviewLoaderThread(idx, self.loader, needed,
+            loader = self.loader
+            if (owner is not None and len(self._rois) > 1 and self._corrected_zarr_path
+                    and hasattr(loader, "set_corrected_roi")):
+                loader = copy.copy(loader)       # same slide, this patch's own ROI's product
+                loader.set_corrected_roi(owner.get("name"), owner.get("bbox_fullres"))
+            t = PreviewLoaderThread(idx, loader, needed,
                                     y0, y1, x0, x1,
                                     downsample=1, normalize=False)
             self._connect_patch_loader(t, idx)
@@ -9669,8 +9861,9 @@ class MainWindow(QMainWindow):
         h = next(iter(cache.values())).shape[0] if cache else 0
         w = next(iter(cache.values())).shape[1] if cache else 0
         local_txt = ""
-        if self._active_roi and self._active_roi.get("bbox_fullres"):
-            ry0, _, rx0, _ = [int(v) for v in self._active_roi["bbox_fullres"]]
+        owner = self._patch_owner(self._all_patches[patch_idx])
+        if owner and owner.get("bbox_fullres"):
+            ry0, _, rx0, _ = [int(v) for v in owner["bbox_fullres"]]
             local_txt = (
                 f" local=[{y0-ry0},{y1-ry0},{x0-rx0},{x1-rx0}]"
             )
@@ -12373,12 +12566,12 @@ class MainWindow(QMainWindow):
         run_dir = os.path.dirname(os.path.abspath(path))
         if run_store.kind_of(run_dir) == "fuse":
             upstream = self._rm_current_correct_run()
-            region = str((self._active_roi or {}).get("name") or "full")
             names = {r.get("roi_name"): r.get("zarr_name")
                      for r in run_store.read_params(run_dir).get("regions") or []}
             if (run_store.is_done(run_dir) and upstream
                     and run_store.upstream_of(run_dir) == upstream
-                    and names.get(region) == os.path.basename(os.path.normpath(path))):
+                    and any(names.get(n) == os.path.basename(os.path.normpath(path))
+                            for n in [str(r.get("name") or "full") for r in self._rois] or ["full"])):
                 return path
             print(f"[Step1] {os.path.basename(run_dir)} is not a published result of "
                   f"this Step0 result and region; not restoring {path}")

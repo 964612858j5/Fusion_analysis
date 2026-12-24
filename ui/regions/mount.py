@@ -41,6 +41,11 @@ class RegionsViewerHost:
             mount.camera_sink = w._on_regions_camera
             mount.camera_jump_sink = w._on_regions_jump
             self.mount = mount
+            # every Shown ROI, as Step1's and Step3's viewers
+            sources = getattr(w, "_viewer_roi_sources", None)
+            if sources is not None:
+                mount.viewer.roi_sources = sources
+                mount.mask_status_changed.connect(self._fallback_changed)
             # the Navigator click must not depend on Step1's or Step3's viewer
             # having been built (a direct Step0 -> Regions entry builds neither)
             from ...qt.QtCore import Qt
@@ -64,8 +69,9 @@ class RegionsViewerHost:
         view = self.view()
         if view is None:
             return None
-        if self.overlay is not None and self.overlay.viewport() is view.graphics.viewport() \
-                and self.overlay.vb is view.view_box:
+        # the ViewBox first: an old view's overlay is already gone with it
+        if self.overlay is not None and self.overlay.vb is view.view_box \
+                and self.overlay.viewport() is view.graphics.viewport():
             self.overlay.raise_()
             return self.overlay
         if self.overlay is not None:
@@ -95,6 +101,9 @@ class RegionsViewerHost:
         if self.refused_for == path:
             return False
         mount = self._build()
+        black = getattr(w, "_viewer_black_state", None)
+        if black is not None and black(mount, self.page.viewer_notice(), self._all_hidden()):
+            return True                                     # every ROI is Hidden: a black slot
         if mount.host.stack is not None:
             from ...utils import perf_trace
             # measurement only: does this entry rebuild (the W2g flash)?
@@ -109,6 +118,7 @@ class RegionsViewerHost:
                     mount.resume_requests()
                 else:
                     mount.activate()
+                getattr(mount, "set_group_visibility", lambda: False)()
             except Exception as exc:                        # noqa: BLE001
                 return self._failed(path, exc)
             if mount.host.stack is None:
@@ -124,8 +134,32 @@ class RegionsViewerHost:
             return self._failed(path, reason)
         self.refused_for = None
         mount.set_mode(w._step1_preview_mode)
+        if mount.paused:
+            mount.resume_requests()
         self._shown()
         return True
+
+    def _all_hidden(self):
+        w = self.window
+        rois = [r for r in getattr(w, "_rois", None) or [] if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
+        return bool(rois) and all(w._roi_id(r) in w._disabled_region_ids for r in rois)
+
+    def rois_changed(self, step):
+        """A ROI block was clicked, hidden or shown while Regions is on screen."""
+        m = self.mount
+        if (m is None or m.host.stack is None or self._all_hidden()
+                or hasattr(self.page.viewer_notice(), "_step3_original_style")):
+            return self.follow(step, step)
+        if getattr(m.host.stack.provider, "_roi_sources", None):
+            return bool(m.set_group_visibility())
+        return self.sync("editing ROI")                     # one ROI at a time: another source
+
+    def _fallback_changed(self):
+        """The viewer fell back to one ROI: its picture and the page follow
+        the current one."""
+        stack = self.mount.host.stack if self.mount is not None else None
+        if stack is not None and not getattr(stack.provider, "_roi_sources", None):
+            self.window._regions_rois_changed()
 
     def _shown(self):
         self.mount.host.setVisible(True)
@@ -137,6 +171,9 @@ class RegionsViewerHost:
         wire = getattr(self.window, "_wire_step1_tissue_navigation", None)
         if wire is not None:
             wire()
+        tell = getattr(self.window, "_tell_regions_rois", None)
+        if tell is not None:
+            tell()                                          # one ROI only when the viewer fell back
         self.page.refresh_view()
 
     def _failed(self, path, reason):

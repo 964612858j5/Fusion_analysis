@@ -1615,6 +1615,11 @@ class MainWindow(QMainWindow):
         self._regions.tools_row.insertWidget(0, strip.holder())
         self._regions.tools_row.insertSpacing(1, 6)
         self._regions_patch_strip = strip
+        self._regions_roi_strip = RoiStrip(self, choose_current=True)
+        self._regions_roi_strip.chosen.connect(self._choose_roi)
+        self._regions_roi_strip.visibility_changed.connect(self._toggle_roi)
+        self._regions.tools_row.insertWidget(2, self._regions_roi_strip, 1)
+        self._refresh_roi_strip()
         self._rebuild_step3_patch_strip()
         # the Tissue Navigator entry, as Step1's / Step3's (user 2026-10-18):
         # a click jumps the Regions viewer whatever tool is in use
@@ -6761,9 +6766,6 @@ class MainWindow(QMainWindow):
         state = self._handoff_ready(self._go_to_regions, self._regions_refused)
         if state != "ready":
             return
-        if self._rois and self._active_roi is None:
-            self._regions_refused("Show at least one ROI before opening Regions.")
-            return
         # The handoff is checked BEFORE the page changes: Regions records
         # every edit against its hash, and an empty one would register an
         # input nobody can verify (docs/v17_small_review_items_plan.md §4.1).
@@ -6809,14 +6811,14 @@ class MainWindow(QMainWindow):
                 out["handoff_sha256"] = hashlib.sha256(f.read()).hexdigest()
         except OSError:
             pass
-        roi = self.__dict__.get("_active_roi") or {}
+        rois = self.__dict__.get("_rois", []) or []
+        # no current ROI while every one is Hidden: still an ROI project
+        roi = self.__dict__.get("_active_roi") or next(
+            (r for r in rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"), {})
         out["full_wsi"] = not roi or str(roi.get("analysis_region_type") or roi.get("type") or "") == "full_wsi"
         out["parent"] = self._step1_core_parent()
-        out["parents"] = [{"region_id": None, "bbox_fullres": [int(v) for v in r["bbox_fullres"]],
-                           "polygon_fullres": [list(map(int, q)) for q in r.get("polygon_fullres") or []] or None}
-                          for r in self.__dict__.get("_rois", []) or []
-                          if r.get("bbox_fullres") and r.get("type") != "full_wsi"
-                          and r.get("analysis_region_type") != "full_wsi"]
+        out["parents"] = MainWindow._regions_parents(self)
+        out["shown"] = MainWindow._regions_parents(self, shown=True)
         if project and slide:
             from ..core import provenance as prov
             from ..core.project_identity import describe_slide
@@ -6835,6 +6837,32 @@ class MainWindow(QMainWindow):
                 print(f"[Regions] the slide could not be identified: {exc}")
                 out["slide_id"] = None
         return out
+
+    def _regions_parents(self, shown=False):
+        """The ROIs as Regions takes them: all, or those its viewer shows (one
+        at a time when it has fallen back)."""
+        rois = [r for r in self.__dict__.get("_rois", []) or []
+                if r.get("bbox_fullres") and r.get("type") != "full_wsi"
+                and r.get("analysis_region_type") != "full_wsi"]
+        if shown:
+            hidden = self.__dict__.get("_disabled_region_ids") or ()
+            mount = getattr(self.__dict__.get("_regions_view"), "mount", None)
+            stack = getattr(getattr(mount, "host", None), "stack", None)
+            single = len(rois) >= 2 and stack is not None and not getattr(stack.provider, "_roi_sources", None)
+            rois = [r for r in rois if not (hidden and self._roi_id(r) in hidden)
+                    and (not single or r is self._active_roi)]
+        return [{"region_id": None, "bbox_fullres": [int(v) for v in r["bbox_fullres"]],
+                 "polygon_fullres": [list(map(int, q)) for q in r.get("polygon_fullres") or []] or None}
+                for r in rois]
+
+    def _tell_regions_rois(self):
+        self._regions.set_shown_rois(self._step1_core_parent(), self._regions_parents(shown=True))
+
+    def _regions_rois_changed(self):
+        """A ROI block was clicked, hidden or shown while Regions is on screen."""
+        if self.__dict__.get("_current_step") == self.REGIONS_STEP:
+            self._regions_view.rois_changed(self.REGIONS_STEP)
+            self._tell_regions_rois()
 
     def _regions_jump_box(self, bbox):
         return self._regions_view.show_box(bbox)
@@ -9450,6 +9478,10 @@ class MainWindow(QMainWindow):
         if step3_strip is not None:
             step3_strip.rebuild(rois, enabled, active)
             step3_strip.setVisible(bool(rois))
+        regions_strip = self.__dict__.get("_regions_roi_strip")
+        if regions_strip is not None:
+            regions_strip.rebuild(rois, enabled, active)
+            regions_strip.setVisible(bool(rois))
         self._refresh_roi_lock()
 
     def _refresh_roi_lock(self):
@@ -9460,6 +9492,9 @@ class MainWindow(QMainWindow):
         step3_strip = self.__dict__.get("_step3_roi_strip")
         if step3_strip is not None:
             step3_strip.setEnabled(enabled)
+        regions_strip = self.__dict__.get("_regions_roi_strip")
+        if regions_strip is not None:
+            regions_strip.setEnabled(enabled)
         page = self.__dict__.get("_step0")
         if page is not None:
             page._roi_strip.setEnabled(enabled)
@@ -9479,6 +9514,11 @@ class MainWindow(QMainWindow):
                 y0, y1, x0, x1 = bbox
                 mount.jump_to_point((y0 + y1) / 2, (x0 + x1) / 2,
                                     max(y1 - y0, x1 - x0))
+        if self.__dict__.get("_current_step") == MainWindow.REGIONS_STEP:
+            bbox = roi.get("bbox_fullres")
+            if bbox and len(bbox) == 4:
+                y0, y1, x0, x1 = bbox
+                self._regions_view.jump_to_point((y0 + y1) / 2, (x0 + x1) / 2, max(y1 - y0, x1 - x0))
         if self.__dict__.get("_current_step") == 3:
             mount = self.__dict__.get("_step3_mount")
             stack = getattr(getattr(mount, "host", None), "stack", None) if mount else None
@@ -9504,6 +9544,8 @@ class MainWindow(QMainWindow):
         self._step0_active_roi_id = self._roi_id(roi) if roi else None
         self._refresh_roi_strip()
         self._sync_step0_roi_blocks()
+        if self._current_step == MainWindow.REGIONS_STEP:
+            self._regions_rois_changed()
         mount = self.__dict__.get("_step1_mount")
         if roi is not None and self._current_step == 1 and (mount is None or mount.host.stack is None):
             if self._step1_follow_step(1):
@@ -9557,13 +9599,15 @@ class MainWindow(QMainWindow):
         match = next((r for r in self._rois if self._roi_id(r) == current), None)
         if self._rois and (match is not None or current is None):
             if match is not self._active_roi:
-                if match is not None and self.__dict__.get("_current_step") in (1, 3):
+                if match is not None and self.__dict__.get("_current_step") in (1, 3, MainWindow.REGIONS_STEP):
                     self._choose_roi(self._rois.index(match))
                 else:
                     self._set_edit_roi(match)
             else:
                 self._refresh_roi_strip()
                 self._sync_step0_roi_blocks()
+                if self.__dict__.get("_current_step") == MainWindow.REGIONS_STEP:
+                    self._regions_rois_changed()
         else:
             self._sync_step0_roi_blocks()
         if self.__dict__.get("_preseg_montage") is not None:

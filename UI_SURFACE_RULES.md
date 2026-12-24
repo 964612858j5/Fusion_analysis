@@ -44,7 +44,7 @@ row, and the duplicate Tissue Preview button in the step bar.
 
 * **Step0 ROIs** (R12 / F1, 2026-12-18) -- ROIs in one workspace cannot overlap in area; shared edges and points are allowed. A rejected drawing is cleared with its reason in the hint; a conflicting load is refused. New ROIs receive an unused default name. The Tissue Navigator has no ROI name / close / undo / delete control row; Enter and right-click finish drawing and Z undoes a vertex. A successful Step0 Save reports the ROI count or Full slide.
 
-* **Step0, Step1 and Step3 ROI blocks** (V17-R3a / S3) -- the ROI selector keeps its existing layout, menu, seven inline blocks and busy lock. Left-click selects a Shown ROI; in Step1 and Step3 clicking the current ROI recentres it, while in Step0 it does nothing. Hidden does nothing. Right-click offers Hide or Show. Current is coloured with a white border, Shown is coloured and Hidden is transparent. Hiding current selects the next Shown ROI cyclically; hiding the last leaves no current, and showing one with no current selects it. Visibility is saved in the workspace; focus is not. Hidden affects display only, not analysis. Hidden ROI patches cannot activate or navigate to their ROI. The Navigator keeps the tissue thumbnail and model, hiding the ROI's outline, fill, name and highlight. Step0's full picture and Compare panes cover Hidden polygons with opaque black. The Step0 `Outside ROI` toggle starts on at each open or dataset switch; off covers the outside of the union of all ROI polygons, including Hidden ones. It is forced on and disabled for Full slide. Step1 shows all Shown ROIs together; all Hidden gives a black picture. Intensity windows and other parameters are shared across ROIs; histograms and Auto sample the union of all ROIs, including Hidden ones.
+* **Step0, Step0.5, Step1 and Step3 ROI blocks** (V17-R3a / S3) -- the ROI selector keeps its existing layout, menu, seven inline blocks and busy lock. Left-click selects a Shown ROI; in Step0.5, Step1 and Step3 clicking the current ROI recentres it, while in Step0 it does nothing. Hidden does nothing. Right-click offers Hide or Show. Current is coloured with a white border, Shown is coloured and Hidden is transparent. Hiding current selects the next Shown ROI cyclically; hiding the last leaves no current, and showing one with no current selects it. Visibility is saved in the workspace; focus is not. Hidden affects display only, not analysis. Hidden ROI patches cannot activate or navigate to their ROI. The Navigator keeps the tissue thumbnail and model, hiding the ROI's outline, fill, name and highlight. Step0's full picture and Compare panes cover Hidden polygons with opaque black. The Step0 `Outside ROI` toggle starts on at each open or dataset switch; off covers the outside of the union of all ROI polygons, including Hidden ones. It is forced on and disabled for Full slide. Step0.5 and Step1 show all Shown ROIs together; all Hidden gives a black picture. Intensity windows and other parameters are shared across ROIs; histograms and Auto sample the union of all ROIs, including Hidden ones.
 
 * **Step1 Generate transition** (V3, user ruling 2026-12-18) -- Generate uses the shared intensity windows frozen by Save Fusion Settings for all ROIs.
 
@@ -610,7 +610,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   masks have no exclusion effect until Blur, Fold or Other is chosen;
   the reason boxes `Blur` / `Fold` / `Other`, `All channels` + `Channels…`
   (a channel checklist dialog) and `Note`); right tab `Viewer` whose tool
-  row is three drop-down buttons and two icon buttons
+  row is, after `Patch` and the ROI blocks, three drop-down buttons and two icon buttons
   (user 2026-10-18, docs/regions_tools_redesign.md §9): `Select ▾`
   (`Click` -- Shift+click adds / removes --, `Rectangle`, `Ellipse`,
   `Polygon`: the shapes whose centre is inside; `Line` for ordered selection in every tab, including shapes crossed by the line;  with `Click` the one
@@ -659,14 +659,15 @@ row, and the duplicate Tissue Preview button in the step bar.
   appear at 60 logical pixels, while selection reveals smaller labels. Labels
   scale from 10 to 16 pixels (at least 12 when selected). Number previews
   appear only for a valid pairing. Transform previews move the core label.
-  Outside an ROI, cores remain yellow and retain their outlines and labels.
+  Outside every ROI, cores remain yellow and retain their outlines and labels;
+  what lies only in Hidden ROIs is not drawn.
 
   **ROI-TMA ruling (2026-12-17):** Each workspace has its own Regions document, map, candidates,
   numbering and Run settings. Step1 and Step2 use that workspace’s formal
   result; content in another workspace cannot change its analysis domain. In an ROI, Choose / Attach
   map, Find, numbering and Run are available for intersecting objects; the
   piece menu permits Remove number and Confirm number. Geometry, QC and
-  missing remain restricted, and a number held outside the ROI cannot be
+  missing remain restricted, and a number held outside the Shown ROIs cannot be
   taken there. One Find covers every ROI of the workspace, hidden ones included, and appends candidates without replacing existing annotations (2026-12-23).
   An ROI's analysis mode follows cores intersecting its actual pixels in the
   latest Save: with a map it is TMA, without one it is cores; without an
@@ -678,7 +679,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   Step2's core or grid layout follow that same parent. The earlier wording
   above about ROI pieces being read-only refers to their geometry, not these
   explicitly permitted numbering, Run and Delete operations. With multiple
-  ROIs, Regions reports that it uses the ROI being edited (chosen in Step1's ROI strip). One Step2 Run
+  ROIs, Regions draws, lists and edits what meets any Shown ROI, whichever is current; what lies only in Hidden ROIs cannot be reached. One Step2 Run
   segments every ROI, hidden ones included, with the same method and
   parameters: an ROI with cores core by core, the others by the grid, each
   with its own cores and exclusions from the one last formal Regions Save.

@@ -32,7 +32,7 @@ class CoresActions:
             self.say("; ".join(plan["problems"]))
             return
         if any(c["kind"] == "record_held" and not self.in_scope(c["core"], probe) for c in plan["conflicts"]):
-            self.say("A number is held outside this ROI; edit the number within this workspace.")
+            self.say(f"A number is held outside {self.outside_words()}; edit the number within this workspace.")
             return
         if self._missing_targets(plan):
             return
@@ -244,7 +244,7 @@ class CoresActions:
             return
         held = [c for c in plan["conflicts"] if c["kind"] == "record_held"]
         if any(not self.in_scope(c["core"]) for c in held):
-            self.say("This number is held outside this ROI; edit the number within this workspace.")
+            self.say(f"This number is held outside {self.outside_words()}; edit the number within this workspace.")
             return
         own = page.holder.d["cores"].get(plan["pairs"][0]["core"] or "", {}).get("position_key")
         exclusion = page.holder.d["exclusions"].get(obj)
@@ -489,7 +489,7 @@ class CoresActions:
             import os
             from ...core.tma.study import study_path
             h = page.holder
-            if h is None or h.read_only or not page.ctx.get("parent"):
+            if h is None or h.read_only or not self.rois():
                 page.refresh()
                 return
             if self.study is None and os.path.isfile(study_path(page.ctx["workspace_dir"])):
@@ -497,7 +497,7 @@ class CoresActions:
                 page.refresh()
                 return
             try:
-                result = D.append_candidates(copy.deepcopy(h.d), rec, page.ctx.get("parents") or [page.ctx["parent"]], self.study)
+                result = D.append_candidates(copy.deepcopy(h.d), rec, self.rois(), self.study)
             except (D.RegionsError, ValueError, KeyError, TypeError) as exc:
                 self.say(f"Cannot append candidates: {exc}")
                 page.refresh()
@@ -510,7 +510,7 @@ class CoresActions:
                                         if result["duplicates"] or result["conflicts"] else "No cores found.")
                 page.refresh()
                 return
-            page.edit(D.append_candidates, rec, page.ctx.get("parents") or [page.ctx["parent"]], self.study)
+            page.edit(D.append_candidates, rec, self.rois(), self.study)
             page.refresh()
             return
         n = len(rec["candidates"])

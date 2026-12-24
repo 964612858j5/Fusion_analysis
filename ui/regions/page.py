@@ -253,7 +253,8 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
     # ── context ──
     def set_context(self, ctx):
         """`ctx`: project_dir, slide_path, slide_id, shape, workspace_id,
-        handoff_path, handoff_sha256, full_wsi, channel_names. The same
+        handoff_path, handoff_sha256, full_wsi, channel_names; parents (every
+        ROI), parent (the current one), shown (those on the picture). The same
         context keeps the open document; another one reloads."""
         self.commit_transform()                   # in the old context, before anything changes
         # every entry starts on Select ▸ Click, whatever tool was left on
@@ -264,8 +265,9 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         old = (os.path.realpath(self.ctx["workspace_dir"]) if self.ctx.get("workspace_dir") else None,
                self.ctx.get("slide_id"))
         if key == old and self.holder is not None:
-            moved = (ctx.get("workspace_id"), ctx.get("full_wsi"), ctx.get("parent")) != (
-                self.ctx.get("workspace_id"), self.ctx.get("full_wsi"), self.ctx.get("parent"))
+            # which ROI is current and which are shown is no change of the work
+            moved = (ctx.get("workspace_id"), ctx.get("full_wsi"), ctx.get("parents") or [ctx.get("parent")]) != (
+                self.ctx.get("workspace_id"), self.ctx.get("full_wsi"), self.cores.rois() or [None])
             if moved:
                 self.cores.reset_jobs()
             if moved and not self.holder.read_only:
@@ -290,6 +292,25 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
         if ctx.get("workspace_dir") and ctx.get("slide_id"):
             self._load()
         self.refresh()
+
+    def set_shown_rois(self, parent, shown):
+        """A ROI block was clicked, hidden or shown: only what can be seen and
+        edited changes -- the history, a running Find, the tool and the open
+        tab stay."""
+        if not self.ctx.get("workspace_dir"):
+            return
+        before = self.cores.shown_rois()
+        if shown == before:
+            self.ctx["parent"] = parent           # a click: the camera's target only
+            return
+        if self.exclusions.note.isModified():
+            self.exclusions._fields_edited()      # a note being typed is not lost to the refresh
+        if any(r not in shown for r in before):
+            self.commit_transform()               # as before any change of the selection
+        self.ctx.update(parent=parent, shown=list(shown))
+        self.refresh()
+        if self.selected is None:
+            self.cores.table.select_ident("")    # no row stays lit for a shape that left the selection
 
     def _load(self):
         self.cores.load_study()
@@ -482,9 +503,11 @@ class RegionsPage(QWidget, VersionsMixin, ShapesMixin):
 
     # ── refresh ──
     def refresh(self):
+        self.cores._scope_met = {}                # which ROIs each shape meets: once per refresh
         self.ctl.prune()
         if self.holder is not None:
-            self.selection = [s for s in self.selection if s in self.holder.d["pieces"] or s in self.holder.d["exclusions"]]
+            self.selection = [s for s in self.selection if (s in self.holder.d["pieces"] or s in self.holder.d["exclusions"])
+                              and not self.cores.hidden(s)]
         else:
             self.selection = []
         self._refresh_title()

@@ -88,13 +88,17 @@ def test_single_roi_all_off_refuses_preseg(rois):
     assert MainWindow._preseg_source(w) == (None, None, None)
 
 
-def test_all_off_refuses_regions_and_preseg(rois):
-    notices = []
-    w = SimpleNamespace(_current_step=1, REGIONS_STEP=5, _rois=rois, _active_roi=None,
+def test_all_off_opens_regions(rois):
+    contexts = []
+    w = SimpleNamespace(_current_step=0, REGIONS_STEP=5, _rois=rois, _active_roi=None,
                         _handoff_ready=lambda *args: 'ready', _go_to_regions=lambda: None,
-                        _regions_refused=notices.append)
+                        _regions_refused=lambda text: pytest.fail(text),
+                        _regions_context=lambda: {'workspace_dir': '/synthetic/workspace', 'handoff_path': 'synthetic', 'handoff_sha256': 'hash'},
+                        _regions=SimpleNamespace(set_context=contexts.append),
+                        _stack=SimpleNamespace(setCurrentWidget=lambda widget: None),
+                        _set_step_active=lambda step: None)
     MainWindow._go_to_regions(w)
-    assert notices[0] == 'Show at least one ROI before opening Regions.'
+    assert contexts
     assert MainWindow._preseg_source(w) == (None, None, None)
 
 

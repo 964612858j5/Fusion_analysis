@@ -40,6 +40,9 @@ class ShapesMixin:
                 self.say("The TMA study could not be loaded for this slide.")
                 return
             sid = self.edit(D.add_drawn_core, polygon)
+        elif self.cores.in_hidden_roi(polygon):
+            self.refresh_view()                   # drawn where nothing is shown: nothing is made
+            return
         else:
             sid = self.edit(D.add_exclusion, polygon, [], "all", "")
         if sid:
@@ -99,6 +102,8 @@ class ShapesMixin:
         self._selection_changed()
 
     def _selection_changed(self):
+        if self.holder is not None:                   # an edit's result can lie only in a Hidden ROI
+            self.selection = [s for s in self.selection if not self.cores.hidden(s)]
         self.exclusions.refresh()                     # its row and fields follow (or show the defaults)
         pid = self.selected
         if self.holder is not None and pid in self.holder.d["exclusions"]:
@@ -154,7 +159,8 @@ class ShapesMixin:
             self.edit(delete)
         self._selection_changed()                 # also when nothing could go: an aborted gesture's halo
         if outside:
-            message = "Core pieces outside the current ROI were not deleted."
+            where = "the shown ROIs" if len(self.cores.rois()) >= 2 else "the current ROI"
+            message = f"Core pieces outside {where} were not deleted."
             self.say(message)
 
     # ── masks <-> exclusions (user 2026-10-18) ──

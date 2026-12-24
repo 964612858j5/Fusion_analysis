@@ -145,6 +145,9 @@ class ExclusionsPanel(QWidget):
             return
         new = (sorted(reasons), self.channels(), self.note.text().strip())
         if new != (e["reasons"], e["channels"], e["note"]):
+            self.page.commit_transform()
+            if self.page.cores.hidden(uid):               # just moved to where nothing is shown
+                return
             self.page.ctl.cancel()
             self.page.edit(D.update_exclusion, uid, reasons=new[0], channels=new[1], note=new[2])
 
@@ -234,6 +237,8 @@ class ExclusionsPanel(QWidget):
             px = self.page.ctx.get("pixel_um")
             um2 = (px[0] * px[1]) if px else None
             for n, (uid, e) in enumerate(d["exclusions"].items(), start=1):
+                if self.page.cores.hidden(uid):
+                    continue                              # the others keep their numbers
                 a = G.area(e["polygon"])
                 area = f"{a * um2 / 1e6:.3f} mm²" if um2 else f"{a:.0f} px²"
                 core = links.get(uid)
@@ -287,6 +292,8 @@ class ExclusionsPanel(QWidget):
             return []
         out = []
         for n, (uid, e) in enumerate(h.d["exclusions"].items(), start=1):
+            if self.page.cores.hidden(uid):
+                continue
             classified = bool(e.get("reasons"))
             out.append({"id": uid, "polygon": e["polygon"], "color": EXCL_COLOR if classified else "#dddddd", "hatch": classified, "dash": not classified,
                         "hatch_style": "screen", "width": BOUND_WIDTH,

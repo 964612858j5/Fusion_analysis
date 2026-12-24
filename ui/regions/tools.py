@@ -94,9 +94,13 @@ class ToolController:
         d = self.doc
         return {} if d is None else {**d["pieces"], **d["exclusions"]}
 
+    def reachable(self, shapes):
+        """`shapes` without those that lie only in Hidden ROIs."""
+        return {sid: s for sid, s in shapes.items() if not self.page.cores.hidden(sid)}
+
     def editable_shape(self, sid):
         d = self.doc
-        if d is None or self.page.holder.read_only:
+        if d is None or self.page.holder.read_only or self.page.cores.hidden(sid):
             return False
         if sid in d["exclusions"]:
             return not d["exclusions"][sid]["reasons"] or self.page.exclusions_tab_open()
@@ -145,7 +149,7 @@ class ToolController:
 
         def under(shapes):
             out = []
-            for sid, s in shapes.items():
+            for sid, s in self.reachable(shapes).items():
                 poly = self.shown(sid, s)
                 if G.contains(poly, y, x):
                     out.append((G.area(poly), sid))
@@ -173,7 +177,7 @@ class ToolController:
 
     def piece_at(self, y, x) -> Optional[str]:
         d = self.doc
-        return None if d is None else self._smallest_at(d["pieces"], y, x)
+        return None if d is None else self._smallest_at(self.reachable(d["pieces"]), y, x)
 
     def object_at(self, y, x) -> Optional[str]:
         pid = self.piece_at(y, x)
@@ -485,7 +489,7 @@ class ToolController:
     def _inside_marquee(self, m):
         kind, (y0, x0), (y1, x1) = m
         out = []
-        for sid, s in self.shapes().items():
+        for sid, s in self.reachable(self.shapes()).items():
             cy, cx = G.centroid(self.shown(sid, s))
             if kind == "rect":
                 ok = min(y0, y1) <= cy <= max(y0, y1) and min(x0, x1) <= cx <= max(x0, x1)
@@ -596,7 +600,7 @@ class ToolController:
                for y, x in self.poly_pts]
         self.poly_pts = []
         if self.tool == "select_polygon":
-            inside = [sid for sid, s in self.shapes().items() if G.contains(pts, *G.centroid(self.shown(sid, s)))]
+            inside = [sid for sid, s in self.reachable(self.shapes()).items() if G.contains(pts, *G.centroid(self.shown(sid, s)))]
             self.page.select_many(inside, add=self.page.shift_held())
         else:
             self.page.finish_shape(pts)
@@ -622,10 +626,13 @@ class ToolController:
             self.transform = None                         # its shape went (undo, a version switch)
 
         def alive(o):
+            if self.doc is not None and self.page.cores.hidden(o):
+                return False
             if o in d["exclusions"]:
                 return True
             p = d["pieces"].get(o)
             return p is not None and not p["dropped"]
+        self.line_base = [o for o in self.line_base if alive(o)]
         if any(not alive(o) for o in self.sequence) or any(not alive(o) for o in self.added | self.removed):
             self.sequence = [o for o in self.sequence if alive(o)]
             self.added = {o for o in self.added if alive(o)}
@@ -654,7 +661,7 @@ class ToolController:
         if math.hypot(by - ay, bx - ax) < 1.0:
             return
         page = self.page
-        shapes = {sid: s for sid, s in self.shapes().items() if not s.get("dropped")}
+        shapes = {sid: s for sid, s in self.reachable(self.shapes()).items() if not s.get("dropped")}
         objs = [(sid, *G.centroid(s["polygon"])) for sid, s in shapes.items()]
         sel = N.band_select(objs, self.line[0], self.line[1], self.band)
         sel += [sid for sid, s in shapes.items() if sid not in sel and

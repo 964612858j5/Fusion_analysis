@@ -38,6 +38,7 @@ class CoresPanel(QWidget, CoresActions):
         self.study = self.candidates = None
         self._detecting = False
         self._gen = 0
+        self._scope_met = {}
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
         self.btn_map = QPushButton("Choose map sheet…")
@@ -110,7 +111,7 @@ class CoresPanel(QWidget, CoresActions):
         self.study = self.candidates = None
         self._scope_kept = None
         self.reversed = False
-        self._excl_scope = {}
+        self._scope_met = {}
         self.lbl_info.clear()
         self.numbering.set_records([])
         self.numbering.start.setEditText("")
@@ -185,8 +186,8 @@ class CoresPanel(QWidget, CoresActions):
         return self.map_unattached() and not h.read_only and self.valid_parent()
 
     def valid_parent(self):
-        parent = self.page.ctx.get("parent")
-        return self.page.cores_editable() or bool(parent and len(parent.get("bbox_fullres") or []) == 4)
+        rois = self.rois()                 # hidden ones too: hiding is display only
+        return self.page.cores_editable() or bool(rois) and all(len(r.get("bbox_fullres") or []) == 4 for r in rois)
 
     def map_blocker(self):
         """Why numbering cannot run because of the map sheet, or ""."""
@@ -231,6 +232,8 @@ class CoresPanel(QWidget, CoresActions):
                 order[carrier] = f"{pair['number']} → {pair['record']['label']}"
         items = []
         for pid, p in d["pieces"].items():
+            if self.hidden(pid):
+                continue
             it = {"id": pid, "polygon": p["polygon"]}
             if p["dropped"]:
                 it.update(color=COLOR["not_analysed"], dash=True)
@@ -297,10 +300,6 @@ class CoresPanel(QWidget, CoresActions):
         recs = self.records()
         self.numbering.set_records([r for r in recs if r["occupied"]])
         probe = self._scope_probe()
-        # classified masks get no row; their scope is found here, once, with the
-        # same probe, so a Line gesture over a Fold need not rasterise the ROI again
-        self._excl_scope = ({uid: self.in_scope(uid, probe) for uid, e in h.d["exclusions"].items()
-                             if e["reasons"]} if h is not None and probe is not None else {})
         if h is None or not h.d.get("map_sha256"):
             rows = [{"kind": "position", "id": r["position_key"], "run": None, "position": r["label"],
                      "donor": r["donor"], "sample": r["sample"], "status": "未对应" if r["occupied"] else "空位",
@@ -434,21 +433,6 @@ class CoresPanel(QWidget, CoresActions):
         if page.holder is None or page.frame.left_tabs.currentWidget() is not self:
             return []
         d, out = page.holder.d, []
-        # Rows were scoped with the same probe during refresh. Reuse those
-        # results during a line gesture; classified masks need a fresh probe.
-        visible = None
-        if not page.cores_editable() and probe is None:
-            rows = self.table._rows
-            ids = {r["id"] for r in rows}
-            visible = {u for u, c in d["cores"].items() if u in ids or c["position_key"] in ids}
-            visible.update(r["id"] for r in rows if r["kind"] in ("piece", "mask"))
-            known = self.__dict__.get("_excl_scope", {})
-            visible.update(sid for sid in page.selection if known.get(sid))
-            masks = [sid for sid in page.selection if sid in d["exclusions"] and sid not in visible
-                     and sid not in known]
-            if masks:
-                probe = self._scope_probe()
-                visible.update(sid for sid in masks if self.in_scope(sid, probe))
         for sid in page.selection:
             p = d["pieces"].get(sid)
             if sid in d["exclusions"]:
@@ -457,7 +441,7 @@ class CoresPanel(QWidget, CoresActions):
                 continue
             else:
                 obj = p["owner"] or sid
-            if obj not in out and (obj in visible if visible is not None else self.in_scope(obj, probe)):
+            if obj not in out and self.in_scope(obj, probe):
                 out.append(obj)
         return out
 
@@ -469,44 +453,104 @@ class CoresPanel(QWidget, CoresActions):
         return (self.page.frame.left_tabs.currentWidget() is self and h is not None and not h.read_only and self.study is not None and self.valid_parent()
                 and h.d.get("map_sha256") == self.study["map_sheet"]["sha256"])
 
+    # ── the ROIs: what can be seen and edited ──
+    def rois(self):
+        """Every ROI of the workspace, Hidden ones included ([]: none known)."""
+        ctx = self.page.ctx
+        return ctx.get("parents") or ([ctx["parent"]] if ctx.get("parent") else [])
+
+    def shown_rois(self):
+        """The ROIs on the picture: what meets one of them can be edited."""
+        shown = self.page.ctx.get("shown")
+        return self.rois() if shown is None else shown
+
+    def outside_words(self):
+        return "the shown ROIs" if len(self.rois()) >= 2 else "this ROI"
+
     def _scope_probe(self):
-        if self.page.cores_editable() or self.page.holder is None or not self.page.ctx.get("parent"):
-            self._scope_kept = None                      # no ROI: let a large raster go
+        """[[ROI, its raster (None until a shape comes near), shown], ...], or
+        None when there is no ROI."""
+        rois = self.rois()
+        if self.page.cores_editable() or self.page.holder is None or not rois:
+            self._scope_kept = None                      # no ROI: let the large rasters go
             return None
-        from ...core.regions.raster import AnalysisRaster
-        par, shape = self.page.ctx["parent"], tuple(self.page.holder.d["slide_shape"])
-        # The ROI's raster is kept while the ROI and the slide stay the same
+
+        def key_of(par):
+            return (tuple(par.get("bbox_fullres") or ()), tuple(tuple(q) for q in par.get("polygon_fullres") or ()))
+        # An ROI's raster is kept while the ROI and the slide stay the same
         # (user 2026-12-18): drawing a large ROI at full resolution on every
         # refresh made tab switches, Delete and Undo take up to a second.
-        key = (shape, tuple(par.get("bbox_fullres") or ()),
-               tuple(tuple(q) for q in par.get("polygon_fullres") or ()))
+        key = (tuple(self.page.holder.d["slide_shape"]), [key_of(r) for r in rois])
         kept = self.__dict__.get("_scope_kept")
         if kept is None or kept[0] != key:
-            kept = self._scope_kept = (key, AnalysisRaster({"mode": "cores", "slide_shape": list(shape),
-                                                            "parent": par, "cores": [], "exclusions": []}))
+            old = dict(zip(kept[0][1], kept[1])) if kept is not None and kept[0][0] == key[0] else {}
+            kept = self._scope_kept = (key, [old.get(k) or [r, None, True] for k, r in zip(key[1], rois)])
+        shown = {key_of(r) for r in self.shown_rois()}
+        for k, entry in zip(key[1], kept[1]):
+            entry[2] = k in shown
         return kept[1]
 
     def in_scope(self, obj, probe=None):
+        """The shape or core meets a Shown ROI."""
+        return self.page.cores_editable() or self._scope_state(obj, probe) is True
+
+    def hidden(self, sid):
+        """The shape meets only Hidden ROIs: not drawn, listed or selectable.
+        A piece follows its core. One that meets no ROI is not hidden."""
         if self.page.cores_editable():
-            return True
-        from ...core.regions.raster import ShapeRaster
-        d = self.page.holder.d
-        if not self.page.ctx.get("parent"):
             return False
+        piece = self.page.holder.d["pieces"].get(sid)
+        return self._scope_state(piece["owner"] or sid if piece else sid) is False
+
+    def in_hidden_roi(self, polygon):
+        """The same question for an outline that is not in the document yet."""
+        return not self.page.cores_editable() and self._polygons_state([polygon], self._scope_probe()) is False
+
+    def _scope_state(self, obj, probe=None):
+        """True: meets a Shown ROI; False: only Hidden ones; None: no ROI.
+        Found once per refresh (`page.refresh` starts it afresh); a shape
+        being dragged keeps its answer until the release."""
+        h = self.page.holder
+        d = h.d
         if obj in d["cores"]:
             polys = [d["pieces"][p]["polygon"] for p in d["cores"][obj]["pieces"] if p in d["pieces"]]
-            polys = [G.region_outline(polys, tuple(d["slide_shape"]))["polygon_fullres"]] if polys else []
         elif obj in d["pieces"]:
             polys = [d["pieces"][obj]["polygon"]]
         elif obj in d["exclusions"]:
             polys = [d["exclusions"][obj]["polygon"]]
         else:
+            return None
+        known = self._scope_met.get(obj)
+        if known is not None and (h.dragging or (len(known[0]) == len(polys)
+                                                 and all(a is b for a, b in zip(known[0], polys)))):
+            return known[1]
+        outline = polys
+        if obj in d["cores"] and polys:
+            outline = [G.region_outline(polys, tuple(d["slide_shape"]))["polygon_fullres"]]
+        state = self._polygons_state(outline, probe or self._scope_probe())
+        self._scope_met[obj] = (polys, state)
+        return state
+
+    def _polygons_state(self, polys, probe):
+        shape = tuple(self.page.holder.d["slide_shape"])
+        boxes = [tuple(G.bbox_of(poly, shape)) for poly in polys]
+        for shown in (True, False):
+            for entry in probe or ():
+                if entry[2] is shown and any(self._meets_roi(entry, poly, box, shape) for poly, box in zip(polys, boxes)):
+                    return shown
+        return None
+
+    def _meets_roi(self, entry, poly, box, shape):
+        from ...core.regions.raster import AnalysisRaster, ShapeRaster
+        y0, y1, x0, x1 = entry[0].get("bbox_fullres") or (0, shape[0], 0, shape[1])
+        if not (box[0] < y1 and y0 < box[1] and box[2] < x1 and x0 < box[3]):
             return False
-        probe = probe or self._scope_probe()
-        shape = tuple(d["slide_shape"])
-        return any(probe.parent.overlaps(tuple(G.bbox_of(poly, shape))) and
-                   (self._vertex_inside(probe, poly, shape) or
-                    self._polygon_meets(probe, ShapeRaster(poly, shape))) for poly in polys)
+        if entry[1] is None:
+            entry[1] = AnalysisRaster({"mode": "cores", "slide_shape": list(shape), "parent": entry[0],
+                                       "cores": [], "exclusions": []})
+        probe = entry[1]
+        return probe.parent.overlaps(box) and (self._vertex_inside(probe, poly, shape)
+                                               or self._polygon_meets(probe, ShapeRaster(poly, shape)))
 
     @staticmethod
     def _vertex_inside(probe, poly, shape) -> bool:

@@ -220,11 +220,9 @@ def main():
                   f"{left['python_left']} + {left['rust_left']} Rust")
 
     if win._update_close_accepted and win._update_pending:
-        repo = Path(__file__).resolve().parent
-        payload = json.dumps({"repo": str(repo), "decision": win._update_pending,
-                              "original": _restart_arguments(),
-                              "app_args": sys.argv[1:]})
-        os.execv(sys.executable, [sys.executable, str(repo / "scripts" / "block01_update.py"), payload])
+        from .scripts import block01_update
+        block01_update.launch(Path(__file__).resolve().parent, win._update_pending,
+                              _restart_arguments(), sys.argv[1:])
     sys.exit(exit_code)
 
 

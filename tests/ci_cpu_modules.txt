@@ -70,6 +70,7 @@ test_f5_rust_fusion.py
 test_f5_step1_precompute.py
 test_f5_step2_viewer.py
 test_fusion_domain_model.py
+test_gear_update.py
 test_gui_watchdog.py
 test_high_quality_image_viewer.py
 test_install_scripts.py

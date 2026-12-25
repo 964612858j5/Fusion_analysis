@@ -72,6 +72,9 @@ class Step4Page(QWidget):
                     + ". It is opened when this extraction ends.")
                 self._pending_lbl.setVisible(True)
                 print(f"[Step4] {run_dir!r} will be opened when the extraction ends")
+            elif run_dir:                 # the run it is quantifying, chosen again
+                self._pending_run = None
+                self._pending_lbl.setVisible(False)
             return
         if open_slide is not None:
             self._open_slide = open_slide or ""
@@ -901,15 +904,15 @@ class Step4Page(QWidget):
     def _on_finished(self, out_dir, base_name):
         count = len(self.__dict__.get("_jobs", [])) if self._roi_combo.currentData() is None else 0
         self._prog_bar.setValue(100)
+        outs = (self._worker.outputs or {}) if self._worker is not None else {}
+        files = [outs.get('h5ad') or os.path.join(out_dir, f'{base_name}.h5ad')]
+        # (acceptance 2026-10-05) the folder that was really written, not the
+        # "new quant run" placeholder; before `_freeze`, which may open the next run
+        self._out_edit.setText(os.path.dirname(files[0]))
         self._running = False
         self._freeze(False)
         self._btn_stop.setEnabled(False)
         self._update_run_button()
-        outs = (self._worker.outputs or {}) if self._worker is not None else {}
-        files = [outs.get('h5ad') or os.path.join(out_dir, f'{base_name}.h5ad')]
-        # (acceptance 2026-10-05) the folder that was really written, not the
-        # "new quant run" placeholder
-        self._out_edit.setText(os.path.dirname(files[0]))
         if outs.get('csv'):
             files.append(outs['csv'])
         if outs.get('spatialdata'):

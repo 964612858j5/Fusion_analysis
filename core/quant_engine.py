@@ -818,7 +818,7 @@ def distribution_pass(job, reader, tiles, geo, ids, nic_obj, table, regions, dst
         k_fit = (budget - fixed - n_obj * per_obj_bytes(1)) // max(1, total_px * item)
         if k_fit >= 1:
             groups = [mis[i:i + int(k_fit)] for i in range(0, len(mis), int(k_fit))]
-            blocks = [(0, n_obj)]
+            blocks = [(0, n_obj)] if n_obj else []       # no object: the columns stay, without a row
         else:
             groups = [[mi] for mi in mis]
             blocks, b0 = [], 0

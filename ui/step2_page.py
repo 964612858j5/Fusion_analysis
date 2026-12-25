@@ -1450,6 +1450,7 @@ class Step2Page(QWidget):
                 self._refresh_tile_suggestion(apply=True)   # Auto follows the new input's size
             self._keep_stardist_tiles_safe()             # a new input: StarDist's tiles must fit
             self._load_overview_from_zarr(z)
+            self._refresh_run_view()                     # another input during a run, or back on its own
         except Exception as e:
             self._say_zarr_error(f'⚠ Failed to open zarr: {e}')
 
@@ -2313,7 +2314,8 @@ class Step2Page(QWidget):
             return
         if self._run_view_live():
             self._old_run_lbl.setVisible(False)
-            self._apply_run_progress()
+            if self._run_active or self._skip_plan is None:   # as `_draw_tile_grid`: else the next run's plan
+                self._apply_run_progress()
             pct, msg = rp.get("progress") or (None, None)
             if pct is not None:
                 self._prog_bar.setValue(pct)
@@ -2323,6 +2325,9 @@ class Step2Page(QWidget):
             for key in list(self._tile_status):
                 self._tile_status[key] = 'idle'
                 self._set_tile_colour(key[0], key[1], 'idle')
+            self._prog_bar.setValue(0)
+            self._prog_lbl.setText('—')
+            self._cells_lbl.setText('Total cells detected: 0')
             self._say_old_run(rp["token"], self._worker, "is still computing")
 
     def _apply_run_progress(self):
@@ -3753,6 +3758,10 @@ class Step2Page(QWidget):
                           else "has stopped")
         if worker is not self._worker:
             return
+        rp = self._run_progress
+        if rp is not None:                       # shown when the page is back on its context
+            rp["progress"] = ((100, "✓ Done!  " + what[len("finished ("):-1]) if what.startswith("finished")
+                              else ((rp.get("progress") or (0,))[0], '✗ Error — see terminal'))
         self._run_grid_lbl.setVisible(False)
         self._run_active = False
         self._skip_empty_cb.setEnabled(not self.__dict__.get("_cores_preview"))   # a cores run has no grid
@@ -3809,6 +3818,8 @@ class Step2Page(QWidget):
             + (f'  |  {runtime_text}' if runtime_text else '')
             + f'  →  {output_dir}'
         )
+        if self._run_progress is not None:
+            self._run_progress["progress"] = (100, self._prog_lbl.text())   # shown again on return
         self._btn_run.setEnabled(True)
         self._btn_stop.setEnabled(False)
         self._last_output_dir = output_dir
@@ -3829,7 +3840,6 @@ class Step2Page(QWidget):
         rois = (self._run_progress or {}).get("rois")
         total_text = f'Total cells: {total_cells:,}'
         if rois:
-            self._run_progress["progress"] = (100, self._prog_lbl.text())   # shown again on return
             ran = {name for name, _layout in rois}
             left_out = [r["name"] for r in self._worker.rois if r["name"] not in ran]
             total_text = (f'Completed {len(rois)} ROIs. Total cells: {total_cells}.'
@@ -3874,6 +3884,8 @@ class Step2Page(QWidget):
         self.refresh_core_outlines()             # no highlight; the last Save's cores again
         self._sync_skip_buttons()
         self._prog_lbl.setText('✗ Error — see terminal')
+        if self._run_progress is not None:
+            self._run_progress["progress"] = (self._prog_bar.value(), self._prog_lbl.text())
         self._btn_run.setEnabled(True)
         self._btn_stop.setEnabled(False)
         QMessageBox.critical(self, 'Error', msg)

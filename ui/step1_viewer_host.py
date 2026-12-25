@@ -29,7 +29,7 @@ from ..qt import QtCore, QtWidgets
 from ..utils import perf_trace
 from ..utils import tile_trace
 from ..viewer import step1_source as sources
-from ..viewer.tile_types import SourceIdentity
+from ..viewer.tile_types import RawKey, SourceIdentity
 
 #: Tile edge, in level-0 pixels. The same value Step0's stack uses.
 TILE_SIZE = 512
@@ -503,6 +503,9 @@ class DeferredScheduler:
         if self._shut:
             return None
         return self._start().request(req, callback)
+
+    def _cache_for(self, key):                   # the caches are its own: starts no worker
+        return self.raw_cache if isinstance(key, RawKey) else self.corrected_cache
 
     def cancel_generation(self, gen):
         if self._real is not None:

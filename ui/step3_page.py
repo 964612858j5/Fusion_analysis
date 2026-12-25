@@ -49,7 +49,7 @@ class Step3Page(QWidget):
     def assemble(self, *, title_bar, metrics, free_tab_bar,
                  header_widgets, header_margins, header_spacing,
                  weight_widgets, mode_widgets, mask_widgets=(), mask_hint=None,
-                 corner_widget=None):
+                 corner_widget=None, end_widget=None):
         """Lay out what the window built, where Step1 has it.
 
         `title_bar` is Step1's kind of bar (name + Tissue Navigator);
@@ -59,6 +59,7 @@ class Step3Page(QWidget):
         the viewer's top row (block 4c; the patch strip first, plan step 3);
         the hint takes the spare width. `corner_widget` (the run drop-down)
         sits at the right of the tab bar's row, outside the tab's content.
+        `end_widget` (the ROI blocks) ends the top row, flush right.
         """
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -121,6 +122,8 @@ class Step3Page(QWidget):
         for widget in mode_widgets:
             mode_row.addWidget(widget)
         mode_row.addSpacing(8)
+        if end_widget is not None:
+            mode_row.addWidget(end_widget)
         frame.tool_row(right_lay, mode_row)
         notice = QLabel(VIEWER_PENDING_TEXT)
         notice.setAlignment(Qt.AlignCenter)

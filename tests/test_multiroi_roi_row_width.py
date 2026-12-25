@@ -1,5 +1,5 @@
-"""The ROI area takes only the row's leftover width (user ruling 2026-12-18:
-ROI blocks sit at the right end of the patch row, like the patch blocks)."""
+"""The ROI area is as wide as its blocks, at the right end of the patch row,
+and the patch blocks give way to it (user ruling 2026-12-24)."""
 import pytest
 
 import test_step0_step1_surface_details as T
@@ -16,7 +16,7 @@ def _no_overlap(widgets, win):
 
 
 @pytest.mark.parametrize("width", [1250, 1400, 1500, 1600, 1920])
-def test_step1_roi_area_gives_way_to_patch_blocks(win, width):
+def test_step1_patch_blocks_give_way_to_the_roi_area(win, width):
     T._show_step(win, 1)
     win._on_patches([Patch((0, 48, 0, 48), i + 1) for i in range(9)])
     win.resize(width, 950)
@@ -26,9 +26,7 @@ def test_step1_roi_area_gives_way_to_patch_blocks(win, width):
     T._pump()
     patches = win._patch_sel_btns
     assert _no_overlap(patches, win)
-    if sum(b.isVisible() for b in patches) < len(patches):
-        assert strip.width() == strip.minimumWidth()
-    assert strip.width() <= strip.maximumWidth()
+    assert strip.width() == strip.sizeHint().width() and all(b.isVisible() for b in strip.buttons)
 
 
 @pytest.mark.parametrize("caption", ["—", "DAPI · Top-hat radius 25  (nucleus is excluded from correction)"])

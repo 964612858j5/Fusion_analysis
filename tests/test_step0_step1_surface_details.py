@@ -7,9 +7,9 @@
    does inside the same Channels frame; no `Nucleus: DAPI (weight 1.00)`.
 5. Step1: Step0's `Show all` tick, same place and look, meaning what ticking
    each row means; Step0 no longer shows its own (the control is kept).
-6. Step1: the session/handoff buttons sit on the Patch row; the two status
-   rows under it are gone from the screen, their words go to the terminal,
-   and their height goes to the viewer.
+6. Step1: no session/handoff buttons (user ruling, 2026-12-24); the two
+   status rows under the Patch row are gone from the screen, their words go
+   to the terminal, and their height goes to the viewer.
 
 Each assertion is written against what the user sees -- visibility,
 geometry, style -- plus, for `Show all`, the scientific state it leaves.
@@ -227,15 +227,9 @@ def _step1_buttons(w):
                             "Save Session", "⟳ Update")}
 
 
-def test_step1_session_buttons_share_the_patch_row(win):
+def test_step1_has_no_session_buttons(win):
     _show_step(win, 1)
-    buttons = _step1_buttons(win)
-    assert len(buttons) == 4
-    patch = _geo(win._patch_menu_btn, win)
-    for name, b in buttons.items():
-        assert _on_screen(b, win), name
-        assert abs(_geo(b, win).center().y() - patch.center().y()) <= 1, name
-        assert _geo(b, win).left() > patch.right(), name
+    assert _step1_buttons(win) == {}
 
 
 def test_step1_status_rows_are_off_screen_and_go_to_the_terminal(win, capsys):
@@ -295,13 +289,12 @@ def test_the_tabs_start_on_the_same_line_in_both_steps(win):
 def test_the_mode_buttons_sit_on_the_patch_row(win):
     _show_step(win, 1)
     patch = _geo(win._patch_menu_btn, win)
-    buttons = _step1_buttons(win)
-    first_session = min(_geo(b, win).left() for b in buttons.values())
+    blocks = _geo(win._roi_strip, win)
     for btn in (win._btn_mode_overlay, win._btn_mode_fusion):
         g = _geo(btn, win)
         assert _on_screen(btn, win)
         assert abs(g.center().y() - patch.center().y()) <= 1
-        assert patch.right() < g.left() < first_session
+        assert patch.right() < g.left() < blocks.left()
 
 
 # ── third round ───────────────────────────────────────────────────────────

@@ -1240,8 +1240,6 @@ class MainWindow(QMainWindow):
         # The frame's tool row (block A1b S1): a fixed height, the same in
         # every step, so the viewer under it starts on the same line.
         self._step1_tool_row = page1_w.tool_row(pl, sel_row)
-        # The session/handoff buttons join THIS row, at its right end (user
-        # ruling, 2026-09-23); they are added below, where they are built.
         self._step1_patch_row = sel_row
 
         # NEITHER STATUS ROW IS LAID OUT (user ruling, 2026-09-23). Their
@@ -1257,7 +1255,6 @@ class MainWindow(QMainWindow):
         self.patch_cache_status.setStyleSheet("font-size:10px;padding:0px;")
         self.patch_cache_status.setVisible(False)
 
-        status_row = sel_row
         self.prev_status = _TerminalStatus(
             "Please define a patch in Step 0 first", parent=pw)
         self.prev_status.setAlignment(Qt.AlignCenter)
@@ -1267,32 +1264,7 @@ class MainWindow(QMainWindow):
         self.prev_status.setFixedHeight(22)
         self.prev_status.setVisible(False)
 
-        btn_load_step0 = QPushButton("Load Step0 ROI Result")
-        theme_widgets.button(btn_load_step0, "panel", "font-size:10px;padding:2px 8px;")
-        btn_load_step0.clicked.connect(self._load_step0_roi_result)
-        status_row.addWidget(btn_load_step0)
-
-        btn_load_session = QPushButton("Load Previous Step1 Session")
-        theme_widgets.button(btn_load_session, "panel", "font-size:10px;padding:2px 8px;")
-        btn_load_session.clicked.connect(self._on_load_previous_session_clicked)
-        status_row.addWidget(btn_load_session)
-
-        btn_save_session = QPushButton("Save Session")
-        theme_widgets.button(btn_save_session, "panel", "font-size:10px;padding:2px 8px;")
-        btn_save_session.clicked.connect(lambda _checked=False: self._save_step1_session())
-        status_row.addWidget(btn_save_session)
-
-        btn_update = QPushButton("⟳ Update")
-        btn_update.setFixedWidth(72)
-        theme_widgets.button(btn_update, "panel", "font-size:10px;padding:2px;")
-        btn_update.setToolTip(
-            "Force reload all patch channel data from disk.\n"
-            "Use when you have changed channel groups/weights\n"
-            "and want the cache to reflect the new set of channels."
-        )
-        btn_update.clicked.connect(self._force_update_all)
-        status_row.addWidget(btn_update)
-        status_row.addWidget(self._roi_strip, 1)
+        sel_row.addWidget(self._roi_strip)                 # last, at the right end
         self.prev_gv = pg.GraphicsLayoutWidget()
         self.prev_gv.setBackground("#111")
         self.prev_gv.setMinimumSize(300, 280)
@@ -1567,7 +1539,7 @@ class MainWindow(QMainWindow):
         self._step2_roi_strip = RoiStrip(self, choose_current=True)
         self._step2_roi_strip.chosen.connect(self._choose_roi)
         self._step2_roi_strip.visibility_changed.connect(self._toggle_roi)
-        self._step2.tools_row.addWidget(self._step2_roi_strip, 1)
+        self._step2.tools_row.addWidget(self._step2_roi_strip)
         self._btn_exclusions_step2 = self._step2.btn_exclusions
         self._btn_exclusions_step2.toggled.connect(lambda _on: self._on_exclusions_toggled("step2"))
         self._step2.segmentation_done.connect(self._on_step2_complete)
@@ -1622,7 +1594,15 @@ class MainWindow(QMainWindow):
         self._regions_roi_strip = RoiStrip(self, choose_current=True)
         self._regions_roi_strip.chosen.connect(self._choose_roi)
         self._regions_roi_strip.visibility_changed.connect(self._toggle_roi)
-        self._regions.tools_row.addWidget(self._regions_roi_strip, 1)
+        self._regions.tools_row.addWidget(self._regions_roi_strip)
+        # Where a row is short of room the patch blocks go first (a stretched
+        # item may be cut to its minimum), the ROI blocks last.
+        for strip in (self._patch_strip, self._step3_patch_strip, self._regions_patch_strip):
+            strip.holder().setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+            strip.holder().parentWidget().layout().setStretchFactor(strip.holder(), 1)
+        row = self._step0._roi_strip.parentWidget().layout()
+        row.setStretchFactor(self._step0._view_toolbar, 1)
+        row.setStretchFactor(self._step0._roi_strip, 0)
         self._refresh_roi_strip()
         self._rebuild_step3_patch_strip()
         # the Tissue Navigator entry, as Step1's / Step3's (user 2026-10-18):
@@ -1848,8 +1828,8 @@ class MainWindow(QMainWindow):
             mode_widgets=(self._tma_cores_button("step3"), self._exclusions_button("step3"),
                           self._btn_step3_mode_overlay,
                           self._btn_step3_mode_fusion),
-            mask_widgets=(strip.holder(), self._step3_roi_strip), mask_hint=None, corner_widget=corner)
-        self._step3_roi_strip.parentWidget().layout().setStretchFactor(self._step3_roi_strip, 1)
+            end_widget=self._step3_roi_strip,
+            mask_widgets=(strip.holder(),), mask_hint=None, corner_widget=corner)
         self._refresh_roi_strip()
         self._rebuild_step3_patch_strip()
 
@@ -2414,7 +2394,8 @@ class MainWindow(QMainWindow):
 
     def _step2_shown_core_items(self):
         """Step2's picture with several ROIs: the cores of every Shown one,
-        while a run is on as it froze them; None with one ROI (the page's own)."""
+        while a run is on as it froze them, each with its own ROI's progress;
+        None with one ROI (the page's own)."""
         if not isinstance(MainWindow._step1_core_parents(self), list):
             return None
         from ..core.regions import display as RD
@@ -2425,10 +2406,10 @@ class MainWindow(QMainWindow):
         rois = [r for r in self._rois if (r.get("type") or r.get("analysis_region_type")) != "full_wsi"]
         for i, (roi, parent) in enumerate(zip(rois, parents)):
             if parent == own:
-                groups[i] = page._core_items()              # the input's: with its run's progress
+                groups[i] = page._core_items()              # the input's own
                 continue
             snap = page.run_snapshot_of(roi)
-            groups[i] = page._core_items(groups[i] if snap is None else RD.snapshot_items(snap))
+            groups[i] = page._core_items(groups[i] if snap is None else RD.snapshot_items(snap), roi)
         return self._step1_visible_core_items(groups, parents, "step2")
 
     def _saved_core_items(self, roi=None):
@@ -6324,26 +6305,6 @@ class MainWindow(QMainWindow):
         print(f"[Step1] session not loaded: {reason}")
         self._session_refusal = reason
 
-    def _on_load_previous_session_clicked(self, _checked=False):
-        """`Load Previous Step1 Session` (block S, user ruling 2026-09-26):
-        always a file dialog, starting in the current ROI's Step1 folder; the
-        chosen session is loaded and the outcome is said on screen."""
-        start = (self.step0_output or {}).get("step1_dir") or OUTPUT_DIR
-        if not start or not os.path.isdir(start):
-            start = os.getcwd()
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Load Previous Step1 Session", start,
-            "Step1 Session (session.json step1_session.json);;JSON (*.json)")
-        if not path:
-            return False
-        self._session_refusal = None
-        ok = self._load_previous_step1_session(path=path)
-        if ok:
-            QMessageBox.information(self, "Step1", f"Opened the Step1 session:\n{path}")
-        elif self._session_refusal:
-            QMessageBox.warning(self, "Step1", self._session_refusal)
-        return ok
-
     @_perf("restore.total")
     def _load_previous_step1_session(self, _checked=False, auto=False, path=None):
         global OME_TIFF_FILE, OUTPUT_DIR
@@ -6765,14 +6726,14 @@ class MainWindow(QMainWindow):
             if accepted is not True:
                 if accepted is None:
                     return "refused"
-                say("Step1 is not ready: load a valid Step0 handoff or use Load Previous Step1 Session.")
+                say("Step1 is not ready: save Step0 first.")
                 return "refused"
             self._step1_context_ready = True
         else:
             accepted = self._check_correction_results()
             if accepted is not True:
                 if accepted is False:
-                    say("Step1 is not ready: load a valid Step0 handoff or use Load Previous Step1 Session.")
+                    say("Step1 is not ready: save Step0 first.")
                 return "refused"
         return "ready"
 
@@ -7016,8 +6977,7 @@ class MainWindow(QMainWindow):
                 if accepted is None:
                     return False
                 self._say_step3_refusal(
-                    "Step3 is not ready: load a valid Step0 handoff or use "
-                    "Load Previous Step1 Session.")
+                    "Step3 is not ready: save Step0 first.")
                 return False
             self._step1_context_ready = True
         else:
@@ -7025,8 +6985,7 @@ class MainWindow(QMainWindow):
             if accepted is not True:
                 if accepted is False:
                     self._say_step3_refusal(
-                        "Step3 is not ready: load a valid Step0 handoff or use "
-                        "Load Previous Step1 Session.")
+                        "Step3 is not ready: save Step0 first.")
                 return False
         return True
 
@@ -10572,23 +10531,6 @@ class MainWindow(QMainWindow):
         # window must not stay open on a disk.
         perf_trace.shutdown(final=True)
         super().closeEvent(event)
-
-    # ── Force-update (clears all caches, re-loads everything) ───────
-
-    def _force_update_all(self):
-        """Update button: wipe all caches and restart preload for all patches."""
-        if not self._all_patches:
-            self.prev_status.setText("⚠ No patches yet — draw at least one patch first")
-            return
-        self._stop_all_loaders()
-        self._patch_channel_cache.clear()
-        self._overlay_display_cache.clear()
-        self._signal_cache.clear()
-        self._patch_load_ready.clear()
-        for i in range(len(self._all_patches)):
-            self._set_patch_btn_state(i, 'idle')
-        self.patch_cache_status.setText("Cache cleared. Reloading patches...")
-        self._preload_all_patches()
 
     # ── Rendering (pure numpy, no disk IO) ──────────────────────────
 

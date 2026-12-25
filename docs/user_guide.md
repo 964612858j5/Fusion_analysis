@@ -189,7 +189,7 @@ Two things:
 
 **How to operate:**
 
-1. After entering Step 1, click **Load Step0 ROI Result** (usually loads automatically).
+1. Enter Step 1: the Step 0 result and your last Step 1 session load automatically. The ROI blocks (**R1**, **R2**, …) are at the right end of the tool row, at the same place in Steps 0, 0.5, 1, 2 and 3.
 2. Pick a preview patch on the left, watch the fusion preview in the middle, and **adjust channel weights** until the cell outlines are clear.
 3. On the right, in the **Method & Parameters** tab, **choose a segmentation method** (see "Appendix A" for descriptions).
 4. Use the two-phase search to quickly pin down parameters:
@@ -198,7 +198,7 @@ Two things:
    - Results show up in the **Patch Results** tab as a table/thumbnails; click one to apply that parameter set.
 5. Click **Generate DAPI input zarr** at the bottom (2026-11-10). It needs only saved fusion settings (**Save Fusion Settings**) — no pre-segmentation. It writes one image for every method: the marker fusion plus the nucleus channel at full brightness (weight 1). If a pre-segmentation result was chosen with **Use**, its parameters are saved too and Step 2 takes them, even over parameters you changed by hand in Step 2; without a chosen result Step 2 starts from **None / Manual default** and you set the parameters there (older saved parameters can still be chosen from the index).
 
-**Output:** segmentation parameter file (`cellpose_params.json` etc.), `fused.zarr`, `step1_session.json` (next time you can "Load Previous Step1 Session" and keep tuning).
+**Output:** segmentation parameter file (`cellpose_params.json` etc.), `fused.zarr`, `step1_session.json` (saved automatically and loaded the next time you enter Step 1, so you can keep tuning).
 
 <!-- image placeholder: images/06_step1_fusion_preview.png — the fusion preview in the middle (red = cytoplasm, blue = nucleus), patch list on the left -->
 <!-- image placeholder: images/07_step1_method_and_params.png — the Method & Parameters tab on the right, with the method dropdown + Phase1/Phase2 -->

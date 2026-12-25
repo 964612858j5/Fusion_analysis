@@ -10308,8 +10308,8 @@ class Step0Page(QWidget):
         outer = toolbar.parentWidget()
         layout = outer.layout()
         available = (outer.width() - self._outside_roi.sizeHint().width()
-                     - self._roi_strip.minimumWidth() - 2 * layout.spacing()
-                     - toolbar.layout().minimumSize().width())
+                     - self._roi_strip.sizeHint().width() - 2 * layout.spacing()
+                     - toolbar.layout().minimumSize().width() - toolbar.layout().spacing())
         count = min(len(buttons), max(0, (available + PATCH_BTN_SPACING)
                                       // (PATCH_BTN_W + PATCH_BTN_SPACING)))
         for i, button in enumerate(buttons):

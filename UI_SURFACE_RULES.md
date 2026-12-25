@@ -44,7 +44,7 @@ row, and the duplicate Tissue Preview button in the step bar.
 
 * **Step0 ROIs** (R12 / F1, 2026-12-18) -- ROIs in one workspace cannot overlap in area; shared edges and points are allowed. A rejected drawing is cleared with its reason in the hint; a conflicting load is refused. New ROIs receive an unused default name. The Tissue Navigator has no ROI name / close / undo / delete control row and no `Load ROIs` button (user ruling 2026-12-24: the preview keeps its size in every mode); Enter and right-click finish drawing and Z undoes a vertex. A successful Step0 Save reports the ROI count or Full slide.
 
-* **Step0, Step0.5, Step1, Step2 and Step3 ROI blocks** (V17-R3a / S3; Step2 since 2026-12-24) -- the ROI selector keeps its existing layout, menu, seven inline blocks and busy lock. Left-click selects a Shown ROI; in Step0.5, Step1, Step2 and Step3 clicking the current ROI recentres it, while in Step0 it does nothing. Hidden does nothing. Right-click offers Hide or Show. Current is coloured with a white border, Shown is coloured and Hidden is transparent. Hiding current selects the next Shown ROI cyclically; hiding the last leaves no current, and showing one with no current selects it. Hide and Show never move the picture (user ruling 2026-12-24); only a left click does. Visibility is saved in the workspace; focus is not. Hidden affects display only, not analysis. Hidden ROI patches cannot activate or navigate to their ROI. The Navigator keeps the tissue thumbnail and model, hiding the ROI's outline, fill, name and highlight. Step0's full picture and Compare panes cover Hidden polygons with opaque black. The Step0 `Outside ROI` toggle starts on at each open or dataset switch; off covers the outside of the union of all ROI polygons, including Hidden ones. It is forced on and disabled for Full slide. Step0.5, Step1, Step2 and Step3 show all Shown ROIs together; all Hidden gives a black picture whose zoom and drag still work, with the Tissue Navigator's rectangle following in Step0.5, Step1 and Step3 (a step whose viewer has not opened yet is plain black until an ROI is shown). In Step2 the TMA cores and Exclusions are those of every Shown ROI; the tile grid stays on the input's own ROI and goes with it when Hidden; choosing an ROI changes neither the input, its parameters nor the run, and a run includes Hidden ROIs. Intensity windows and other parameters are shared across ROIs; histograms and Auto sample the union of all ROIs, including Hidden ones.
+* **Step0, Step0.5, Step1, Step2 and Step3 ROI blocks** (V17-R3a / S3; Step2 since 2026-12-24) -- the ROI selector keeps its existing layout, menu, at most seven inline blocks and busy lock. It is the last thing in the tool row, flush with its right end and as wide as its blocks need, so it stands at the same place in all five steps; when a row is short of room the patch blocks go into their menu first, then the last ROI blocks into theirs (user ruling 2026-12-24). Left-click selects a Shown ROI; in Step0.5, Step1, Step2 and Step3 clicking the current ROI recentres it, while in Step0 it does nothing. Hidden does nothing. Right-click offers Hide or Show. Current is coloured with a white border, Shown is coloured and Hidden is transparent. Hiding current selects the next Shown ROI cyclically; hiding the last leaves no current, and showing one with no current selects it. Hide and Show never move the picture (user ruling 2026-12-24); only a left click does. Visibility is saved in the workspace; focus is not. Hidden affects display only, not analysis. Hidden ROI patches cannot activate or navigate to their ROI. The Navigator keeps the tissue thumbnail and model, hiding the ROI's outline, fill, name and highlight. Step0's full picture and Compare panes cover Hidden polygons with opaque black. The Step0 `Outside ROI` toggle starts on at each open or dataset switch; off covers the outside of the union of all ROI polygons, including Hidden ones. It is forced on and disabled for Full slide. Step0.5, Step1, Step2 and Step3 show all Shown ROIs together; all Hidden gives a black picture whose zoom and drag still work, with the Tissue Navigator's rectangle following in Step0.5, Step1 and Step3 (a step whose viewer has not opened yet is plain black until an ROI is shown). In Step2 the TMA cores and Exclusions are those of every Shown ROI; every Shown ROI that goes by grid draws its own tile grid, one that goes by cores draws none (user ruling 2026-12-24); clicks on tiles stay with the input's own ROI; choosing an ROI changes neither the input, its parameters nor the run, and a run includes Hidden ROIs. Intensity windows and other parameters are shared across ROIs; histograms and Auto sample the union of all ROIs, including Hidden ones.
 
 * **Step1 Generate transition** (V3, user ruling 2026-12-18) -- Generate uses the shared intensity windows frozen by Save Fusion Settings for all ROIs.
 
@@ -118,17 +118,14 @@ row, and the duplicate Tissue Preview button in the step bar.
   widening the column shows it again. The weight box sits at the row's right edge
   and the slider takes the spare width; a read-only weight (the nucleus) is
   shown (`1.00`) and centred in its box, without arrows. The Viewer tab's Patch row carries the
-  `Overlay` / `Fusion` mode buttons and then `Load Step0 ROI Result`,
-  `Load Previous Step1 Session`, `Save Session` and `⟳ Update` at its right
+  `Overlay` / `Fusion` mode buttons and then the ROI blocks at its right
   end -- there is no row above it for the mode buttons -- and no status row
   under it: `Loading patch…`, `Loading channels…`, warnings and errors go to
   the terminal, and the height goes to the viewer.
-  `Load Previous Step1 Session` always opens a file dialog, starting in the
-  current ROI's Step1 folder (block S, user ruling 2026-09-26), and says on
-  screen what happened: opened, or why not -- a session of another ROI or
-  project is refused, saying that opening another project is not supported
-  yet (block S2 frozen, user ruling 2026-09-26). `Load weights` restores a
-  session's channels only; `Load Previous Step1 Session` the whole scene.
+  There are no `Load Step0 ROI Result`, `Load Previous Step1 Session`,
+  `Save Session` and `Update` buttons (user ruling 2026-12-24): entering
+  Step1 reads Step0's result and the last Step1 session, and Step1 saves its
+  session, by itself. `Load weights` restores a session's channels only.
 * **Step1's `Pre-segmentation` tab** is three titled frames, `Patches`,
   `Methods` and `Results` (user ruling 2026-09-25), in the look of the
   old controls' boxes. The old Phase1 / Phase2 controls that followed them
@@ -312,8 +309,8 @@ row, and the duplicate Tissue Preview button in the step bar.
   SAME component, `ui/patch_strip.py`: `Patch ▾` listing every patch, at
   most seven inline buttons in the patches' own colours, no load glyphs; a
   click lands Step3's viewer on the patch and is THE patch selection, the one
-  Step1's strip marks and its session keeps), then the shared ROI strip, then the `Overlay` / `Fusion` pair (the
-  SAME mode as Step1's pair) at its right end. `Results…` sits at the right
+  Step1's strip marks and its session keeps), then the `Overlay` / `Fusion` pair (the
+  SAME mode as Step1's pair), then the shared ROI strip at its right end. `Results…` sits at the right
   of the TAB BAR's row, beside the `Viewer` tab and outside its content
   (block S3M, docs/v17_step3_multi_results_plan.md, user rulings
   2026-10-30; it replaced the run drop-down and the `Cell mask ▾` /
@@ -686,8 +683,10 @@ row, and the duplicate Tissue Preview button in the step bar.
   with its own cores and exclusions from the one last formal Regions Save.
   An ROI whose cores cannot run is named with the reason before anything
   starts, and is left out only after the user's Yes. While it runs the page
-  shows `ROI 2/3 · R2 · grid · 18234 cells so far`; tiles and cores are not
-  coloured, their numbers belong to different ROIs.
+  shows `ROI 2/3 · R2 · grid · 18234 cells so far`, and in every Shown ROI
+  each core, or each tile of a grid ROI, takes its own state's colour, as in a
+  run of one ROI, kept until the next run (user ruling 2026-12-24).
+  Step2's input box says only why an input cannot be found or opened.
 
 ## 5. How this rule is enforced
 

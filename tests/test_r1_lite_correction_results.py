@@ -155,10 +155,9 @@ def test_unreadable_config_ready_gates_report_existing_refusals(tmp_path, monkey
         w._step1_context_ready = True
         messages = []
         assert w._handoff_ready(lambda: None, messages.append) == 'refused'
-        assert messages == ['Step1 is not ready: load a valid Step0 handoff or use Load Previous Step1 Session.']
+        assert messages == ['Step1 is not ready: save Step0 first.']
         assert not w._step3_entry_ready()
-        assert w._step3_refusal_box.text() == ('Step3 is not ready: load a valid Step0 handoff or use '
-                                                'Load Previous Step1 Session.')
+        assert w._step3_refusal_box.text() == 'Step3 is not ready: save Step0 first.'
     finally:
         w.close()
 

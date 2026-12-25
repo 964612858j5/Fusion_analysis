@@ -253,6 +253,11 @@ class Step2Page(QWidget):
         # Block RM: each region's fused product in the chosen fuse run.
         self._region_fused_paths = {}
         self._suggested_tile_strategy = {}
+        # Several ROIs: [(ROI, "cores" | "grid")], and whether the one the
+        # input is of has no grid: by cores, or left out of the run on
+        # (`_apply_cores_layout`)
+        self._roi_layouts = []
+        self._input_gridless = False
 
         self._build_ui()
 
@@ -502,11 +507,12 @@ class Step2Page(QWidget):
         btn_load.clicked.connect(self._load_zarr_info)
         inl.addWidget(btn_load)
 
-        self._zarr_info = QLabel('—')
+        self._zarr_info = QLabel('')             # only says why an input cannot be opened
         self._zarr_info.setProperty("ds", "g2_text3")
         self._zarr_info.setStyleSheet('font-size:10px;')
         self._zarr_info.setWordWrap(True)
         inl.addWidget(self._zarr_info)
+        self._zarr_info.setVisible(False)
         rl.addWidget(inp_box)
 
         # The Step0 saved remap reaches Step2 through the Step1 fused input.
@@ -992,12 +998,6 @@ class Step2Page(QWidget):
     def set_rois(self, rois):
         """Receive ROI list from Step 1 for per-ROI segmentation."""
         self._rois = rois if rois else []
-        if self._rois:
-            names = [r["name"] for r in self._rois]
-            self._zarr_info.setText(
-                (self._zarr_info.text() or "") +
-                f"\nROIs: {names}  (will segment each independently)"
-            )
 
     # ── block RM: the Input drop-down ─────────────────────────────────
 
@@ -1430,30 +1430,28 @@ class Step2Page(QWidget):
         if path:
             self._out_edit.setText(path)
 
+    def _say_zarr_error(self, text):
+        self._zarr_info.setText(text)
+        self._zarr_info.setVisible(bool(text))
+
     def _load_zarr_info(self):
         path = self._zarr_edit.text().strip()
         if not path or not os.path.exists(path):
-            self._zarr_info.setText('⚠ Path not found')
+            self._say_zarr_error('⚠ Path not found')
             return
         try:
             z = zarr.open(path, mode='r')
             self._full_h, self._full_w = z.shape[0], z.shape[1]
-            attrs = dict(z.attrs)
             self._zarr_path = path
             self._sync_output_dir_from_zarr_path(path)
-            self._zarr_info.setText(
-                f'Shape: {self._full_h:,} × {self._full_w:,} px  '
-                f'| dtype: {z.dtype}  '
-                f'| ch0={attrs.get("channel_0","?")}  '
-                f'ch1={attrs.get("channel_1","?")}'
-            )
+            self._say_zarr_error('')
             self._update_tile_info()
             if self._auto_tile_strategy.isChecked():
                 self._refresh_tile_suggestion(apply=True)   # Auto follows the new input's size
             self._keep_stardist_tiles_safe()             # a new input: StarDist's tiles must fit
             self._load_overview_from_zarr(z)
         except Exception as e:
-            self._zarr_info.setText(f'⚠ Failed to open zarr: {e}')
+            self._say_zarr_error(f'⚠ Failed to open zarr: {e}')
 
     def _load_overview_from_zarr(self, z):
         """The nucleus overview under the tile grid (block PA-5b fix 2b).
@@ -1888,15 +1886,81 @@ class Step2Page(QWidget):
     #: A core done: its green outline over a light green fill (backlog 28).
     CORE_DONE_FILL = '#4043a047'
 
-    def _core_items(self, items=None):
+    # ── a joint run's record per ROI ──
+    def _input_roi(self):
+        """The ROI of the page's list the input is of, or None."""
+        for roi in self._rois or ():
+            if self._zarr_path and self._region_fused_paths.get(roi.get("name")) == self._zarr_path:
+                return roi
+        return next((r for r in self._rois or () if r.get("bbox_fullres") and (
+            int(r["bbox_fullres"][0]), int(r["bbox_fullres"][2])) == getattr(self, "_ov_origin", None)), None)
+
+    def _roi_run(self, roi):
+        """The joint run's record of that ROI, or None."""
+        from .step2_viewer import same_region
+        return next((run for run in (self._run_progress or {}).get("runs", ())
+                     if roi and same_region(run["roi"], roi)), None)
+
+    def _run_at(self):
+        """The record of the ROI the joint run is at, or None before the first."""
+        rp = self._run_progress or {}
+        runs, at = rp.get("runs", ()), rp.get("at")
+        return runs[at] if at is not None and 0 <= at < len(runs) else None
+
+    def _record_roi_tile(self, tile_idx, state):
+        """A joint run: one tile, or one unit of a core, of the ROI it is at."""
+        run = self._run_at()
+        if run is None:
+            return
+        run["state"][int(tile_idx)] = state
+        if state == 'done':
+            run["done_units"].add(int(tile_idx))
+        self._unit_cores(run)                   # now: the worker drops them at its next ROI
+        self._draw_roi_run(run)
+
+    def _finish_roi_run(self):
+        """A joint run: the ROI it is at is done, all of it -- also when the
+        worker had dropped its units before they were read here."""
+        run = self._run_at()
+        if run is None:
+            return
+        if run["layout"] == "cores":
+            if self._unit_cores(run) is None:
+                run["unit_cores"] = [str(c.get("uid", "")) for c in
+                                     (self.run_snapshot_of(run["roi"]) or {}).get("cores") or []]
+            run["done_units"] = set(range(len(run["unit_cores"])))
+        else:
+            nr, nc = self._run_progress["grid"]
+            for i in range(nr * nc):
+                if run["state"].get(i) not in self.SKIP_STATES:
+                    run["state"][i] = 'done'
+        self._draw_roi_run(run)
+
+    def _draw_roi_run(self, run):
+        if run["layout"] == "cores":
+            self._refresh_core_looks()
+            return
+        if run is self._roi_run(self._input_roi()):
+            self._apply_run_progress()
+        if self.dapi_viewer is not None:
+            self.dapi_viewer.draw_grid()
+
+    def _run_tile_state(self, run, idx):
+        """A tile's state in a joint run's record; none is running once it ended."""
+        state = run["state"].get(idx, 'idle') if run is not None else 'idle'
+        return 'idle' if state == 'running' and not self.__dict__.get("_run_active") else state
+
+    def _core_items(self, items=None, roi=None):
         """The cores in the one scheme of Step 0.5 to 3 (backlog 28,
         docs/v17_core_colours_plan.md): green analysed (waiting), yellow
         not; during a run the core being segmented amber with a
         translucent fill, a core whose units are all done green over a
-        light green fill, a failed one red (15B). `items`: another ROI's
-        cores, in the same colours, without the progress."""
+        light green fill, a failed one red (15B). `items`: the cores of
+        another ROI, `roi`, in the same colours, with that ROI's own part of
+        a joint run's progress."""
         from ..core.regions import display as RD
-        states = self._core_states() if items is None else {}
+        run = self._roi_run(self._input_roi() if items is None else roi)
+        states = self._core_states(run) if items is None or run is not None else {}
         out = []
         for it in self._core_source_items() if items is None else items:
             uid = str(it.get("id", "")).split("#")[0]
@@ -1915,25 +1979,39 @@ class Step2Page(QWidget):
             out.append(it)
         return out
 
-    def _core_states(self):
+    def _unit_cores(self, run):
+        """The core of each unit of a run, or of one ROI's part of a joint
+        run; None until the worker has made them, and for a grid."""
+        if run.get("unit_cores") is None:                   # copied once the worker has made them
+            worker = self.__dict__.get("_worker")
+            if worker is None or worker is self._run_progress.get("prev_worker"):
+                return None
+            meta = getattr(worker, "_units_meta", None) or {}
+            if "roi" in run:                                # its own only, never another ROI's
+                meta = {k: v for k, v in list(meta.items()) if k == run["roi"]["name"]}
+            if not meta:
+                return None
+            run["unit_cores"] = [u["core_uid"] for u in list(meta.values())[-1]]
+        return run["unit_cores"]
+
+    def _core_states(self, run=None):
         """{core uid: 'running' | 'done' | 'failed'} of the run on screen (a
         cores run): 'running' while one of its units is being segmented,
         'done' once all its units are, 'failed' when the run ended with an
         error in one of them (15B) -- done and failed kept after the run, as
         done tiles are, until the next run. From the units the worker made
-        and the run's progress."""
+        and the run's progress. `run`: a joint run's record of one ROI (none
+        without it: the same core may lie in two ROIs)."""
         rp = self._run_progress
-        if rp is None or rp.get("rois") or not self._run_view_live():
-            return {}                                       # a joint run: its units are not this picture's
-        if rp.get("unit_cores") is None:                    # copied once the worker has made them
-            worker = self.__dict__.get("_worker")
-            if worker is None or worker is rp.get("prev_worker"):
+        if rp is None or not self._run_view_live():
+            return {}
+        if rp.get("rois"):
+            if run is None or run["layout"] != "cores":
                 return {}
-            meta = getattr(worker, "_units_meta", None) or {}
-            if not meta:
-                return {}
-            rp["unit_cores"] = [u["core_uid"] for u in list(meta.values())[-1]]
-        cores = rp["unit_cores"]
+            rp = run
+        cores = self._unit_cores(rp)
+        if cores is None:
+            return {}
         done = rp.get("done_units", set())
         states = {}
         for uid in set(cores):
@@ -1950,8 +2028,21 @@ class Step2Page(QWidget):
 
     def _mark_failed_cores(self, msg):
         """A cores run ended with an error: the units being segmented then
-        are failed (15B). A Stop is not a failure: they go back to grey."""
+        are failed (15B). A Stop is not a failure: they go back to grey. A
+        joint run: only in the ROI it was at, a grid's tile too."""
         rp = self._run_progress
+        if (rp or {}).get("rois"):
+            run = self._run_at()
+            for i, st in list(run["state"].items()) if run is not None else ():
+                if st != 'running':
+                    continue
+                if str(msg or "").strip() == "Stopped by user.":
+                    del run["state"][i]
+                else:
+                    run["state"][i] = 'failed' if run["layout"] == "cores" else 'error'
+            if run is not None:
+                self._draw_roi_run(run)
+            return
         if rp is None or str(msg or "").strip() == "Stopped by user.":
             return
         self._core_states()                                 # the unit -> core list, if not yet copied
@@ -1987,7 +2078,7 @@ class Step2Page(QWidget):
 
     def _refresh_core_looks(self):
         """Redraw the cores' colours (both views) without re-reading the input."""
-        if not self.__dict__.get("_cores_preview"):
+        if not self.__dict__.get("_cores_preview") and not (self._run_progress or {}).get("rois"):
             return
         for co in (self._core_outlines, getattr(self.dapi_viewer, "cores", None)):
             if co is not None and getattr(co, "overlay", None) is not None:
@@ -2060,6 +2151,7 @@ class Step2Page(QWidget):
             running = ((self._run_progress or {}).get("rois")
                        if self.__dict__.get("_run_active") and self._run_view_live() else None)
             layouts = [layout for _name, layout in running or ()]
+            rois = [run["roi"] for run in self._run_progress.get("runs", ())] if layouts else self._rois
             if not layouts:                     # the preview: the last Save, whichever ROI Step1 is on
                 from ..core.regions import analysis as RA
                 from ..core.regions import lock as RK
@@ -2073,8 +2165,14 @@ class Step2Page(QWidget):
                     print(f"[Step2] the ROIs' layouts are not shown ({type(exc).__name__}: {exc})")
                     layouts = ["grid"] * len(self._rois)
             n = max(n, 1) if "grid" not in layouts else 0
-        was = bool(self._cores_preview)
+        was, input_was = bool(self._cores_preview), self._input_gridless
         self._cores_preview = n
+        if count is None:
+            from .step2_viewer import same_region
+            self._roi_layouts = list(zip(rois, layouts)) if layouts else []
+            own = self._input_roi() if self._roi_layouts else None
+            self._input_gridless = own is not None and not any(
+                layout == "grid" and same_region(roi, own) for roi, layout in self._roi_layouts)
         cores = n > 0
         running = bool(self.__dict__.get("_run_active"))
         for w in (self._rows_spin, self._cols_spin, self._auto_tile_strategy, self._skip_btn_row):
@@ -2098,13 +2196,16 @@ class Step2Page(QWidget):
             if not cores:
                 self._refresh_tile_suggestion()
             self._draw_tile_grid()
+        elif self._input_gridless != input_was:
+            self._draw_tile_grid()
 
     def _draw_tile_grid(self):
         """Overlay tile rectangles on the overview (none for a run that
-        follows cores: it has no grid)."""
+        follows cores, nor for an input ROI that goes by cores, or is left
+        out, beside others by grid: it has no grid)."""
         if not hasattr(self, '_ov_h') or self._full_h == 0:
             return
-        if self.__dict__.get("_cores_preview"):
+        if self.__dict__.get("_cores_preview") or self._input_gridless:
             self._box = None
             self._box_preview = {}
             self._pending = {}
@@ -2113,6 +2214,8 @@ class Step2Page(QWidget):
             self._tile_rects.clear()
             self._tile_status.clear()
             self._tile_colour_state.clear()
+            if self._input_gridless and self.dapi_viewer is not None:
+                self.dapi_viewer.draw_grid()               # the other ROIs' grids
             return
         nr = self._rows_spin.value()
         nc = self._cols_spin.value()
@@ -2165,8 +2268,11 @@ class Step2Page(QWidget):
         """True when the drawn grid is the running (or last) run's grid. Its
         progress is drawn only then: on another grid a tile index names
         another part of the image."""
+        return bool(self._tile_rects) and self._on_run_grid()
+
+    def _on_run_grid(self):
         rp = self._run_progress
-        return (rp is not None and bool(self._tile_rects)
+        return (rp is not None
                 and (self._rows_spin.value(), self._cols_spin.value()) == rp["grid"]
                 and self._run_view_live())
 
@@ -2224,6 +2330,14 @@ class Step2Page(QWidget):
         if not self._shows_run_grid():
             return
         nc = self._run_progress["grid"][1]
+        if self._run_progress.get("rois"):                 # the input's own ROI's
+            run = self._roi_run(self._input_roi())
+            for r, c in self._tile_rects:
+                state = self._run_tile_state(run, r * nc + c)
+                if state != self._tile_colour_state.get((r, c), 'idle'):
+                    self._tile_colour_state[(r, c)] = self._tile_status[(r, c)] = state
+                    self._style_tile(r, c)
+            return
         for idx, state in self._run_progress["state"].items():
             r, c = divmod(int(idx), nc)
             if (r, c) in self._tile_rects:
@@ -2649,6 +2763,7 @@ class Step2Page(QWidget):
 
     def _on_tile_skipped(self, tile_idx, n_tiles):
         if (self._run_progress or {}).get("rois"):
+            self._record_roi_tile(tile_idx, 'skipped')
             return
         forced = (self._run_progress or {}).get("forced", ())
         self._record_tile(tile_idx, 'skipped_forced' if int(tile_idx) in forced else 'skipped')
@@ -2660,7 +2775,7 @@ class Step2Page(QWidget):
         (backlog 20, the user's acceptance 2026-11-13). The tissue tiles the
         user chose to skip are kept with it, so they stay hatched while the
         run computes. `rois`: a joint run's [(ROI name, layout)]; its tiles
-        and cores are not drawn, their numbers belong to different ROIs."""
+        and cores are recorded per ROI (`runs`, in the same order)."""
         self._run_active = True
         self._skip_empty_cb.setEnabled(False)
         self._sync_skip_buttons()
@@ -2670,6 +2785,9 @@ class Step2Page(QWidget):
         self._run_progress = {"grid": (int(nr), int(nc)), "state": {}, "forced": forced}
         if rois:
             self._run_progress["rois"] = rois
+            by_name = {roi["name"]: roi for roi in self._rois}
+            self._run_progress["runs"] = [{"roi": dict(by_name.get(name, {}), name=name), "layout": layout, "state": {},
+                                           "done_units": set()} for name, layout in rois]
         # its cores come from this run's worker, never the one before (15A)
         self._run_progress["prev_worker"] = self.__dict__.get("_worker")
         for key in self._tile_status:
@@ -2725,15 +2843,17 @@ class Step2Page(QWidget):
         the view's own default."""
         preview = self._box_preview.get((row, col))
         state = preview if preview is not None else self._tile_colour_state.get((row, col), 'idle')
-        if state in self.SKIP_STATES:
-            look = [self.SKIP_PURPLE, self.SKIP_WIDTH, self.SKIP_FILL,
-                    state in self.HATCHED_STATES, 1]
-        else:
-            look = [self.TILE_COLOURS.get(state, '#808080'), None, None, False,
-                    0 if state == 'idle' else 2]
+        look = self._state_look(state)
         if preview is not None:
             look[4] = 3
         return tuple(look) + (preview is not None,)
+
+    def _state_look(self, state):
+        if state in self.SKIP_STATES:
+            return [self.SKIP_PURPLE, self.SKIP_WIDTH, self.SKIP_FILL,
+                    state in self.HATCHED_STATES, 1]
+        return [self.TILE_COLOURS.get(state, '#808080'), None, None, False,
+                0 if state == 'idle' else 2]
 
     def _style_tile(self, row, col):
         """Apply a tile's look to its overview RectROI."""
@@ -2776,25 +2896,61 @@ class Step2Page(QWidget):
         if not self._tile_rects or not self._full_h or self.__dict__.get("_cores_preview"):
             return []
         nr, nc, th, tw, oy, ox = self._tile_geometry()
+        clip = (self._input_roi() or {}).get("polygon_fullres") if len(self._rois or ()) > 1 else None
         items = []
         for (r, c) in sorted(self._tile_rects):
             y0, x0 = oy + r * th, ox + c * tw
             y1, x1 = oy + min((r + 1) * th, self._full_h), ox + min((c + 1) * tw, self._full_w)
             colour, width, fill, hatched, layer, framed = self._tile_look(r, c)
             poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
-            item = {"id": f"tile_{r}_{c}", "polygon": poly, "color": colour}
-            if width is not None:
-                item["width"] = width
-            if fill:
-                item["fill"] = fill
-            if hatched:
-                item["hatch"] = True
-            items.append((layer, item))
+            items.append((layer, self._tile_item(f"tile_{r}_{c}", poly, colour, width, fill, hatched, clip)))
             if framed:                                     # the box's white frame, over it
-                items.append((layer + 0.5, {"id": f"tile_{r}_{c}_box", "polygon": poly,
-                                            "color": self.PREVIEW_COLOUR, "width": self.PREVIEW_WIDTH}))
+                items.append((layer + 0.5, self._tile_item(f"tile_{r}_{c}_box", poly, self.PREVIEW_COLOUR,
+                                                           self.PREVIEW_WIDTH, None, False, clip)))
         # drawn in layer order: purple under running / done, the box on top
         return [it for _layer, it in sorted(items, key=lambda li: li[0])]
+
+    @staticmethod
+    def _tile_item(name, poly, colour, width, fill, hatched, clip=None):
+        """`clip`: with several ROIs, the polygon of the tile's own: its box
+        may reach into another ROI."""
+        item = {"id": name, "polygon": poly, "color": colour}
+        if width is not None:
+            item["width"] = width
+        if fill:
+            item["fill"] = fill
+        if hatched:
+            item["hatch"] = True
+        if clip:
+            item["clip"] = clip
+        return item
+
+    def other_tile_items(self, shown):
+        """The grids of the `shown` ROIs that go by grid, the input's own
+        apart (`tile_items`): each over its own box, with its own part of a
+        joint run's progress."""
+        from .step2_viewer import same_region
+        own, on_run = self._input_roi(), self._on_run_grid()
+        nr, nc = self._rows_spin.value(), self._cols_spin.value()
+        out = []
+        for k, (roi, layout) in enumerate(self._roi_layouts):
+            if layout != "grid" or (own is not None and same_region(roi, own)) or not any(
+                    same_region(roi, r) for r in shown):
+                continue
+            by0, by1, bx0, bx1 = [int(v) for v in roi["bbox_fullres"]]
+            th, tw = -(-(by1 - by0) // nr), -(-(bx1 - bx0) // nc)      # as TileScheduler cuts it
+            run, items = self._roi_run(roi) if on_run else None, []
+            for i in range(nr * nc):
+                r, c = divmod(i, nc)
+                y0, x0 = by0 + r * th, bx0 + c * tw
+                y1, x1 = min(y0 + th, by1), min(x0 + tw, bx1)
+                if y1 <= y0 or x1 <= x0:
+                    continue                               # a small ROI: nothing is left for it
+                colour, width, fill, hatched, layer = self._state_look(self._run_tile_state(run, i))
+                items.append((layer, self._tile_item(f"roi{k}_tile_{r}_{c}", [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                                                     colour, width, fill, hatched, roi.get("polygon_fullres"))))
+            out += [it for _layer, it in sorted(items, key=lambda li: li[0])]
+        return out
 
     def tile_at(self, y, x):
         """(row, col) of the drawn tile under slide pixel (y, x), or None."""
@@ -3492,12 +3648,14 @@ class Step2Page(QWidget):
     def _on_progress(self, done, total, msg):
         pct = int(done / total * 100) if total > 0 else 0
         rois = (self._run_progress or {}).get("rois")
+        roi_done = msg.startswith("✓ ROI ")
+        tile_starts = False
         if rois:                                # the ROI the worker is at, over all of them
             rp = self._run_progress
             starts = re.match(r"Segmenting ROI \[(\d+)/", msg)
             if starts:
                 rp["at"], pct = int(starts.group(1)) - 1, 0
-            elif msg.startswith("✓ ROI "):
+            elif roi_done:
                 pct = 100
                 counted = re.search(r"\(cumulative: ([\d,]+)\)$", msg)
                 if counted:                     # with the seam cells, decided at the ROI's end
@@ -3505,6 +3663,8 @@ class Step2Page(QWidget):
                     if self._run_view_live():
                         self._cells_lbl.setText(f'Total cells detected: {self._total_cells:,}')
             at = min(rp.get("at", 0), len(rois) - 1)
+            # "[R2] core 3 of 9 …": the other messages count ROIs or blocks, not tiles
+            tile_starts = msg.startswith(f"[{rois[at][0]}] ") and done < total
             pct = max(int((at * 100 + pct) / len(rois)), (rp.get("progress") or (0,))[0])
             msg = f"ROI {at + 1}/{len(rois)} · {rois[at][0]} · {rois[at][1]} · {self._total_cells} cells so far"
         if self._run_progress is not None:
@@ -3514,7 +3674,11 @@ class Step2Page(QWidget):
             self._prog_lbl.setText(msg)
 
         if rois:
-            return                              # another ROI's tile is not this picture's
+            if tile_starts:
+                self._record_roi_tile(done, 'running')
+            elif roi_done:
+                self._finish_roi_run()
+            return
         # Mark next tile as running -- not a skipped one: the run tells every
         # skipped tile before its first tile (backlog 20), and a finished
         # tile still announces the index after it
@@ -3523,7 +3687,9 @@ class Step2Page(QWidget):
             self._record_tile(done, 'running')
 
     def _on_tile_done(self, tile_idx, n_tiles, n_cells):
-        if not (self._run_progress or {}).get("rois"):
+        if (self._run_progress or {}).get("rois"):
+            self._record_roi_tile(tile_idx, 'done')
+        else:
             self._record_tile(tile_idx, 'done')
         self._total_cells += n_cells
         if self._run_view_live():

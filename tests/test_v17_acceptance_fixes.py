@@ -148,7 +148,7 @@ def test_the_preview_keeps_its_size_in_every_mode(rig):
 def test_the_blocks_are_the_last_thing_in_the_row(rig):
     w = rig.w
     for row, strip in ((w._regions.tools_row, w._regions_roi_strip), (w._step2.tools_row, w._step2_roi_strip)):
-        assert row.itemAt(row.count() - 1).widget() is strip and row.stretch(row.count() - 1) == 1
+        assert row.itemAt(row.count() - 1).widget() is strip and row.stretch(row.count() - 1) == 0
     _enter(rig, REGIONS)
     strip = w._regions_roi_strip
     assert strip.mapTo(w, QtCore.QPoint(0, 0)).x() > w._regions.btn_redo.mapTo(w, QtCore.QPoint(0, 0)).x()

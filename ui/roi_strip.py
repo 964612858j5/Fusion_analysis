@@ -44,20 +44,19 @@ class RoiStrip(_StripHolder):
             self.apply_button.setProperty("ds", "ghost")
             self.apply_button.setStyleSheet(MENU_BUTTON_QSS)
             layout.addWidget(self.apply_button)
-        # A fixed area as wide as the menu and seven blocks; when the row is
-        # short of room it gives way first, hiding its last blocks (the patch
-        # strip's rule) rather than pushing into the controls on its left.
-        self._full_width = (self.menu_button.sizeHint().width() + STEP1_INLINE_PATCH_BUTTONS *
-                            (STEP1_PATCH_BTN_W + STEP1_PATCH_BTN_SPACING))
-        if self.apply_button is not None:
-            self._full_width += self.apply_button.sizeHint().width() + STEP1_PATCH_BTN_SPACING
-        self.setMaximumWidth(self._full_width)
-        # Only the leftover width of the row: never taken from the controls
-        # on the left; added to its row with a stretch so it fills up to the
-        # full area when there is room.
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        # The last thing in its row, exactly as wide as the menu and the
+        # blocks there are (`sizeHint`), so it stands at the same place in
+        # every step. The patch blocks give way first; only when the row
+        # cannot hold it does it shrink, hiding its last blocks.
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.setMinimumWidth(0 if apply_button else self.menu_button.sizeHint().width())
         self.rebuild([], [], -1)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        if self.apply_button is not None:
+            hint.setWidth(hint.width() + self.apply_button.sizeHint().width() + STEP1_PATCH_BTN_SPACING)
+        return hint
 
     def _fit_buttons(self, width):
         available = max(0, width - self.menu_button.sizeHint().width())
@@ -105,6 +104,10 @@ class RoiStrip(_StripHolder):
                 button.installEventFilter(self)
                 self.container.addWidget(button)
                 self.buttons.append(button)
+        self.updateGeometry()
+        parent = self.parentWidget()
+        if parent is not None and parent.layout() is not None and parent.layout().indexOf(self) >= 0:
+            parent.layout().activate()
         self._fit_buttons(self.width())
 
     def set_current(self, index):

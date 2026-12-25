@@ -362,6 +362,16 @@ class Step2DapiViewer:
             self.grid.detach()
             self.grid = None
 
+    def draw_grid(self):
+        """The tile grids alone: the input's, and with several ROIs that of
+        every other Shown ROI that goes by grid."""
+        if self.grid is None:
+            return
+        only = self.window._active_roi if self._one_roi_at_a_time() else None
+        shown = [r for r in self._rois() if not self._hidden(r) and (only is None or r is only)]
+        self.grid.set_items(([] if self.input_hidden() else self.page.tile_items())
+                            + (self.page.other_tile_items(shown) if len(self._rois()) > 1 else []))
+
     def refresh(self):
         """The tile grid (in slide pixels), the cores and the exclusions over
         the viewer."""
@@ -375,7 +385,7 @@ class Step2DapiViewer:
                                  self.page._on_tile_clicked, box=self.page)
             self.grid = RegionsOverlay(view.graphics, view.view_box, clicks)
             clicks.overlay = self.grid
-        self.grid.set_items([] if self.input_hidden() else self.page.tile_items())
+        self.draw_grid()
         try:
             self.exclusions_count = self.exclusions.refresh()   # first: the cores are drawn above
         except Exception as exc:                            # noqa: BLE001

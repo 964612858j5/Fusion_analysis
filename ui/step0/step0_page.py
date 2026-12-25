@@ -1566,7 +1566,7 @@ class Step0Page(QWidget):
         self._outside_roi.toggled.connect(self._on_outside_roi_toggled)
         row.addWidget(self._outside_roi)
         from ..roi_strip import RoiStrip
-        self._roi_strip = RoiStrip(self)
+        self._roi_strip = RoiStrip(self, choose_current=True)
         row.addWidget(self._roi_strip, 1)
         frame.tool_row(self._view_box.layout(), row).installEventFilter(self)
         frame.bottom_layout.addWidget(self._decision_box)

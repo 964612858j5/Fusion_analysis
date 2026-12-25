@@ -235,6 +235,8 @@ class Step2DapiViewer:
             m = Step1WholeSlideMount(self.window, parent=self.window, camera_reason="step2",
                                      display_filter=self.dapi_spec, navigator=False,
                                      raw_texture_bytes=STEP2_RAW_TEXTURE_BYTES)
+            m.camera_sink = getattr(self.window, "_on_step2_camera", None)
+            m.camera_jump_sink = getattr(self.window, "_on_step2_jump", None)
             m.install(self.page.overview_layout(), self.page.overview_widget())
             m.restore_legacy()                      # the old picture until this one opens
             sources = getattr(self.window, "_viewer_roi_sources", None)
@@ -297,9 +299,10 @@ class Step2DapiViewer:
         if self._blacken(self.all_hidden()):
             self.refresh()
             return True
+        moved = m.host.stack is None                # opened or rebuilt: its camera is not the user's
         try:
-            if m.host.stack is not None:
-                m.sync_source("handoff")
+            if not moved:
+                moved = bool(m.sync_source("handoff"))
                 if m.paused:
                     m.resume_requests()
                 else:
@@ -317,6 +320,9 @@ class Step2DapiViewer:
         self.page.overview_widget().setVisible(False)
         print(f"[Step2-Viewer] DAPI viewer on ({m.backend}, raw-texture budget "
               f"{m.gpu_status().get('raw_texture_budget_bytes', 0) // (1024 * 1024)} MiB)")
+        apply = getattr(self.window, "_apply_owner_camera_to", None)
+        if moved and apply is not None:
+            apply(2)                               # where the user was
         self.refresh()
         return True
 

@@ -457,9 +457,13 @@ def test_step2_keeps_the_other_rois_cores_while_a_joint_run_is_on(step2):
 
 def test_step2_blocks_are_locked_with_the_others(step2, monkeypatch):
     w = step2.w
+    strips = (w._step0._roi_strip, w._regions_roi_strip, w._roi_strip, w._step2_roi_strip, w._step3_roi_strip)
     monkeypatch.setattr(w, "_busy_reason", lambda: "busy")
     w._refresh_roi_lock()
-    assert not w._step2_roi_strip.isEnabled() and not w._step3_roi_strip.isEnabled()
+    assert not any(s.isEnabled() for s in strips)
+    monkeypatch.setattr(w, "_busy_reason", lambda: w.STEP2_RUNNING)    # a Step2 run alone locks none
+    w._refresh_roi_lock()
+    assert all(s.isEnabled() for s in strips)
 
 
 def test_step2_entered_with_every_roi_hidden_is_black_until_one_is_shown(rig):

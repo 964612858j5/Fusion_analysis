@@ -3471,15 +3471,17 @@ class MainWindow(QMainWindow):
 
     def _step1_whole_slide_step_changed(self, active):
         viewer2 = self.__dict__.get("_step2_viewer")
-        if viewer2 is not None:
-            if active != 2:
-                viewer2.follow(False)              # paused: it reads nothing elsewhere
-            else:
-                QTimer.singleShot(0, lambda: viewer2.follow(self.__dict__.get("_current_step") == 2))
+        if viewer2 is not None and active != 2:
+            viewer2.follow(False)                  # paused: it reads nothing elsewhere
         if active != 1:
             # Leaving Step1 empties the montage's caches and ends its thread.
             self._close_montage_supply()
         result = self._step1_whole_slide_step_changed_inner(active)
+        if viewer2 is not None and active == 2:
+            if viewer2.mount is not None and viewer2.mount.host.stack is not None:
+                viewer2.follow(True)               # now: a repaint before a timer would draw nothing
+            else:
+                QTimer.singleShot(0, lambda: viewer2.follow(self.__dict__.get("_current_step") == 2))
         if active in (1, 3):
             # after the viewer on screen has (re)opened: the TMA cores over it
             QTimer.singleShot(0, lambda w="step1" if active == 1 else "step3":
@@ -3809,6 +3811,9 @@ class MainWindow(QMainWindow):
     def _on_step1_camera(self, camera, reason=""):
         return self._camera_write(1, camera, reason, jump=False)
 
+    def _on_step2_camera(self, camera, reason=""):
+        return self._camera_write(2, camera, reason, jump=False)
+
     def _on_step3_camera(self, camera, reason=""):
         return self._camera_write(3, camera, reason, jump=False)
 
@@ -3817,6 +3822,9 @@ class MainWindow(QMainWindow):
 
     def _on_step1_jump(self, camera, reason=""):
         return self._camera_write(1, camera, reason, jump=True)
+
+    def _on_step2_jump(self, camera, reason=""):
+        return self._camera_write(2, camera, reason, jump=True)
 
     def _on_step3_jump(self, camera, reason=""):
         return self._camera_write(3, camera, reason, jump=True)
@@ -3862,8 +3870,9 @@ class MainWindow(QMainWindow):
             page = self.__dict__.get("_step0")
             apply = getattr(page, "apply_camera_snapshot", None)
             return bool(apply is not None and apply(cx, cy, scale))
-        if step in (1, 3):
+        if step in (1, 2, 3):
             mount = (getattr(self, "_step1_mount", None) if step == 1
+                     else getattr(self.__dict__.get("_step2_viewer"), "mount", None) if step == 2
                      else self.__dict__.get("_step3_mount"))
             return bool(mount is not None and mount.host.stack is not None
                         and mount.apply_camera(cx, cy, scale))
@@ -7532,7 +7541,7 @@ class MainWindow(QMainWindow):
         # ...and the step being entered goes to where the user was, on the
         # viewer that is now on screen. Only this one: the other viewer is
         # hidden, and nothing here touches it.
-        if active in (0, 1, 3, self.REGIONS_STEP):
+        if active in (0, 1, 2, 3, self.REGIONS_STEP):
             with perf_trace.span("step1.entry.camera", step=active):
                 self._apply_owner_camera_to(active)
         # THE ONE public channel dock follows the step by switching its
@@ -9458,11 +9467,13 @@ class MainWindow(QMainWindow):
         if rid in self._disabled_region_ids:
             return False
         if rid != getattr(self, "_step0_active_roi_id", None):
-            self._choose_step0_roi(owner)
+            self._choose_step0_roi(owner, move=False)     # the patch moves the picture itself
         return True
 
-    def _choose_step0_roi(self, index):
-        if self._busy_reason():
+    def _choose_step0_roi(self, index, move=True):
+        """A click on a Step0 ROI block: this Shown ROI is the current one and
+        the picture goes to it; `move=False` (a patch): it stays."""
+        if MainWindow._roi_blocks_locked(self):
             return
         rois = list(self._step0._roi_model.rois)
         if not 0 <= index < len(rois):
@@ -9470,15 +9481,26 @@ class MainWindow(QMainWindow):
         ids = [self._roi_id(r) for r in rois]
         rid = ids[index]
         current = getattr(self, "_step0_active_roi_id", None)
-        if rid in self._disabled_region_ids or rid == current:
+        if rid in self._disabled_region_ids:
             return
-        current = rid
-        self._step0_active_roi_id = current
-        match = next((r for r in self._rois if self._roi_id(r) == current), None)
-        if self._rois and (match is not None or current is None):
-            self._set_edit_roi(match)
-        else:
-            self._sync_step0_roi_blocks()
+        if rid != current:
+            self._step0_active_roi_id = rid
+            match = next((r for r in self._rois if self._roi_id(r) == rid), None)
+            if match is not None:
+                self._set_edit_roi(match)
+            else:
+                self._sync_step0_roi_blocks()
+        bbox = rois[index].get("bbox_fullres")
+        if move and bbox and len(bbox) == 4:
+            # as the other steps' `jump_to_point`: the ROI's longer side fits
+            page, view = self._step0, self._step0._full_image_view_box()
+            y0, y1, x0, x1 = bbox
+            sizes = (page._compare_panel_sizes() if page._compare_mode()
+                     else [(view.width(), view.height())] if view is not None else [])
+            if sizes and page.apply_camera_snapshot((x0 + x1) / 2, (y0 + y1) / 2,
+                                                    min(map(min, sizes)) / max(1, y1 - y0, x1 - x0)):
+                page._update_full_image_view_rect()
+                page.publish_camera("step0-roi", jump=True)
 
     def _refresh_roi_strip(self):
         strip = self.__dict__.get("_roi_strip")
@@ -9502,9 +9524,14 @@ class MainWindow(QMainWindow):
             regions_strip.setVisible(bool(rois))
         self._refresh_roi_lock()
 
+    def _roi_blocks_locked(self):
+        """The ROI blocks wait for every job but a Step2 segmentation: they
+        change the picture only, and its inputs are frozen."""
+        return (self._busy_reason() or MainWindow.STEP2_RUNNING) != MainWindow.STEP2_RUNNING
+
     def _refresh_roi_lock(self):
         strip = self.__dict__.get("_roi_strip")
-        enabled = not bool(self._busy_reason())
+        enabled = not MainWindow._roi_blocks_locked(self)
         if strip is not None:
             strip.setEnabled(enabled)
         step3_strip = self.__dict__.get("_step3_roi_strip")
@@ -9523,7 +9550,7 @@ class MainWindow(QMainWindow):
     def _choose_roi(self, index, move=True):
         """Make this Shown ROI the current one and move the picture to it;
         `move=False` (a Hide or Show): the picture stays where it is."""
-        if self._busy_reason() or not 0 <= index < len(self._rois):
+        if MainWindow._roi_blocks_locked(self) or not 0 <= index < len(self._rois):
             return
         roi = self._rois[index]
         if self._roi_id(roi) in self._disabled_region_ids:
@@ -9600,7 +9627,7 @@ class MainWindow(QMainWindow):
     def _toggle_roi(self, index, enabled, step0=False):
         page = self._step0
         rois = list(page._roi_model.rois) if step0 else self._rois
-        if self._busy_reason() or not 0 <= index < len(rois):
+        if MainWindow._roi_blocks_locked(self) or not 0 <= index < len(rois):
             return
         ids = [self._roi_id(r) for r in rois]
         rid = ids[index]
@@ -13469,6 +13496,8 @@ class MainWindow(QMainWindow):
         self._display._stop_saved_worker()
         self._stop_all_loaders()
 
+    STEP2_RUNNING = "a Step2 segmentation is running"
+
     def _busy_reason(self):
         """Why nothing may be deleted now ('' / None when it may): a Step0
         Save, a Generate, a Step2 run or a Step4 extraction is running
@@ -13481,8 +13510,6 @@ class MainWindow(QMainWindow):
         step0 = self.__dict__.get("_step0")
         if _running(getattr(step0, "_wsi_worker", None)):
             return "a Step0 Save is running"
-        if _running(getattr(self.__dict__.get("_step2"), "_worker", None)):
-            return "a Step2 segmentation is running"
         if _running(getattr(self.__dict__.get("_step4"), "_worker", None)):
             return "a Step4 extraction is running"
         job = self.__dict__.get("_preseg_job")
@@ -13491,6 +13518,9 @@ class MainWindow(QMainWindow):
         job = self.__dict__.get("_random_patch_job")
         if job is not None and job.is_running():
             return "random patches are being generated"
+        # last: it alone leaves the ROI blocks usable (`_roi_blocks_locked`)
+        if _running(getattr(self.__dict__.get("_step2"), "_worker", None)):
+            return MainWindow.STEP2_RUNNING
         return None
 
 

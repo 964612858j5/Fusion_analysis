@@ -161,7 +161,7 @@ def test_step_bar_only_settings_gear(app):
         gear = tools[0]
         assert bar.itemAt(bar.count() - 1).widget() is gear
         assert gear.text() == "⚙" and gear.toolTip() == "Settings"
-        assert [action.text() for action in gear.menu().actions()] == ["Update", "Light/Dark"]
+        assert [action.text() for action in gear.menu().actions()] == ["Update", "Light/Dark", "Export settings…"]
         assert not hasattr(w, "_btn_global_tissue")
         # ...and Step0's own one, beside Load, is still there
         assert w._step0._btn_tissue_nav.text().endswith("Tissue Navigator")

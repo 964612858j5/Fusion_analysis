@@ -676,6 +676,14 @@ class Step0Page(QWidget):
             "QPushButton{font-size:11px;font-weight:bold;padding:3px 8px;border:none;}")
         self._btn_load.clicked.connect(self._reload_from_paths)
         fb.addWidget(self._btn_load)
+        # Settings reuse (v17L): the window owns what the button does and
+        # whether a job is running; Step0 only shows it.
+        self._btn_apply_settings = QPushButton("Apply settings…")
+        theme.role(self._btn_apply_settings, "outline")
+        self._btn_apply_settings.setStyleSheet(
+            "QPushButton{font-size:10px;padding:2px 8px;border-width:1px;border-style:solid;}")
+        self._btn_apply_settings.setEnabled(False)
+        fb.addWidget(self._btn_apply_settings)
 
         self._load_status = QLabel("No project loaded.")
         theme.role(self._load_status, "caption")
@@ -12341,6 +12349,11 @@ class Step0Page(QWidget):
         # workspace's Step0 draft, when it was edited against this correct
         # run, is shown instead of the saved configuration (which stays what
         # the handoff and Save compare against).
+        # The nucleus channel an Apply settings gave this workspace (v17L)
+        # comes first: the decisions below leave the nucleus out.
+        applied = run_store.load_session(ws.workspace_dir).get("applied_settings") or {}
+        if applied.get("nucleus") in self._channel_order:
+            self._set_nucleus_channel(applied["nucleus"])
         draft = self._rm_step0_draft(ws)
         shown = (draft or {}).get("correction_config") or config
         self._apply_correction_config_to_ui(shown)
@@ -12406,6 +12419,80 @@ class Step0Page(QWidget):
         self._refresh_slider_labels()
         self._update_decision_ui()
         self._refresh_all_channel_states()
+
+    # ── settings reuse (v17L) ─────────────────────────────────────────
+
+    def export_settings(self):
+        """Step0's parts of a settings file as they are on screen now, unsaved
+        edits included; a part nobody set is left out."""
+        config = self._build_config()
+        saved = self._saved_correction_config() is not None
+        out = {}
+        if (saved or config["channel_params"]
+                or any(d != "original" for d in config["channel_decisions"].values())
+                or config["method_params"] != {"tophat_radius": TOPHAT_RADIUS_DEFAULT,
+                                               "cucim_sigma": CUCIM_SIGMA_DEFAULT}):
+            out["correction"] = {k: config[k] for k in
+                                 ("method_params", "channel_decisions", "channel_params")}
+        records = self._records(SHARED_TABLE)
+        windows = {ch: {"min": p["min"], "max": p["max"], "gamma": p["gamma"]}
+                   for ch, p in window_tables.export(records).items()
+                   if ch in self._channel_order
+                   and (window_tables.is_user(records, ch) or not window_tables.is_placeholder(p))}
+        if windows and (saved or records["user_adjusted"]):
+            out["intensity"] = windows
+        return out
+
+    def apply_settings(self, parts, nucleus="", colors=None):
+        """Fill Step0 from settings already checked and mapped to this slide.
+        Nothing is computed: the correction still waits for Save."""
+        if nucleus:
+            self._set_nucleus_channel(nucleus)
+        if colors:
+            self.display.state.adopt_colors(colors, origin="settings")
+        if "correction" in parts:
+            self._apply_correction_config_to_ui(parts["correction"])
+            self._dec_param_applied = None
+            if self._compare_mode():
+                self._sync_compare_params()
+            else:
+                self._sync_full_image_param()
+        if "intensity" in parts:
+            self._install_windows(SHARED_TABLE, parts["intensity"], user=True)
+            self._refresh_all_channel_states()
+
+    def _set_nucleus_channel(self, channel):
+        """Make `channel` this slide's nucleus; the views built around the
+        previous one are built again where they were."""
+        old = self.nucleus_channel
+        if channel == old:
+            return
+        if self._compare_mode():
+            self._exit_compare_mode()
+        state = self.display.state
+        shown = self._nucleus_layer_visible()
+        self.nucleus_channel = channel
+        self._nuc_color = self._channel_color(channel)
+        self._channel_decisions.pop(channel, None)
+        self._channel_params.pop(channel, None)
+        self._roi_model.adopt(nucleus_channel=channel)
+        for panel in self._registered_roi_overviews():
+            panel.nuc_ch = channel
+        window = state.mapping(channel)
+        if window is not None:
+            state.adopt_mappings({(channel, True): window}, origin="settings")
+        state.set_display_visible(channel, shown, origin="settings")
+        state.set_display_visible(old, False, origin="settings")
+        self._rebuild_channel_list()
+        self._update_decision_ui()
+        tab = getattr(self, "_explore_tab", None)
+        if tab is not None and tab.stack is not None:
+            rect = self._full_image_view_rect_l0()
+            self._unbind_viewers_for_dataset_switch()
+            tab.set_dataset(self.ome_path)
+            self._show_full_image()
+            if rect is not None:
+                self._apply_full_image_view_rect(rect)
 
     def _rm_after_restore(self, ws, config, manifest, saved_rois, _manifest_path,
                           zarr_path, corrected):

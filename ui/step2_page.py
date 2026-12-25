@@ -3175,6 +3175,7 @@ class Step2Page(QWidget):
             'model_name':         params.get('model_name'),
             'prob_thresh':        params.get('prob_thresh'),
             'nms_thresh':         params.get('nms_thresh'),
+            'expand_distance':    params.get('expand_distance'),
             'flow_threshold':     self._cp_flow.value(),
             'cellprob_threshold': self._cp_prob.value(),
             'min_size':           self._cp_minsize.value(),

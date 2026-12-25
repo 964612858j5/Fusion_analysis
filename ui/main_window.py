@@ -5,6 +5,7 @@ block01/ui/main_window.py — MainWindow.
 import dataclasses
 import os
 import hashlib
+import re
 import json
 import math
 import collections
@@ -57,6 +58,7 @@ from ..utils.segmentation_config import (
     normalize_segmentation_config,
 )
 from ..utils.segmentation_params import (
+    load_active_segmentation_params,
     save_segmentation_params,
 )
 from ..utils.roi_project import (
@@ -64,7 +66,7 @@ from ..utils.roi_project import (
     mark_roi_step,
 )
 from ..utils import roi_project, run_store
-from ..core import step0_handoff
+from ..core import settings_file, step0_handoff
 from ..workers.cellpose_worker import PreviewLoaderThread
 from ..workers.preview_compose_worker import PreviewComposeWorker
 from .step0.step0_page import Step0Page, patch_button_qss
@@ -112,6 +114,7 @@ from .step3_label_binding import CELL, KINDS, NUCLEUS
 from .step3_results_window import RowInfo, Step3ResultsWindow
 from ..core import step3_masks
 from .step4_page import Step4Page
+from .settings_dialogs import ApplySettingsDialog, ExportSettingsDialog
 from .regions.core_outlines import CoreOutlines
 from .step2_viewer import Step2DapiViewer
 from .regions.mount import RegionsViewerHost
@@ -838,6 +841,9 @@ class MainWindow(QMainWindow):
         self._update_action = menu.addAction("Update")
         self._update_action.triggered.connect(self._start_update_check)
         menu.addAction("Light/Dark").triggered.connect(self._toggle_theme)
+        self._export_action = menu.addAction("Export settings…")
+        self._export_action.triggered.connect(self._export_settings)
+        menu.aboutToShow.connect(lambda: self._export_action.setEnabled(self._step0.loader is not None))
         self._settings_button.setMenu(menu)
         self._settings_button.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }")
         step_bar.addWidget(self._settings_button)
@@ -917,6 +923,7 @@ class MainWindow(QMainWindow):
         self._step0._roi_strip.chosen.connect(self._choose_step0_roi)
         self._step0._roi_strip.visibility_changed.connect(lambda i, shown: self._toggle_roi(i, shown, step0=True))
         self._step0.delete_run = self._rm_delete_run
+        self._step0._btn_apply_settings.clicked.connect(self._choose_settings_file)
         # ROI/patch edits made anywhere are published by Step0's writer; Step1
         # re-reads them from that commit instead of keeping its own copy.
         self._step0.geometry_committed.connect(self._on_step0_geometry_committed)
@@ -1570,6 +1577,11 @@ class MainWindow(QMainWindow):
         self._step4 = Step4Page(metrics=self._frame_metrics,
                                 title_bar=self._frame_title_bar("Step 4 — Cell Feature Extraction"))
         self._step4.go_back.connect(self._go_to_step3)
+        self._step4._marker_list.model().modelAboutToBeReset.connect(
+            lambda: self._applied_keep_markers(relisted=True))
+        # (once the page has finished with the new result)
+        self._step4._marker_list.model().rowsInserted.connect(
+            self._on_step4_markers_listed, QtCore.Qt.QueuedConnection)
         self._stack.addWidget(self._step4)
 
         # Step 1.5 — Background Correction + Channel Conditioning / Remap.
@@ -4482,6 +4494,8 @@ class MainWindow(QMainWindow):
         # this signal names is the same protection -- a DIFFERENT slide takes
         # the old project with it -- and it is idempotent for the one that is
         # already bound, so a real switch is one migration rather than two.
+        self._applied_settings = None         # settings reuse: they were the previous slide's
+        self._steps_entered = set()           # ... and so is what its pages still show
         self._forget_fusion_settings("another dataset was committed")
         self._bind_fusion_dataset(str(info.get("ome_path") or ""),
                                   reason=f"dataset switch committed (gen={gen})")
@@ -4734,6 +4748,7 @@ class MainWindow(QMainWindow):
         if accepted in (True, None) and self.step0_output.get("opened_workspace"):
             self._rm_step2_draft_pending = True
             self._rm_step4_draft_pending = True
+        self._applied_follow_workspace(bool(incoming.get("opened_workspace")))
         if accepted is True:
             self._a8_follow_workspace(bool(self.step0_output.get("opened_workspace")))
         # SAVE-ONLY: stay in Step0; the user enters Step1 explicitly.
@@ -6456,10 +6471,16 @@ class MainWindow(QMainWindow):
                 # the index is loaded (not applied), so entering Step2 does
                 # not auto-load the older parameters over this choice
                 step2.use_manual_default(out_dir)
+                # ... or what Apply settings gave this workspace (v17L B1)
+                applied = (self.__dict__.get("_applied_settings") or {}).get("segmentation")
+                if applied:
+                    self._applied_fill_step2(applied)
         except Exception:                                   # noqa: BLE001
             print(f"[Step2] the Generate's hand-over failed:\n{traceback.format_exc()}")
             return False
         print(f"[Step2] took the last Generate's choice: {kind}")
+        self.__dict__.setdefault("_steps_entered", set()).add(2)      # the page is this slide's now
+        self._applied_mark("segmentation")      # this choice is the newer one
         return True
 
     @_perf("switch.go_step2")
@@ -6523,6 +6544,7 @@ class MainWindow(QMainWindow):
         self._rm_bind_step2()
         self._apply_step2_handover()        # a Generate's choice, if still waiting
         self._rm_restore_page_draft("step2", self.__dict__.get("_step2"))
+        self._applied_to_step2()
         self._stack.setCurrentIndex(2)
         self._set_step_active(2)
 
@@ -6766,6 +6788,9 @@ class MainWindow(QMainWindow):
         self._log_step1_layout("enter Step1")
         # Block DV Q8 (§3.9): an opened workspace's Step1 comes back by
         # itself, once -- no "Load Previous Step1 Session" click.
+        applied = self.__dict__.get("_applied_settings")
+        if applied:
+            self._applied_keep_colors()    # before the restore puts the draft's back
         if self.__dict__.get("_rm_auto_step1"):
             self._rm_auto_step1 = False
             self._load_previous_step1_session(auto=True)
@@ -6777,6 +6802,8 @@ class MainWindow(QMainWindow):
                 # (the restore just landed on the draft's patch)
                 self._select_preview_patch(idx)
                 self._schedule_step1_session_save()
+        if applied:
+            self._applied_to_step1()
 
     # ── Regions (docs/region_qc_module_plan.md §2) ───────────────────────
     REGIONS_STEP = 5           # internal step id (the stack index is 6)
@@ -7041,6 +7068,7 @@ class MainWindow(QMainWindow):
         if run_dir:
             self._step4.set_run(run_dir, roi_name, open_slide=self._step3_slide_path())
         self._rm_restore_page_draft("step4", self.__dict__.get("_step4"))
+        self._applied_to_step4()
         self._stack.setCurrentIndex(4)
         self._set_step_active(4)
 
@@ -7478,6 +7506,7 @@ class MainWindow(QMainWindow):
             # took 0.3-1 s on an HDD.
             self._queue_rm_save_view(active)
         self._current_step = active
+        self.__dict__.setdefault("_steps_entered", set()).add(active)
         if active == 1 and self.__dict__.get("_fusion_state_owed"):
             self._queue_fusion_settings_state()
         if active == 1 and previous != 1 and self.__dict__.get("_preseg_run") is not None:
@@ -9546,6 +9575,8 @@ class MainWindow(QMainWindow):
         page = self.__dict__.get("_step0")
         if page is not None:
             page._roi_strip.setEnabled(enabled)
+            page._btn_apply_settings.setEnabled(
+                page.loader is not None and self._update_busy_reason() is None)
 
     def _choose_roi(self, index, move=True):
         """Make this Shown ROI the current one and move the picture to it;
@@ -10246,6 +10277,8 @@ class MainWindow(QMainWindow):
                                           if self.loader is not None and self._rm_roi_dir()
                                           else None))
         write("the Step2 / Step4 drafts", self._rm_save_page_drafts)
+        write("the applied colours", self._applied_keep_colors)
+        write("the applied markers", self._applied_keep_markers)
 
         def current_step():
             roi = self._rm_roi_dir() or ((getattr(page, "_roi_context", None) or {})
@@ -10300,6 +10333,402 @@ class MainWindow(QMainWindow):
                   f"kept, not restored")
             return False
         return page.apply_draft(run_store.from_records(draft, run_store.project_dir_of(roi)))
+
+    # ── settings reuse (v17L): Export settings / Apply settings ──────────
+    #
+    # What Apply settings gave this slide, already in its channel names, is
+    # `_applied_settings`, kept in session.json as `applied_settings` (absent
+    # when nothing was applied; in memory until a new slide's first Save).
+    # Step0's parts are on its page at once. The others wait there until their
+    # step is entered; `delivered` names those already put on their page,
+    # which from then on are ordinary edits of the user's.
+
+    def _applied_waiting(self, part):
+        """The part `part` still to be put on its page, or None."""
+        entry = self.__dict__.get("_applied_settings") or {}
+        return None if part in (entry.get("delivered") or []) else entry.get(part)
+
+    def _applied_mark(self, *parts):
+        """These parts are on their page now."""
+        entry = self.__dict__.get("_applied_settings")
+        new = [p for p in parts if entry and p not in entry["delivered"]
+               and p.partition("_")[0] in entry]
+        if new:
+            entry["delivered"] += new
+            if "segmentation" in new and self.__dict__.get("_rm_step2_applied_from"):
+                # the Step3 result Step2 had already taken: after a restart it
+                # must not come back over what the user has now
+                entry["step2_taken_run"] = run_store.rel(
+                    run_store.project_dir_of(self._rm_roi_dir()), self._rm_step2_applied_from)
+            self._applied_save()
+
+    def _applied_save(self):
+        entry, roi = self.__dict__.get("_applied_settings"), self._rm_roi_dir()
+        if entry and roi:
+            try:
+                run_store.update_session(roi, applied_settings=entry)
+            except (OSError, ValueError) as exc:
+                error_hook.report(exc, "applied settings not saved")
+
+    def _applied_follow_workspace(self, opened):
+        """A workspace was opened: its own applied settings. Step0 was saved
+        (or saved as a new workspace): this slide's are written into it."""
+        roi = self._rm_roi_dir()
+        sess = run_store.load_session(roi) if roi else {}
+        if opened:
+            entry = self._applied_settings = sess.get("applied_settings")
+            if entry:
+                if self._applied_waiting("fusion"):
+                    self._display.state.adopt_colors(entry["fusion"]["colors"], origin="settings")
+                if entry.get("step2_taken_run"):
+                    self._rm_step2_applied_from = run_store.resolve(
+                        run_store.project_dir_of(roi), entry["step2_taken_run"])
+        elif self.__dict__.get("_applied_settings") and roi:
+            if self.__dict__.get("_applied_bound") not in (None, (roi, sess.get("editing"))):
+                self._applied_take_drafts(*self._applied_bound)
+            self._applied_save()
+        self._applied_bound = (roi, sess.get("editing"))
+
+    def _applied_take_drafts(self, roi, editing):
+        """Step0 was saved to a new result or workspace while saved drafts
+        still wait for their step: those are not restored any more. For the
+        parts that had been put on their page, what the drafts (of workspace
+        `roi`, edited against `editing`) hold of them, the user's later edits
+        included, becomes the applied settings and waits for the step again."""
+        entry, sess = self._applied_settings, run_store.load_session(roi)
+        delivered = set(entry["delivered"])
+        if self.__dict__.get("_rm_auto_step1"):
+            step1 = self._valid_draft(roi, sess, "step1", editing)
+            if "fusion" in delivered and step1.get("fusion_draft"):
+                entry["fusion"] = self._fusion_of(step1)
+                self._display.state.adopt_colors(entry["fusion"]["colors"], origin="settings")
+            if "preseg" in delivered and "preseg" in step1:
+                entry["preseg"] = step1["preseg"].get("methods") or []
+            delivered -= {"fusion", "preseg"}
+        if self.__dict__.get("_rm_step2_draft_pending") and "segmentation" in delivered:
+            cfg = self._step2_on_entry(roi, sess, editing)[0]
+            if cfg:
+                entry["segmentation"] = settings_file.segmentation_of(cfg)
+            delivered.discard("segmentation")
+        if self.__dict__.get("_rm_step4_draft_pending") and "step4_page" in delivered:
+            draft = self._valid_draft(roi, sess, "step4", editing)
+            if draft:
+                entry["step4"] = self._step4_part(
+                    draft if "step4" in delivered else self._step4_with_waiting(draft, entry["step4"]))
+            delivered -= {"step4", "step4_page", "step4_markers"}
+        entry["delivered"] = [p for p in entry["delivered"] if p in delivered]
+
+    def _applied_keep_colors(self):
+        """Colours are on screen from Apply on: until the fusion is on Step1's
+        page, one picked since then is the one to keep."""
+        fusion = self._applied_waiting("fusion")
+        if fusion:
+            now = self._display.state.colors(fusion["colors"])
+            if now != fusion["colors"]:
+                fusion["colors"] = now
+                self._applied_save()
+
+    def _applied_to_step1(self):
+        fusion, methods = self._applied_waiting("fusion"), self._applied_waiting("preseg")
+        if self.loader is None or (fusion is None and methods is None):
+            return
+        if fusion:
+            sess = {"version": fusion_domain.SESSION_SCHEMA_VERSION, "fusion_draft": fusion["draft"],
+                    "display_visibility": fusion["visibility"], "channel_colors": fusion["colors"]}
+            for which in ("step1", "step2", "step3"):       # as they are: not part of the settings
+                sess[f"tma_cores_{which}"] = self._tma_cores_shown(which)
+                sess[f"exclusions_{which}"] = self._exclusions_shown(which)
+            restored = self._restore_step1_scientific_state(
+                sess, source_path=getattr(self.loader, "filepath", ""))
+            self._apply_step1_display_state(
+                sess, restored.visibility, display_installed=True,
+                restore_changed=restored.changed, mode_moved=restored.mode_moved)
+        if methods is not None:
+            self._preseg_methods.set_methods(methods)
+        self._save_step1_session()
+        self._applied_mark("fusion", "preseg")
+
+    def _applied_to_step2(self):
+        cfg = self._applied_waiting("segmentation")
+        if cfg and not self._step2._run_active and self._applied_fill_step2(cfg):
+            self._rm_save_page_drafts()
+            self._applied_mark("segmentation")
+
+    def _applied_fill_step2(self, cfg):
+        return self._step2.apply_draft({"segmentation_config": cfg})
+
+    def _applied_to_step4(self):
+        """Filled in stages, each once: the page on the first entry, the
+        markers with the first result, the nuclear choices with the first
+        result that offers them. What is filled is the user's from then on."""
+        part, page = self._applied_waiting("step4"), self._step4
+        if not part:
+            return
+        now, done = page.draft(), self._applied_settings["delivered"]
+        # (a result still on the page from another slide is none of this one's)
+        ready = page._job is not None and (
+            os.path.realpath(page._job.slide) == os.path.realpath(self._step3_slide_path()))
+        if not ready and "step4_markers" in done:       # reopened without a result: no list
+            done.remove("step4_markers")
+        first, markers = "step4_page" not in done, ready and "step4_markers" not in done
+        # (without `regions` the old slide could not say: this result's stay)
+        nuclear = ready and ("regions" not in part or page._region_checks["nucleus"].isEnabled())
+        if not (first or markers or nuclear):
+            return
+        base, own = part if first else now, part if "regions" in part else now
+        page.apply_draft(dict(
+            base, prefix=now["prefix"], regions=own["regions"],
+            markers=part["markers"] if markers else now["markers"],
+            features=[f for f in base["features"] if f != "nuclear_summary"]
+            + [f for f in own["features"] if f == "nuclear_summary"]))
+        self._rm_save_page_drafts()
+        self._applied_mark("step4_page", *(["step4_markers"] if ready else []),
+                           *(["step4"] if nuclear else []))
+
+    def _applied_keep_markers(self, relisted=False):
+        """While the nuclear choices still wait, the markers as the user has
+        them now; `relisted`: the page empties its list for another result,
+        so they are filled into the new one."""
+        part, page = self._applied_waiting("step4"), self._step4
+        if (not part or "step4_markers" not in self._applied_settings["delivered"]
+                or self.__dict__.get("_rm_step4_draft_pending") or not page._marker_list.count()):
+            return
+        part["markers"] = page.draft()["markers"]
+        if relisted:
+            self._applied_settings["delivered"].remove("step4_markers")
+        self._applied_save()
+
+    def _on_step4_markers_listed(self, *_args):
+        """A result was opened on the Step4 page itself."""
+        if self._current_step == 4 and not self.__dict__.get("_rm_step4_draft_pending"):
+            self._applied_to_step4()
+
+    # -- collecting what is on screen ---------------------------------------
+
+    @staticmethod
+    def _valid_draft(roi, sess, step, editing):
+        d = (sess.get("drafts") or {}).get(step)
+        return (run_store.from_records(d, run_store.project_dir_of(roi))
+                if isinstance(d, dict) and d.get("edited_against") == editing else {})
+
+    def _fusion_of(self, step1):
+        """The Fusion part of a Step1 session."""
+        names = self._step0.loader.channel_names()
+        draft, visibility = fusion_domain.migrate_session(step1, channels=names)
+        colors = step1.get("channel_colors") or {}
+        return {"draft": draft, "visibility": {ch: on for ch, on in visibility.items() if ch in names},
+                "colors": {ch: c for ch, c in colors.items() if ch in names}}
+
+    def _step2_on_entry(self, roi, sess, editing):
+        """(configuration, chosen by the user) entering Step2 would show while
+        its draft waits: the result Step3 is using, then the draft, then the
+        parameters of the last Generate."""
+        viewing = run_store.session_pointers(roi).get("viewing")
+        if (viewing and run_store.kind_of(viewing) == "segment" and run_store.is_done(viewing)
+                and os.path.abspath(viewing) != os.path.abspath(
+                    self.__dict__.get("_rm_step2_applied_from") or ".")):
+            cfg = run_store.read_params(viewing).get("segmentation_config")
+            if cfg:
+                return cfg, True
+        draft = self._valid_draft(roi, sess, "step2", editing)
+        if draft.get("segmentation_config"):
+            return draft["segmentation_config"], draft.get("parameter_source") == "index"
+        return load_active_segmentation_params(run_store.settings_dir(roi))[0], True
+
+    @staticmethod
+    def _step4_with_waiting(draft, waiting):
+        """Step4's `draft`, with what only a result lets the page offer."""
+        out = dict(draft, markers=waiting["markers"], features=[
+            f for f in draft["features"] if f != "nuclear_summary"] + [
+            f for f in waiting["features"] if f == "nuclear_summary"])
+        out.pop("regions", None)
+        return dict(out, regions=waiting["regions"]) if "regions" in waiting else out
+
+    @staticmethod
+    def _step4_part(draft):
+        return {k: draft[k] for k in ("statistics", "regions", "features", "csv", "spatialdata",
+                                      "distribution", "markers") if k in draft}
+
+    def _settings_parts(self):
+        """{part: settings} of what every step holds now, unsaved edits
+        included; a part nobody ever set is left out. A step whose saved
+        draft, or applied settings, still wait for its page to be entered is
+        read from those, never from the page's defaults."""
+        parts = self._step0.export_settings()
+        roi = self._rm_roi_dir()
+        sess = run_store.load_session(roi) if roi else {}
+        entered = self.__dict__.get("_steps_entered") or ()     # for this slide
+
+        def made(kind):
+            return bool(roi and run_store.list_runs(roi, kind))
+
+        # Step1: the fusion and the pre-segmentation methods
+        step1 = {}
+        if self.__dict__.get("_rm_auto_step1"):
+            path = self._find_step1_session()
+            step1 = (self._rm_read_step1_draft(path)[0] if path else None) or {}
+        elif self.loader is not None:
+            step1 = json.loads(json.dumps(self._step1_session_payload(), default=str))
+        fusion = self._applied_waiting("fusion")
+        state = self._display.state
+        if fusion:
+            fusion = dict(fusion, colors=state.colors(fusion["colors"]))
+        elif step1.get("fusion_draft"):
+            fusion = self._fusion_of(step1)
+        if fusion and (fusion["draft"].get("nucleus") or {}).get("channel") \
+                and settings_file.fusion_is_set(fusion):
+            parts["fusion"] = fusion
+        methods = self._applied_waiting("preseg")
+        if methods is None and (1 in entered or self.__dict__.get("_rm_auto_step1")):
+            methods = (step1.get("preseg") or {}).get("methods")
+
+        # Step2
+        cfg, chosen = self._applied_waiting("segmentation"), True
+        if not cfg and self.__dict__.get("_rm_step2_draft_pending"):
+            if roi:
+                cfg, chosen = self._step2_on_entry(roi, sess, sess.get("editing"))
+        elif not cfg and 2 in entered:
+            draft = self._step2.draft() or {}
+            cfg, chosen = draft.get("segmentation_config"), draft.get("parameter_source") == "index"
+        segmentation = {}
+        if cfg and cfg.get("method"):
+            step2 = settings_file.segmentation_of(cfg)
+            if chosen or made("segment") or not settings_file.is_default_segmentation(step2):
+                segmentation["step2"] = step2
+        if methods:
+            segmentation["preseg_methods"] = methods
+        if segmentation:
+            parts["segmentation"] = segmentation
+
+        # Step4
+        page, waiting = self._step4, self._applied_waiting("step4")
+        # (an extraction locks every control: what each was before counts)
+        locked = dict(page._frozen_states or ())
+
+        def on_page(boxes, keys):
+            return [k for k in keys if locked.get(boxes[k], boxes[k].isEnabled()) and boxes[k].isChecked()]
+        nucleus = page._region_checks["nucleus"]
+        offered = 4 in entered and locked.get(nucleus, nucleus.isEnabled())
+        step4 = None
+        if self.__dict__.get("_rm_step4_draft_pending"):
+            step4 = self._valid_draft(roi, sess, "step4", sess.get("editing")) if roi else None
+        elif 4 in entered:
+            step4 = dict(page.draft(), regions=on_page(page._region_checks, ("nucleus", "cytoplasm")),
+                         features=on_page(page._feature_checks, ("morphology", "nuclear_summary")))
+        if waiting:
+            done = self._applied_settings["delivered"]
+            if step4 and "step4_markers" in done and not self.__dict__.get("_rm_step4_draft_pending"):
+                waiting = dict(waiting, markers=step4["markers"])
+            step4 = self._step4_with_waiting(step4, waiting) if step4 and "step4_page" in done else waiting
+        if not step4:
+            return parts
+        step4 = self._step4_part(step4)
+        if not step4["distribution"]:
+            step4["markers"] = []           # the list is hidden and used for nothing
+        nuclear = [*(step4.get("regions") or []),
+                   *(f for f in step4["features"] if f == "nuclear_summary")]
+        if (waiting or made("quant") or step4["statistics"] != ["mean", "sum", "std", "min", "max"]
+                or "morphology" not in step4["features"]
+                or step4["distribution"] or step4["csv"] or step4["spatialdata"]
+                # a result with nuclei ticks all three by itself
+                or (nuclear != ["nucleus", "cytoplasm", "nuclear_summary"] and (nuclear or offered))):
+            # No region ticked is a choice only where they were offered: the
+            # page offers them now, or the summary offered with them is ticked,
+            # or the applied settings say so.
+            if not (step4.get("regions") or offered or "nuclear_summary" in step4["features"]
+                    or "regions" in (waiting or {})):
+                step4.pop("regions", None)
+            parts["step4"] = step4
+        return parts
+
+    def _export_settings(self):
+        page = self._step0
+        if page.loader is None:
+            return
+        parts = self._settings_parts()
+        source = settings_file.slide_info(page.ome_path, page.loader.channel_names(),
+                                          page.nucleus_channel)
+        dialog = ExportSettingsDialog(self, source["slide"], parts)
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return
+        stem = re.sub(r"(\.ome)?\.[^.]+$", "", source["slide"], flags=re.IGNORECASE)
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Export settings", os.path.join(page.output_dir or "", f"settings_{stem}.json"),
+            "Settings (*.json)")
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            settings_file.write(path, settings_file.build(
+                source, {k: parts[k] for k in dialog.parts()}))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Export settings", f"The settings were not exported.\n\n{exc}")
+            return
+        print(f"[Settings] exported {dialog.parts()} to {path}")
+
+    def _choose_settings_file(self):
+        page = self._step0
+        if page.loader is None or self._update_busy_reason():
+            return
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Apply settings", page.output_dir or "", "Settings (*.json)")
+        if not path:
+            return
+        try:
+            data = settings_file.read(path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Apply settings", f"{exc}\n\nNothing was changed.")
+            return
+        target = settings_file.slide_info(page.ome_path, page.loader.channel_names(),
+                                          page.nucleus_channel)
+        dialog = ApplySettingsDialog(self, os.path.basename(path), data, target)
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return
+        reason = self._update_busy_reason()
+        if reason:                                      # something started while it was open
+            QMessageBox.information(self, "Apply settings", f"{reason}. Nothing was changed.")
+            return
+        self._apply_settings(data, dialog.parts(), dialog.answers(), os.path.basename(path))
+
+    def _apply_settings(self, data, parts, answers, name=""):
+        """Put the ticked parts of a checked settings file on this slide."""
+        page = self._step0
+        try:
+            mapped = settings_file.map_to_slide(data, parts, answers, page.loader.channel_names(),
+                                                page.nucleus_channel)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Apply settings", f"{exc}\n\nNothing was changed.")
+            return False
+        entry = dict(self.__dict__.get("_applied_settings") or {}, file=name,
+                     applied_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+        new = {}
+        if "fusion" in mapped:
+            new["fusion"] = mapped["fusion"]
+            entry["nucleus"] = mapped["fusion"]["draft"]["nucleus"]["channel"]
+        if "segmentation" in mapped:
+            new.update({k: mapped["segmentation"][old] for k, old in
+                        (("segmentation", "step2"), ("preseg", "preseg_methods"))
+                        if old in mapped["segmentation"]})
+        if "step4" in mapped:
+            new["step4"] = mapped["step4"]
+        entry.update(new)
+        entry["delivered"] = [p for p in entry.get("delivered") or [] if p.partition("_")[0] not in new]
+        # Written first: when that fails, nothing on screen has changed yet.
+        # (A slide not saved yet has no workspace: its first Save writes it.)
+        roi = (page._roi_context or {}).get("roi_dir") or ""
+        if roi and os.path.isfile(os.path.join(roi, "roi_manifest.json")):
+            try:
+                run_store.update_session(roi, applied_settings=entry)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, "Apply settings",
+                                    f"The settings were not applied; nothing was changed.\n\n{exc}")
+                return False
+        self._applied_settings = entry
+        fusion = mapped.get("fusion")
+        page.apply_settings(mapped, entry["nucleus"] if fusion else "", (fusion or {}).get("colors"))
+        print(f"[Settings] applied {sorted(mapped)} from {name}")
+        return True
 
     def _toggle_theme(self):
         app = QApplication.instance()

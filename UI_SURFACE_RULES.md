@@ -476,7 +476,7 @@ row, and the duplicate Tissue Preview button in the step bar.
   progress dialog alone (with Cancel). The bar that used to sit at the
   bottom of the page is kept, hidden, and never shown; its words go to the
   terminal.
-* **Top step bar** -- the sole button exception is the Settings gear at the far right, with exactly `Update` and `Light/Dark` menu items (G1, user ruling 2026-12-19). Three other buttons were added there and none was asked
+* **Top step bar** -- the sole button exception is the Settings gear at the far right, with exactly `Update`, `Light/Dark` (G1, user ruling 2026-12-19) and `Export settings…` (v17L, approved by the user) as menu items. Three other buttons were added there and none was asked
   for; the last of them was a second `🗺 Tissue Preview` beside the one Step0
   already has next to Load.
 * **Step0's Channels panel** -- a `Method ▾` button at the top. Its popup
@@ -512,7 +512,29 @@ row, and the duplicate Tissue Preview button in the step bar.
   image`, and no `downsampled ×N preview` banner over the picture.
 * **Step0's Load row** -- the project's own status. A patch geometry save that
   worked announces nothing there. Once a workspace is open it ends with
-  `Workspace: <workspace id>` (block A6 W1).
+  `Workspace: <workspace id>` (block A6 W1). `Apply settings…` stands directly
+  right of `▶ Load` (v17L): enabled with a loaded slide, disabled while Step0
+  saves or a job computes.
+* **Settings reuse** (v17L, approved by the user) -- the gear's `Export
+  settings…` (with a loaded slide) writes what is on screen now, unsaved edits
+  included, to one file; Step0's `Apply settings…` puts such a file on the open
+  slide. Both dialogs list Background correction, Intensity, Fusion,
+  Segmentation and Step4 statistics with a tick each; a part never set is a
+  greyed `not set` and is not exported. ROIs, cores, patches, the tile grid,
+  the choice of tiles to skip and Step4's file prefix are never carried.
+  Channels are matched by exact name, never guessed; one that is not found is
+  given a channel of this slide or `Leave out` before `Apply` is enabled, two
+  never the same one, the nucleus channel has no `Leave out`, and a marker
+  never goes on this slide's nucleus channel. A channel only the new slide has
+  takes no part in the fusion and gets no background correction; its Intensity
+  stays. Another pixel size or data type is a warning line; every number is
+  applied unchanged. Applying computes nothing and keeps every result: Step0
+  is filled at once (the correction still waits for `Save`), Step1, Step2 and
+  Step4 when they are entered; from then on the user's edits win. In a
+  workspace with applied segmentation settings a Generate without a chosen
+  pre-segmentation result puts Step2 to those instead of the software default;
+  a chosen result still wins. A file that cannot be used says why in one
+  message and changes nothing.
 * **Step0's workspaces** (block A6 W1-W3, user rulings 2026-10-01 / 2026-10-02)
   -- `▶ Load` into a project that already has workspaces of the same slide
   (A3 `slide_id`, not the path) opens one: the only one directly, several

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Process a folder of slides with one settings file, without a window (batch.py):
+#   scripts/block01-batch SETTINGS.json SLIDES_FOLDER RESULTS_FOLDER [--map A=B ...]
+set -euo pipefail
+export BLOCK01_BATCH_CWD="$PWD"          # what makes scripts/block01 start the batch
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/block01" "$@"

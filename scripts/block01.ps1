@@ -76,6 +76,13 @@ if ("$why".Trim()) { Refuse "its viewer core does not fit this code: $why" $Inst
 if ($rec['BLOCK01_MESMER'] -eq "missing") {
     Write-Host "[block01] note: Mesmer is not installed; add it with: scripts\install_block01.ps1 -MesmerOnly -MesmerZip FILE"
 }
+# scripts\block01-batch.cmd (the variable is the folder it was typed in): the
+# batch command instead of the app, directly on the console it asks on
+if ($env:BLOCK01_BATCH_CWD) {
+    $ErrorActionPreference = "Continue"
+    & $py -m block01.batch @AppArgs
+    exit $LASTEXITCODE
+}
 $log = Join-Path $logs ("block01-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
 Write-Host "[block01] starting FusionFlux; its output also goes to $log"
 $ErrorActionPreference = "Continue"
